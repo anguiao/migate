@@ -1,5 +1,4 @@
-use super::key;
-use super::parse_device;
+use super::{CapabilityError, key, parse_device};
 use crate::{
     device::{FunctionKind, LightProfile, NumericRange, TemperatureInterval},
     xiaomi::capability::{PropertyBinding, TemperatureBinding, parse_device_for_model},
@@ -273,17 +272,6 @@ fn invalid_or_missing_optional_light_properties_reduce_the_profile() {
     );
 }
 
-#[test]
-fn lights_without_a_qualifying_power_service_are_rejected() {
-    let original = description("xiaomi.light.ceil04");
-    let mut empty = original.clone();
-    empty["services"][1]["properties"] = json!([]);
-    assert!(parse_device(key(), &empty).is_err());
-    let mut sensor_only = original;
-    sensor_only["services"].as_array_mut().unwrap().remove(1);
-    assert!(parse_device(key(), &sensor_only).is_err());
-}
-
 fn profile_description(on: bool, brightness: bool, ct: bool, rgb: bool) -> Value {
     let mut instance = description("xiaomi.light.ceil04");
     let properties = instance["services"][1]["properties"]
@@ -365,49 +353,60 @@ fn four_standard_light_profiles_are_parsed_with_the_right_capabilities() {
 }
 
 #[test]
-fn unsupported_light_profiles_are_rejected_with_a_clear_reason() {
-    for (on, brightness, ct, rgb, reason) in [
-        (false, false, false, false, "require On/Off"),
-        (false, true, false, false, "require On/Off"),
-        (false, true, true, false, "require On/Off"),
-        (false, false, true, false, "require On/Off"),
+fn light_recognition_requires_power_and_reports_unsupported_optional_combinations() {
+    let mut instance = description("xiaomi.light.ceil04");
+    instance["services"][1]["properties"] = json!([]);
+    for missing_power in [
+        instance.clone(),
+        profile_description(false, false, false, false),
+        profile_description(false, true, false, false),
+        profile_description(false, true, true, false),
+        profile_description(false, false, true, false),
+    ] {
+        assert!(matches!(
+            parse_device(key(), &missing_power),
+            Err(CapabilityError::NoCapabilities(issues))
+                if issues.iter().any(|reason| reason.contains("require On/Off"))
+        ));
+    }
+    instance["services"].as_array_mut().unwrap().remove(1);
+    assert_eq!(
+        parse_device(key(), &instance).unwrap_err(),
+        CapabilityError::UnsupportedDevice
+    );
+
+    for (brightness, ct, rgb, profile, reason) in [
         (
-            true,
             false,
             true,
             false,
-            "unsupported light capability combination",
+            LightProfile::OnOff,
+            "color temperature requires brightness",
+        ),
+        (
+            false,
+            false,
+            true,
+            LightProfile::OnOff,
+            "RGB requires brightness and color temperature",
         ),
         (
             true,
             false,
-            false,
             true,
-            "unsupported light capability combination",
-        ),
-        (
-            true,
-            true,
-            false,
-            true,
-            "unsupported light capability combination",
+            LightProfile::Dimmable,
+            "RGB requires brightness and color temperature",
         ),
     ] {
-        let result = parse_device(key(), &profile_description(on, brightness, ct, rgb));
-        if !on {
-            assert!(result.unwrap_err().to_string().contains(reason));
-        } else {
-            let parsed = result.unwrap();
-            assert!(!parsed.recognition().diagnostics().is_empty());
-            assert_eq!(
-                parsed.functions()[0].kind(),
-                FunctionKind::Light(if brightness {
-                    LightProfile::Dimmable
-                } else {
-                    LightProfile::OnOff
-                })
-            );
-        }
+        let parsed = parse_device(key(), &profile_description(true, brightness, ct, rgb)).unwrap();
+        assert_eq!(parsed.functions()[0].kind(), FunctionKind::Light(profile));
+        assert!(
+            parsed
+                .recognition()
+                .diagnostics()
+                .iter()
+                .any(|issue| issue.reason == reason)
+        );
     }
 }
 

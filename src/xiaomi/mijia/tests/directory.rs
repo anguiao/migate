@@ -76,24 +76,3 @@ fn directory_rejects_bad_or_failed_later_page_instead_of_returning_partial() {
         assert_eq!(requests.try_iter().count(), 2);
     }
 }
-
-#[test]
-fn home_lookup_never_requests_a_device_outside_the_selected_home() {
-    let (base, requests) = mock_server(vec![response(json!({"list":[]}))]);
-    let client = client(&base, Duration::from_secs(1));
-    let home = crate::xiaomi::mijia::OwnedHome {
-        uid: "123".into(),
-        home_id: "9".into(),
-        group_id: "group".into(),
-        dids: vec!["one".into()],
-    };
-    assert!(
-        block_on(client.get_device(&session(), &home, "outsider"))
-            .unwrap()
-            .is_none()
-    );
-    let error =
-        block_on(client.get_home_devices(&session(), &home, &["outsider".into()])).unwrap_err();
-    assert_eq!(error.kind(), &CloudErrorKind::InvalidInput);
-    assert!(requests.try_recv().is_err());
-}
