@@ -176,6 +176,7 @@ fn two_curtains_keep_independent_identities_names_and_endpoints() {
     };
     assert_ne!(first.unique_id, second.unique_id);
     assert_ne!(first.endpoint, second.endpoint);
+    assert_ne!(first.functions[0].endpoint, second.functions[0].endpoint);
     assert_ne!(first.functions[0].endpoint, first.endpoint);
     assert_ne!(second.functions[0].endpoint, second.endpoint);
     assert_eq!((&*first.label, &*second.label), ("Fabric", "Sheer"));
