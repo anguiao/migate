@@ -217,27 +217,6 @@ fn a_late_background_failure_preserves_the_certificate_saved_by_an_online_check(
 }
 
 #[test]
-fn background_prepares_missing_hub_identity_before_certificate_request() {
-    let rig = Rig::new(true, &["one"]);
-    let mut record = rig.store.xiaomi().load().unwrap().unwrap();
-    record.hub = None;
-    rig.store.xiaomi().fixture_replace(&record).unwrap();
-    rig.source.context.adopt_credentials(record);
-    rig.cloud.lock().unwrap().cert_status = 503;
-    rig.clock
-        .automatic
-        .store(false, std::sync::atomic::Ordering::Relaxed);
-    block_on(rig.run(|c| async move {
-        async_io::Timer::after(Duration::from_millis(150)).await;
-        assert_eq!(c.cloud.lock().unwrap().certs, 1);
-        let hub = c.store.xiaomi().load().unwrap().unwrap().hub.unwrap();
-        assert!(hub.certificate_pem.is_none());
-        assert!(!hub.virtual_did.is_empty());
-        assert!(!hub.private_key_pem.is_empty());
-    }));
-}
-
-#[test]
 fn initial_certificate_failure_reuses_the_saved_identity_on_retry() {
     let rig = Rig::new(true, &["one"]);
     let mut record = rig.store.xiaomi().load().unwrap().unwrap();

@@ -80,31 +80,6 @@ fn ha_rejection_and_refresh_do_not_request_an_extra_mijia_directory_round() {
 }
 
 #[test]
-fn saved_hub_control_works_with_stopped_ha_authorization() {
-    let rig = Rig::new(true, &["one"]);
-    let mut record = rig.store.xiaomi().load().unwrap().unwrap();
-    record.ha.stopped = true;
-    rig.store.xiaomi().fixture_replace(&record).unwrap();
-    rig.source.context.adopt_credentials(record);
-    block_on(rig.run(|control| async move {
-        control.announce();
-        let peer = Rc::new(Peer::default());
-        let current = &control;
-        control
-            .peer(peer, |peer| async move {
-                initialized(current, &peer, &["one"]).await;
-                function(&current.context, "one", "outlet:2")
-                    .execute(Command::On)
-                    .await
-                    .unwrap();
-                assert!(current.cloud.lock().unwrap().homes > 0);
-                assert_eq!(current.cloud.lock().unwrap().tokens, 0);
-            })
-            .await;
-    }));
-}
-
-#[test]
 fn token_deadline_is_polled_while_initial_mijia_directory_is_pending() {
     let rig = Rig::new(true, &["one"]);
     rig.clock
@@ -237,6 +212,60 @@ fn saved_refresh_is_adopted_before_slow_directory_and_certificate_finish() {
             assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 1);
         })
         .await;
+    }));
+}
+
+#[test]
+fn mijia_http_control_remains_available_through_ha_token_expiry_and_refresh_without_mqtt() {
+    use crate::xiaomi::auth::{AuthenticationState, FailureReason};
+
+    let rig = Rig::new(true, &["one"]);
+    rig.clock
+        .automatic
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    token_deadlines(&rig, 5, 10);
+    let (release, gate) = flume::bounded(1);
+    {
+        let mut cloud = rig.cloud.lock().unwrap();
+        cloud.online.insert("one".into());
+        cloud.token_gate = Some(gate);
+    }
+    block_on(rig.run(|c| async move {
+        let one = function(&c.context, "one", "outlet:2");
+        until(|| one.snapshot().availability == Availability::Available).await;
+        c.clock.advance(Duration::from_secs(5));
+        until(|| c.cloud.lock().unwrap().tokens == 1).await;
+        c.clock.advance(Duration::from_secs(5));
+        assert_eq!(
+            c.context.diagnostics().auth.ha,
+            AuthenticationState::Unavailable(FailureReason::AccessTokenExpired)
+        );
+        assert!(!c.context.token_usable());
+        assert!(c.context.notifications.borrow().is_none());
+        assert_eq!(
+            c.context.diagnostics().devices[0].selected_control,
+            Some(PathKind::Cloud)
+        );
+        one.execute(Command::On).await.unwrap();
+
+        c.cloud.lock().unwrap().token_gate = None;
+        release.send(()).unwrap();
+        until(|| c.context.diagnostics().auth.ha == AuthenticationState::Authenticated).await;
+        assert!(c.context.token_usable());
+        assert!(c.context.notifications.borrow().is_none());
+        assert_eq!(one.snapshot().availability, Availability::Available);
+        assert_eq!(
+            c.context.diagnostics().devices[0].selected_control,
+            Some(PathKind::Cloud)
+        );
+        one.execute(Command::Off).await.unwrap();
+        let cloud = c.cloud.lock().unwrap();
+        let writes = cloud
+            .property_writes
+            .iter()
+            .map(|(did, siid, piid, value, _)| (did.as_str(), *siid, *piid, *value))
+            .collect::<Vec<_>>();
+        assert_eq!(writes, [("one", 2, 1, true), ("one", 2, 1, false)]);
     }));
 }
 
@@ -421,36 +450,53 @@ fn temporary_refresh_failure_and_late_unauthorized_do_not_stop_ha() {
 }
 
 #[test]
-fn stopped_ha_stays_stopped_after_adapter_restart_while_mijia_and_hub_work() {
-    let mut rig = Rig::new(true, &["one"]);
-    rig.cloud.lock().unwrap().online.insert("one".into());
-    rig.store.xiaomi().stop_ha_refresh().unwrap();
-    (rig.source, rig.ready) = rig.reopen_adapter();
-    block_on(rig.run(|c| async move {
-        c.announce();
-        let control = &c;
-        c.peer(Rc::new(Peer::default()), |peer| async move {
-            initialized(control, &peer, &["one"]).await;
-            assert!(matches!(
-                control.context.diagnostics().auth.ha,
-                crate::xiaomi::auth::AuthenticationState::SignInRequired(_)
-            ));
-            assert!(!control.context.token_usable());
-            until(|| control.context.cloud_candidate("one", true).is_ok()).await;
-            function(&control.context, "one", "outlet:2")
-                .execute(Command::On)
-                .await
-                .unwrap();
-            assert_eq!(peer.count("rpcReq", "one", 2), 1);
-            let homes = control.cloud.lock().unwrap().homes;
-            control.clock.advance(Duration::from_secs(600));
-            until(|| control.cloud.lock().unwrap().homes > homes).await;
-            assert_eq!(control.cloud.lock().unwrap().ha_homes, 0);
-            assert_eq!(control.cloud.lock().unwrap().tokens, 0);
-            assert_eq!(control.cloud.lock().unwrap().certs, 0);
-        })
-        .await;
-    }));
+fn stopped_ha_preserves_signed_mijia_directory_refresh_and_hub_control_on_reload_and_restart() {
+    for restart in [false, true] {
+        let mut rig = Rig::new(true, &["one"]);
+        rig.cloud.lock().unwrap().online.insert("one".into());
+        rig.store.xiaomi().stop_ha_refresh().unwrap();
+        if restart {
+            (rig.source, rig.ready) = rig.reopen_adapter();
+        } else {
+            rig.source.context.reload_credentials();
+        }
+        block_on(rig.run(|c| async move {
+            c.announce();
+            let control = &c;
+            c.peer(Rc::new(Peer::default()), |peer| async move {
+                initialized(control, &peer, &["one"]).await;
+                assert!(matches!(
+                    control.context.diagnostics().auth.ha,
+                    crate::xiaomi::auth::AuthenticationState::SignInRequired(_)
+                ));
+                assert!(!control.context.token_usable());
+                until(|| control.context.cloud_candidate("one", true).is_ok()).await;
+                function(&control.context, "one", "outlet:2")
+                    .execute(Command::On)
+                    .await
+                    .unwrap();
+                assert_eq!(peer.count("rpcReq", "one", 2), 1);
+                let homes = control.cloud.lock().unwrap().homes;
+                control.clock.advance(Duration::from_secs(600));
+                until(|| control.cloud.lock().unwrap().homes > homes).await;
+                let cloud = control.cloud.lock().unwrap();
+                let (headers, body) = cloud.home_requests.last().unwrap();
+                assert!(headers.contains("serviceToken=device-session"), "{headers}");
+                let fields = url::form_urlencoded::parse(body.as_bytes())
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                for key in ["data", "_nonce", "signature"] {
+                    assert!(
+                        fields.get(key).is_some_and(|value| !value.is_empty()),
+                        "{key}"
+                    );
+                }
+                assert_eq!(cloud.ha_homes, 0);
+                assert_eq!(cloud.tokens, 0);
+                assert_eq!(cloud.certs, 0);
+            })
+            .await;
+        }));
+    }
 }
 
 #[test]
