@@ -1,6 +1,7 @@
 mod account;
 mod fabric;
 mod process;
+mod recovery;
 
 fn matter_address(port: u16) -> std::net::SocketAddr {
     let mut address = rs_matter::transport::MATTER_SOCKET_BIND_ADDR;

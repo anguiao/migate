@@ -63,3 +63,12 @@ fn cancelled_run_keeps_a_recorded_storage_failure() {
         .join()
         .unwrap();
 }
+
+impl Bridge<'_> {
+    pub(crate) fn persistence_write_for_test(&self, key: u16) -> impl FnOnce() + use<> {
+        let mut callback = self.store.clone();
+        move || {
+            assert!(callback.store(key, b"data", &mut []).is_err());
+        }
+    }
+}

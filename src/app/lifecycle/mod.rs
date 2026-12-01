@@ -219,15 +219,60 @@ async fn run_lifecycle<D: StartupDeadline>(
     };
     management.publish(app.clone());
     log::info!("MiGate bridge_id={}", options.identity.bridge_id);
-    let mut retry_at = app
-        .pending()
-        .then(|| Instant::now() + Duration::from_secs(1));
-    let mut retry_delay = Duration::from_secs(1);
+    serve_instances(
+        &app,
+        &startup,
+        management,
+        advertisement,
+        (source, stop),
+        pairing,
+        || Bridge::new(options.store, options.identity, app.clone()),
+    )
+    .await
+}
+
+struct ConfigurationRetry {
+    at: Option<Instant>,
+    delay: Duration,
+}
+
+impl ConfigurationRetry {
+    fn new(pending: bool, now: Instant) -> Self {
+        let delay = Duration::from_secs(1);
+        Self {
+            at: pending.then_some(now + delay),
+            delay,
+        }
+    }
+
+    fn failed(&mut self, now: Instant) {
+        self.at = Some(now + self.delay);
+        self.delay = (self.delay * 2).min(Duration::from_secs(60));
+    }
+
+    fn restart_delay(&mut self) {
+        self.delay = Duration::from_secs(1);
+    }
+}
+
+async fn serve_instances<'a, D: StartupDeadline>(
+    app: &Rc<App>,
+    startup: &StartupGate<D>,
+    management: &Management<'_>,
+    advertisement: &mut Advertisement,
+    signals: (
+        impl Future<Output = Result<(), RuntimeError>> + Unpin,
+        impl Future<Output = Result<(), RuntimeError>> + Unpin,
+    ),
+    pairing: impl Fn(PairingEvent) -> std::io::Result<()>,
+    new_bridge: impl Fn() -> Bridge<'a>,
+) -> Result<(), RuntimeError> {
+    let (mut source, mut stop) = signals;
+    let mut retry = ConfigurationRetry::new(app.pending(), Instant::now());
     loop {
-        let renamer: Rc<dyn crate::matter::LabelWriter> = app.clone();
-        let bridge = Bridge::new(options.store, options.identity, renamer);
+        let bridge = new_bridge();
         let mut runner = Box::pin(async {
-            startup.wait(&app).await;
+            startup.wait(app).await;
             management.set_pairing(bridge.pairing_control());
             bridge
                 .run_with_advertisement(app.matter_configuration(), advertisement, &pairing)
@@ -236,8 +281,8 @@ async fn run_lifecycle<D: StartupDeadline>(
         let mut finishing_advertisement = false;
         loop {
             let changed = app.listen();
-            let retry = async {
-                if let Some(at) = retry_at {
+            let scheduled_retry = async {
+                if let Some(at) = retry.at {
                     async_io::Timer::at(at).await;
                 } else {
                     future::pending::<()>().await;
@@ -252,12 +297,12 @@ async fn run_lifecycle<D: StartupDeadline>(
             let prefer_runner = startup.prefer_runner();
             let wake = future::or(
                 async {
-                    stop.as_mut().await?;
+                    (&mut stop).await?;
                     Ok::<_, RuntimeError>(Wake::Stop)
                 },
                 future::or(
                     async {
-                        source.as_mut().await?;
+                        (&mut source).await?;
                         Ok(Wake::Stop)
                     },
                     async {
@@ -273,7 +318,7 @@ async fn run_lifecycle<D: StartupDeadline>(
                             Ok(Wake::Configuration)
                         };
                         let retry = async {
-                            retry.await;
+                            scheduled_retry.await;
                             Ok(Wake::Retry)
                         };
                         if prefer_runner {
@@ -306,7 +351,7 @@ async fn run_lifecycle<D: StartupDeadline>(
                 break;
             }
             if matches!(wake, Wake::Configuration) {
-                retry_delay = Duration::from_secs(1);
+                retry.restart_delay();
             }
             let candidate = match app.plan() {
                 Ok(candidate) => candidate,
@@ -315,13 +360,12 @@ async fn run_lifecycle<D: StartupDeadline>(
                         "Configuration prepare failed; keeping committed configuration: {error}"
                     );
                     app.fail(error.to_string());
-                    retry_at = Some(Instant::now() + retry_delay);
-                    retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
+                    retry.failed(Instant::now());
                     continue;
                 }
             };
             let Some(candidate) = candidate else {
-                retry_at = None;
+                retry.at = None;
                 continue;
             };
             if candidate.rebuild {
@@ -334,15 +378,14 @@ async fn run_lifecycle<D: StartupDeadline>(
             let prepared = app.prepare(candidate);
             match app.apply(prepared) {
                 Ok(()) => {
-                    retry_at = None;
-                    retry_delay = Duration::from_secs(1);
+                    retry.at = None;
+                    retry.restart_delay();
                 }
                 Err(error) => {
                     log::warn!(
                         "Configuration apply failed; keeping committed configuration: {error}"
                     );
-                    retry_at = Some(Instant::now() + retry_delay);
-                    retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
+                    retry.failed(Instant::now());
                 }
             }
         }
@@ -357,8 +400,7 @@ async fn run_lifecycle<D: StartupDeadline>(
                     "Late configuration prepare failed; restarting the committed configuration: {error}"
                 );
                 app.fail(error.to_string());
-                retry_at = Some(Instant::now() + retry_delay);
-                retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
+                retry.failed(Instant::now());
                 continue;
             }
         };
@@ -366,19 +408,18 @@ async fn run_lifecycle<D: StartupDeadline>(
             let prepared = app.prepare(latest);
             match app.apply(prepared) {
                 Ok(()) => {
-                    retry_at = None;
-                    retry_delay = Duration::from_secs(1);
+                    retry.at = None;
+                    retry.restart_delay();
                 }
                 Err(error) => {
                     log::warn!(
                         "Configuration apply failed; keeping committed configuration: {error}"
                     );
-                    retry_at = Some(Instant::now() + retry_delay);
-                    retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
+                    retry.failed(Instant::now());
                 }
             }
         } else {
-            retry_at = None;
+            retry.at = None;
         }
     }
 }
