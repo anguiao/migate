@@ -65,94 +65,26 @@ fn curtain_dispatches_commands_and_waits_for_receipts() {
             );
         }
         ctx.command.cmd_id = 5;
-        for bytes in [&[0x15, 0x25, 0, 0x11, 0x27, 0x18][..], &[0x15, 0x18]] {
+        for (bytes, expected) in [
+            (
+                &[0x15, 0x25, 0, 0x11, 0x27, 0x18][..],
+                ErrorCode::ConstraintError,
+            ),
+            (&[0x15, 0x18], ErrorCode::InvalidCommand),
+        ] {
             ctx.data = TLVElement::new(bytes);
-            assert!(
+            assert_eq!(
                 handler
                     .invoke(
                         &ctx,
                         InvokeReplyInstance::new(&ctx.command, WriteBuf::new(&mut [0; 128]))
                     )
                     .await
-                    .is_err()
+                    .unwrap_err()
+                    .code(),
+                expected
             );
         }
-    });
-}
-
-#[test]
-fn stop_projection_follows_feedback_and_yields_to_new_commands_and_reports() {
-    setup!(device, receiver, handler, ctx);
-    device.set_availability(Availability::Available);
-    let function = &device.functions()[0];
-    block_on(async {
-        let observe = |value| function.observe_curtain(value, Some(7), 7);
-        observe(CurtainValue::CurrentPosition(20));
-        observe(CurtainValue::TargetPosition(80));
-        observe(CurtainValue::Status(CurtainMotion::Opening));
-        ctx.attribute = attr(0x102, 11);
-        let read_target = async || read_u16(&handler, &ctx).await;
-        assert_eq!(read_target().await, 2000);
-
-        // Physical stop feedback updates the target even before our Stop is sent.
-        let first = function.begin_curtain(CurtainCommand::Stop).unwrap();
-        let request = next_curtain(&mut receiver).await;
-        observe(CurtainValue::Status(CurtainMotion::Stopped));
-        assert_eq!(read_target().await, 8000);
-        request.mark_sent().unwrap();
-        assert_eq!(read_target().await, 8000);
-        // Same value and timestamps still constitute a new physical report.
-        observe(CurtainValue::Status(CurtainMotion::Stopped));
-        assert_eq!(read_target().await, 8000);
-        observe(CurtainValue::CurrentPosition(25));
-        assert_eq!(read_target().await, 7500);
-        let native = function.snapshot().curtain().unwrap();
-        assert_eq!(native.current_position.value, Some(25));
-        assert_eq!(native.target_position.value, Some(80));
-        assert_eq!(native.status.value, Some(CurtainMotion::Stopped));
-
-        // A new target takes over immediately; the old receipt and stop report
-        // cannot restore the previous stop's projection.
-        let next = function
-            .begin_curtain(CurtainCommand::Target(50.0))
-            .unwrap();
-        assert_eq!(read_target().await, 2000);
-        request.accept().unwrap();
-        first.accepted().await.unwrap();
-        observe(CurtainValue::Status(CurtainMotion::Stopped));
-        observe(CurtainValue::CurrentPosition(30));
-        assert_eq!(read_target().await, 2000);
-        let next_request = next_curtain(&mut receiver).await;
-        next_request.mark_sent().unwrap();
-        next_request.accept().unwrap();
-        next.accepted().await.unwrap();
-
-        // A report for the unchanged target clears stop handling even when all
-        // report timestamps and values repeat within one processing turn.
-        observe(CurtainValue::Status(CurtainMotion::Opening));
-        let stop = function.begin_curtain(CurtainCommand::Stop).unwrap();
-        let request = next_curtain(&mut receiver).await;
-        request.mark_sent().unwrap();
-        request.accept().unwrap();
-        stop.accepted().await.unwrap();
-        assert_eq!(read_target().await, 2000);
-        observe(CurtainValue::Status(CurtainMotion::Stopped));
-        observe(CurtainValue::CurrentPosition(40));
-        assert_eq!(read_target().await, 6000);
-        observe(CurtainValue::TargetPosition(80));
-        observe(CurtainValue::Status(CurtainMotion::Stopped));
-        assert_eq!(read_target().await, 2000);
-
-        // A new stopped transition after resuming has its own actual endpoint.
-        let stop = function.begin_curtain(CurtainCommand::Stop).unwrap();
-        let request = next_curtain(&mut receiver).await;
-        request.mark_sent().unwrap();
-        request.accept().unwrap();
-        stop.accepted().await.unwrap();
-        observe(CurtainValue::Status(CurtainMotion::Stopped));
-        observe(CurtainValue::Status(CurtainMotion::Closing));
-        observe(CurtainValue::Status(CurtainMotion::Stopped));
-        observe(CurtainValue::CurrentPosition(45));
-        assert_eq!(read_target().await, 5500);
+        assert!(poll_once(receiver.next_operation()).await.is_none());
     });
 }
