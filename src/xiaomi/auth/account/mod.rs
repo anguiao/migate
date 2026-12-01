@@ -314,21 +314,25 @@ impl QrAttempt {
         expected_uid: Option<&str>,
     ) -> Result<AuthenticatedAccount, AccountError> {
         let stage = AccountStage::QrPolling;
-        let data = loop {
-            let remaining = self.remaining();
-            if remaining.is_zero() {
-                return Err(AccountError::new(stage, AccountErrorKind::Timeout));
-            }
-            let response = self
-                .flow
-                .send_get(&self.polling_url, remaining.min(self.flow.timeout), stage)
-                .await;
-            match response {
-                Err(error) if error.kind == AccountErrorKind::Timeout => continue,
-                Err(error) => return Err(error),
-                Ok(response) => break account_json(response, &self.polling_url, stage).await?,
+        // The QR deadline spans all retries and body reads, even below curl's timer resolution.
+        let expired = async {
+            async_io::Timer::at(self.expires_at).await;
+            Err(AccountError::new(stage, AccountErrorKind::Timeout))
+        };
+        let poll = async {
+            loop {
+                match self
+                    .flow
+                    .send_get(&self.polling_url, self.flow.timeout, stage)
+                    .await
+                {
+                    Err(error) if error.kind == AccountErrorKind::Timeout => continue,
+                    Err(error) => return Err(error),
+                    Ok(response) => return account_json(response, &self.polling_url, stage).await,
+                }
             }
         };
+        let data = futures_lite::future::or(expired, poll).await?;
         if self.remaining().is_zero() {
             return Err(AccountError::new(stage, AccountErrorKind::Timeout));
         }

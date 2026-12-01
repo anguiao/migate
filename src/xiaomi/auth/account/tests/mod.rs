@@ -601,6 +601,42 @@ fn expired_qr_does_not_poll_and_new_attempts_use_fresh_cookies() {
 }
 
 #[test]
+fn qr_deadline_bounds_a_pending_poll_and_a_partial_response_body() {
+    for hold_body in [false, true] {
+        let (_release, gate) = flume::bounded(0);
+        let (sent, body_started) = flume::bounded(1);
+        let response = MockResponse::json(200, &poll_body(UID));
+        let (remaining, response) = if hold_body {
+            (
+                Duration::from_millis(500),
+                response.hold_body_after(1, sent, gate),
+            )
+        } else {
+            (Duration::from_micros(900), response.gated(gate))
+        };
+        let (base, _) = mock_server(vec![MockResponse::json(200, &qr_body()), response]);
+        let client = AccountClient::for_test(&base, Duration::from_secs(30));
+        let mut qr = block_on(client.start_qr(identity())).unwrap();
+        let error = block_on(async {
+            qr.expires_at = Instant::now() + remaining;
+            futures_lite::future::or(qr.poll(Some(UID)), async {
+                async_io::Timer::after(Duration::from_secs(3)).await;
+                panic!("QR polling outlived its deadline with {remaining:?} remaining");
+            })
+            .await
+        })
+        .unwrap_err();
+        assert_eq!(
+            (error.stage(), error.kind()),
+            (AccountStage::QrPolling, AccountErrorKind::Timeout)
+        );
+        if hold_body {
+            body_started.try_recv().unwrap();
+        }
+    }
+}
+
+#[test]
 fn poll_request_timeouts_retry_within_the_same_qr_deadline() {
     let (_release, gate) = flume::bounded(0);
     let mut first_poll = Some(gate);
