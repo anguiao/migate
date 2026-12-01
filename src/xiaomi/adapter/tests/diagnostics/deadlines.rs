@@ -647,6 +647,12 @@ fn credential_expiry_without_devices_is_published_without_completing_an_authenti
             );
             c.clock.advance(Duration::from_secs(2));
             let instant = c.context.diagnostics();
+            assert_eq!(
+                instant.auth.ha,
+                crate::xiaomi::auth::AuthenticationState::Unavailable(
+                    crate::xiaomi::auth::FailureReason::AccessTokenExpired
+                )
+            );
             assert_eq!(instant.auth.completed_at(), before.auth.completed_at());
             until(|| published.borrow().contains(&instant)).await;
             assert_eq!(
@@ -656,6 +662,10 @@ fn credential_expiry_without_devices_is_published_without_completing_an_authenti
             c.cloud.lock().unwrap().token_gate = None;
             release.send(()).unwrap();
             until(|| c.context.token_usable()).await;
+            assert_eq!(
+                c.context.diagnostics().auth.ha,
+                crate::xiaomi::auth::AuthenticationState::Authenticated
+            );
             assert_eq!(c.context.diagnostics().auth.completed_at(), c.clock.wall());
         },
     ));

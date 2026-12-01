@@ -107,6 +107,7 @@ fn one_device_access_event_preserves_other_devices_and_the_global_priority_reaso
             // Another access fact has not been dispatched yet. A one-DID event
             // must not consume that device's pending transition.
             control.context.hub.borrow_mut().device_offline("two");
+            control.context.hub.borrow_mut().degrade();
             local_device_offline(&control.context, &handle, "one");
             assert_eq!(
                 recorded(control, "one").as_deref(),
@@ -115,6 +116,15 @@ fn one_device_access_event_preserves_other_devices_and_the_global_priority_reaso
             assert_eq!(recorded(control, "two"), other);
             let status = control.context.diagnostics();
             assert_eq!(status.routing.last_switch_reason, global);
+            assert_eq!(
+                status
+                    .devices
+                    .iter()
+                    .find(|d| d.did == "two")
+                    .unwrap()
+                    .selected_control,
+                Some(PathKind::Cloud)
+            );
             assert_eq!(recorded(control, "two"), other);
         })
         .await;
@@ -135,10 +145,26 @@ fn repeated_directory_and_property_feedback_keep_the_last_real_switch_reason() {
                     && control.context.active_notification("one") == Some(PathKind::Local)
             })
             .await;
+            control
+                .clock
+                .automatic
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             let reason = recorded(control, "one");
+            assert!(reason.is_some());
+            assert_ne!(
+                reason.as_deref(),
+                Some("complete cloud directory and device information synchronized")
+            );
             let count = control.cloud.lock().unwrap().infos;
+            let mut changed = control.context.configuration_changed.listen();
             control.context.request_sync();
-            until(|| control.cloud.lock().unwrap().infos > count).await;
+            loop {
+                changed.await;
+                if control.cloud.lock().unwrap().infos > count {
+                    break;
+                }
+                changed = control.context.configuration_changed.listen();
+            }
             peer.notify("one", 2, true);
             until(|| {
                 function(&control.context, "one", "outlet:2")
@@ -164,9 +190,26 @@ fn member_online_change_records_the_dependent_virtual_group_only() {
         future::or(cloud.run(&listener), async {
             repair_ready(&c).await;
             until(|| c.context.active_notification("group-1") == Some(PathKind::Cloud)).await;
+            c.clock
+                .automatic
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             let other = recorded(&c, "member-b");
+            c.context
+                .directory
+                .borrow_mut()
+                .devices
+                .get_mut("member-b")
+                .unwrap()
+                .cloud_access
+                .as_mut()
+                .unwrap()
+                .online = false;
             cloud.online("member-a", false);
-            until(|| c.context.active_notification("group-1").is_none()).await;
+            until(|| {
+                recorded(&c, "member-a").as_deref() == Some("cloud online conditions changed")
+                    && c.context.active_notification("group-1").is_none()
+            })
+            .await;
             assert_eq!(
                 recorded(&c, "member-a").as_deref(),
                 Some("cloud online conditions changed")

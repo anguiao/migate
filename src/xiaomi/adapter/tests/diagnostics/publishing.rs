@@ -60,7 +60,6 @@ fn unchanged_relay_mode_feedback_publishes_its_new_property_source_without_queri
                         .clock
                         .automatic
                         .store(false, std::sync::atomic::Ordering::Relaxed);
-                    async_io::Timer::after(Duration::from_millis(30)).await;
                     let current = control.context.directory.borrow().devices["one"]
                         .work
                         .clone()
@@ -73,12 +72,18 @@ fn unchanged_relay_mode_feedback_publishes_its_new_property_source_without_queri
                         ) == Some(PathKind::Cloud)
                     })
                     .await;
-                    async_io::Timer::after(Duration::from_millis(30)).await;
-                    assert!(
+                    until(|| {
                         reports
                             .borrow()
-                            .iter()
-                            .any(|status| mode_source(status) == Some(PathKind::Cloud))
+                            .last()
+                            .is_some_and(|status| mode_source(status) == Some(PathKind::Cloud))
+                    })
+                    .await;
+                    assert_eq!(
+                        function(&control.context, "one", "relay:2")
+                            .snapshot()
+                            .relay_mode(),
+                        Some(crate::device::RelayMode::Wired)
                     );
                 })
                 .await;

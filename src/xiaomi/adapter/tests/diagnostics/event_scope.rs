@@ -150,6 +150,8 @@ fn ordinary_and_repeated_cloud_rejections_do_not_process_pending_access_changes(
         );
         c.context.cloud_error(&path, Some("one"), &error);
         let rejected = recorded(&c, "one");
+        assert_ne!(rejected, one);
+        assert!(rejected.is_some());
         c.context.cloud_error(&path, Some("one"), &error);
         assert_eq!(recorded(&c, "one"), rejected);
         assert_pending_history(&c, "two", &other);
