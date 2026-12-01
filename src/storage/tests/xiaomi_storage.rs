@@ -10,7 +10,7 @@ use crate::{
     },
 };
 use rusqlite::Connection;
-use std::{error::Error as _, fs};
+use std::error::Error as _;
 
 const UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
 const REDIRECT: &str =
@@ -97,12 +97,27 @@ fn missing_core_credentials_are_rejected_at_load() {
 }
 
 #[test]
-fn login_credentials_persist_and_replace_atomically() {
+fn initial_login_and_same_account_replacement_persist_the_credentials_and_hub() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    assert!(store.xiaomi().load().unwrap().is_none());
-    let first = record("first");
-    store.xiaomi().fixture_replace(&first).unwrap();
+    assert!(store.xiaomi().snapshot().unwrap().record.is_none());
+    let mut first = record("first");
+    let hub = first.hub.take().unwrap();
+    store
+        .xiaomi()
+        .commit_login(
+            &first.recovery.credentials,
+            &first.mijia,
+            UUID,
+            &first.ha.authorization,
+        )
+        .unwrap();
+    assert_eq!(
+        store.xiaomi().current_snapshot().record,
+        Some(first.clone())
+    );
+    store.xiaomi().create_hub(&hub).unwrap();
+    first.hub = Some(hub);
     assert_eq!(store.xiaomi().load().unwrap(), Some(first.clone()));
     let mut second = first.clone();
     second.recovery.credentials = recovery(&first.uid, "second");
@@ -193,6 +208,12 @@ fn rejected_transactional_writes_preserve_the_original_and_hide_secrets() {
     let store = Store::open(dir.path()).unwrap();
     let original = record("original");
     store.xiaomi().fixture_replace(&original).unwrap();
+    store.xiaomi().snapshot().unwrap();
+    store
+        .xiaomi()
+        .stop_recovery(RecoveryStop::Rejected)
+        .unwrap();
+    store.xiaomi().stop_ha_refresh().unwrap();
     let db = Connection::open(store.path()).unwrap();
     db.execute_batch("CREATE TRIGGER reject_tokens AFTER UPDATE ON xiaomi_ha_oauth BEGIN SELECT RAISE(ABORT, 'SECRET CONTENT'); END;
         CREATE TRIGGER reject_certificate AFTER UPDATE ON xiaomi_hub BEGIN SELECT RAISE(ABORT, 'SECRET CONTENT'); END;").unwrap();
@@ -214,7 +235,7 @@ fn rejected_transactional_writes_preserve_the_original_and_hide_secrets() {
         let error = result.unwrap_err();
         assert!(error.source().unwrap().is::<rusqlite::Error>());
         assert!(!format!("{error:?} {error}").contains("SECRET CONTENT"));
-        assert_eq!(store.xiaomi().load().unwrap(), Some(original.clone()));
+        assert_eq!(store.xiaomi().load().unwrap(), before.record);
         let current = store.xiaomi().current_snapshot();
         assert_eq!(current.record, before.record);
         assert_eq!(current.ha_generation, before.ha_generation);
@@ -236,12 +257,15 @@ fn stopped_groups_survive_restart_and_only_login_commit_clears_them() {
     store.xiaomi().stop_ha_refresh().unwrap();
     drop(store);
     let store = Store::open(dir.path()).unwrap();
+    store.xiaomi().update_tokens(&tokens("background")).unwrap();
+    store.xiaomi().update_certificate("renewed").unwrap();
     let stopped = store.xiaomi().load().unwrap().unwrap();
     assert_eq!(
         stopped.recovery.stop,
         Some(RecoveryStop::VerificationRequired)
     );
     assert!(stopped.ha.stopped);
+    assert!(stopped.ha_authorization().is_none());
     let oauth = HaAuthorization {
         redirect_uri: REDIRECT.into(),
         tokens: tokens("login"),
@@ -258,47 +282,10 @@ fn stopped_groups_survive_restart_and_only_login_commit_clears_them() {
     let saved = store.xiaomi().load().unwrap().unwrap();
     assert_eq!(saved.recovery.stop, None);
     assert!(!saved.ha.stopped);
-    assert_eq!(saved.hub, old.hub);
+    assert_eq!(saved.hub, stopped.hub);
+    assert_eq!(saved.recovery.credentials, recovery(&uid, "login"));
     assert_eq!(saved.mijia, session(&uid, "login"));
     assert_eq!(saved.ha.authorization, oauth);
-}
-
-#[test]
-fn login_commit_rolls_back_all_groups_and_stops_on_storage_failure() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let old = record("old");
-    store.xiaomi().fixture_replace(&old).unwrap();
-    store.xiaomi().snapshot().unwrap();
-    store
-        .xiaomi()
-        .stop_recovery(RecoveryStop::Rejected)
-        .unwrap();
-    store.xiaomi().stop_ha_refresh().unwrap();
-    let before = store.xiaomi().load().unwrap();
-    let before_snapshot = store.xiaomi().current_snapshot();
-    let oauth = HaAuthorization {
-        redirect_uri: REDIRECT.into(),
-        tokens: tokens("new"),
-    };
-    Connection::open(store.path()).unwrap().execute_batch(
-        "CREATE TRIGGER reject_login BEFORE UPDATE ON xiaomi_ha_oauth BEGIN SELECT RAISE(ABORT, 'reject'); END;").unwrap();
-    assert!(
-        store
-            .xiaomi()
-            .commit_login(
-                &recovery(&old.uid, "new"),
-                &session(&old.uid, "new"),
-                UUID,
-                &oauth
-            )
-            .is_err()
-    );
-    assert_eq!(store.xiaomi().load().unwrap(), before);
-    assert_eq!(
-        store.xiaomi().current_snapshot().record,
-        before_snapshot.record
-    );
 }
 
 #[test]
@@ -349,43 +336,34 @@ fn hub_identity_can_be_prepared_before_its_certificate() {
 }
 
 #[test]
-fn malformed_credentials_can_be_removed_without_loading_them() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    store.xiaomi().fixture_replace(&record("valid")).unwrap();
-    Connection::open(store.path())
-        .unwrap()
-        .execute("UPDATE xiaomi_account SET region = 'us'", [])
-        .unwrap();
-    assert!(store.xiaomi().load().is_err());
-    store.xiaomi().logout().unwrap();
-    assert!(store.xiaomi().load().unwrap().is_none());
-    store.xiaomi().logout().unwrap();
-}
-
-#[test]
-fn malformed_single_account_slot_is_not_treated_as_signed_out() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let identity = store.load_identity().unwrap();
-    store.matter().put(7, b"paired").unwrap();
-    store.xiaomi().fixture_replace(&record("valid")).unwrap();
-    let db = Connection::open(store.path()).unwrap();
-    db.execute_batch("PRAGMA ignore_check_constraints = ON; UPDATE xiaomi_account SET id = 2;")
-        .unwrap();
-    assert!(store.xiaomi().load().is_err());
-    store.xiaomi().logout().unwrap();
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM xiaomi_account", [], |row| row
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    assert_eq!(store.load_identity().unwrap(), identity);
-    assert_eq!(
-        store.matter().get(7).unwrap().as_deref(),
-        Some(b"paired".as_slice())
-    );
+fn logout_clears_malformed_account_rows_and_preserves_unrelated_state() {
+    for corruption in [
+        "UPDATE xiaomi_account SET region = 'us'",
+        "PRAGMA ignore_check_constraints = ON; UPDATE xiaomi_account SET id = 2",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let identity = store.load_identity().unwrap();
+        store.matter().put(7, b"paired").unwrap();
+        store.xiaomi().fixture_replace(&record("valid")).unwrap();
+        let db = Connection::open(store.path()).unwrap();
+        db.execute_batch(corruption).unwrap();
+        assert!(store.xiaomi().load().is_err());
+        store.xiaomi().logout().unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM xiaomi_account", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert!(store.xiaomi().load().unwrap().is_none());
+        store.xiaomi().logout().unwrap();
+        assert_eq!(store.load_identity().unwrap(), identity);
+        assert_eq!(
+            store.matter().get(7).unwrap().as_deref(),
+            Some(b"paired".as_slice())
+        );
+    }
 }
 
 #[test]
@@ -430,29 +408,4 @@ fn rejects_invalid_semantics_without_overwriting_credentials() {
             .is_err()
     );
     assert_eq!(store.xiaomi().load().unwrap(), Some(original));
-}
-
-#[cfg(unix)]
-#[test]
-fn stored_credentials_and_matter_records_use_private_permissions() {
-    use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("private");
-    fs::create_dir(&dir).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    let store = Store::open(&dir).unwrap();
-    store.matter().put(1, b"secret").unwrap();
-    store.xiaomi().fixture_replace(&record("secret")).unwrap();
-    assert_eq!(
-        fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        fs::metadata(dir.join("state.db"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
 }

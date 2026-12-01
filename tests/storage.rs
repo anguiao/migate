@@ -113,16 +113,17 @@ fn corruption_and_partial_initialization_are_preserved() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
         fs::write(&path, contents).unwrap();
-        let error = Store::open(dir.path())
-            .and_then(|store| store.load_identity())
-            .unwrap_err();
+        let error = Store::open(dir.path()).err().unwrap();
+        assert_eq!(error.operation(), "validate database schema");
         assert!(error.to_string().contains(path.to_str().unwrap()));
         assert!(!format!("{error:?} {error}").contains("SECRET CONTENT"));
         assert_eq!(fs::read(path).unwrap(), contents);
     }
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("leftover"), b"secret").unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    let error = Store::open(dir.path()).err().unwrap();
+    assert_eq!(error.operation(), "initialize data directory");
+    assert!(error.to_string().contains("initialization is incomplete"));
     assert!(!dir.path().join("state.db").exists());
     assert_eq!(fs::read(dir.path().join("leftover")).unwrap(), b"secret");
 }
@@ -244,6 +245,12 @@ fn unsupported_schema_is_rejected_without_modifying_data_or_permissions() {
 
     let error = Store::open(&dir).err().unwrap();
     assert_eq!(error.path(), path);
+    assert_eq!(error.operation(), "validate database schema");
+    assert!(
+        error
+            .to_string()
+            .contains("Database version is not supported")
+    );
     // A rejected database must be left byte-for-byte and permission-for-
     // permission untouched: no journal, no chmod, no schema rewrite.
     assert_eq!(directory_snapshot(&dir), before);
@@ -284,6 +291,32 @@ fn invalid_current_schema_reports_sql_errors_without_replacing_identity() {
         .unwrap();
 
     let reopened = Store::open(dir.path()).unwrap();
-    assert!(reopened.matter().get(7).is_err());
+    let error = reopened.matter().get(7).unwrap_err();
+    assert_eq!(error.operation(), "read Matter data for key 7");
+    assert!(error.source().unwrap().is::<rusqlite::Error>());
     assert_eq!(reopened.load_identity().unwrap(), identity);
+}
+
+#[cfg(unix)]
+#[test]
+fn opening_storage_tightens_directory_and_database_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("private");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(store.path(), dir.join("state.db"));
+    assert_eq!(
+        fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(dir.join("state.db"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
 }

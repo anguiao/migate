@@ -38,44 +38,11 @@ fn confirmed_records_are_scoped_and_survive_reopen() {
 
 #[test]
 fn same_account_login_preserves_lan_and_logout_erases_it() {
-    use crate::{
-        configuration::Scope,
-        storage::{Store, TokenSet, XiaomiRecord},
-        xiaomi::{
-            auth::{AccountClientIdentity, AccountCredentials},
-            lan::Token,
-            mijia::MijiaSession,
-        },
-    };
+    use crate::{configuration::Scope, storage::Store, xiaomi::lan::Token};
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let credentials = |uid: &str| XiaomiRecord {
-        ha: crate::storage::HaClient {
-            client_uuid: "550e8400-e29b-41d4-a716-446655440000".into(),
-            authorization: crate::storage::HaAuthorization {
-                redirect_uri:
-                    "http://homeassistant.local:8123/api/webhook/0123456789abcdef0123456789abcdef"
-                        .into(),
-                tokens: TokenSet {
-                    access_token: "access".into(),
-                    refresh_token: "refresh".into(),
-                    expires_at: 10,
-                    refresh_at: 5,
-                },
-            },
-            stopped: false,
-        },
-        hub: Some(crate::storage::HubIdentity {
-            virtual_did: "18446744073709551615".into(),
-            private_key_pem: "private".into(),
-            certificate_pem: Some("certificate".into()),
-        }),
-        ..crate::storage::tests::xiaomi_credentials(uid)
-    };
-    store
-        .xiaomi()
-        .fixture_replace(&credentials("owner"))
-        .unwrap();
+    let old = super::xiaomi_credentials("owner");
+    store.xiaomi().fixture_replace(&old).unwrap();
     let scope = Scope {
         uid: "owner".into(),
         home_id: "home".into(),
@@ -91,36 +58,27 @@ fn same_account_login_preserves_lan_and_logout_erases_it() {
         ]),
     };
     store.lan().save(&record).unwrap();
-    let login = |uid: &str| {
-        (
-            AccountCredentials::new(
-                uid.into(),
-                "cuser".into(),
-                "pass".into(),
-                AccountClientIdentity::new("device".into(), "agent".into()).unwrap(),
-            )
-            .unwrap(),
-            MijiaSession::new(
-                uid.into(),
-                "service".into(),
-                "c2VjdXJpdHk=".into(),
-                "agent".into(),
-            )
-            .unwrap(),
-        )
+    let second_record = crate::storage::LanRecord {
+        scope: Scope {
+            home_id: "second".into(),
+            ..scope.clone()
+        },
+        did: "another".into(),
+        ..record.clone()
     };
-    let authorization = credentials("owner").ha.authorization;
+    store.lan().save(&second_record).unwrap();
+    let mut updated = old.ha.authorization.clone();
+    updated.tokens.access_token = "replacement".into();
     let db = rusqlite::Connection::open(store.path()).unwrap();
     db.execute_batch("CREATE TRIGGER reject_auth BEFORE UPDATE ON xiaomi_ha_oauth BEGIN SELECT RAISE(ABORT, 'rejected'); END;").unwrap();
-    let (account, session) = login("owner");
     assert!(
         store
             .xiaomi()
             .commit_login(
-                &account,
-                &session,
-                "550e8400-e29b-41d4-a716-446655440000",
-                &authorization
+                &old.recovery.credentials,
+                &old.mijia,
+                &old.ha.client_uuid,
+                &updated
             )
             .is_err()
     );
@@ -128,20 +86,32 @@ fn same_account_login_preserves_lan_and_logout_erases_it() {
         store.lan().load(&scope, &record.did).unwrap(),
         Some(record.clone())
     );
+    assert_eq!(store.xiaomi().load().unwrap(), Some(old.clone()));
     db.execute_batch("DROP TRIGGER reject_auth;").unwrap();
     store
         .xiaomi()
         .commit_login(
-            &account,
-            &session,
-            "550e8400-e29b-41d4-a716-446655440000",
-            &authorization,
+            &old.recovery.credentials,
+            &old.mijia,
+            &old.ha.client_uuid,
+            &updated,
         )
         .unwrap();
     assert_eq!(
         store.lan().load(&scope, &record.did).unwrap(),
         Some(record.clone())
     );
+    assert_eq!(
+        store.xiaomi().load().unwrap().unwrap().ha.authorization,
+        updated
+    );
     store.xiaomi().logout().unwrap();
+    assert!(
+        store
+            .lan()
+            .load(&second_record.scope, &second_record.did)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(store.lan().load(&scope, &record.did).unwrap(), None);
 }
