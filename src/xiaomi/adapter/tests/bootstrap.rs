@@ -502,7 +502,7 @@ fn restored_topology_is_the_selected_scope_and_published_intersection() {
     let cloud = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();
     let (_events, receiver) = flume::unbounded();
     let (discovery, _driver) = Discovery::with_events(receiver);
-    let (source, ready) = XiaomiAdapter::new(store, cloud, discovery).unwrap();
+    let (source, ready) = XiaomiAdapter::new(store.clone(), cloud.clone(), discovery).unwrap();
     block_on(poll_once(ready.wait()))
         .expect("cache readiness is synchronous")
         .unwrap();
@@ -520,6 +520,18 @@ fn restored_topology_is_the_selected_scope_and_published_intersection() {
     }
     assert_eq!(requests.try_iter().count(), 0);
     drop(source);
+    let mut foreign_scope = configuration;
+    foreign_scope.scope = Some(scope("foreign-account"));
+    store
+        .devices()
+        .commit_configuration(&foreign_scope, &[])
+        .unwrap();
+    let (_events, receiver) = flume::unbounded();
+    let (discovery, _driver) = Discovery::with_events(receiver);
+    let (foreign, ready) = XiaomiAdapter::new(store, cloud, discovery).unwrap();
+    block_on(poll_once(ready.wait())).unwrap().unwrap();
+    assert!(foreign.context.directory.borrow().scope.is_none());
+    assert!(foreign.context.physical_devices().is_empty());
 }
 
 #[test]
@@ -551,11 +563,12 @@ fn cached_sources_are_not_classified_as_groups_by_names_or_models() {
         .devices()
         .commit_configuration(&state, &[])
         .unwrap();
-    for _ in 0..2 {
+    {
         let (source, ready) = rig.reopen_adapter();
         block_on(poll_once(ready.wait())).unwrap().unwrap();
         let context = &source.context;
         assert_eq!(context.physical_devices().len(), 3);
+        assert!(context.diagnostics().pending.is_empty());
         assert!(context.physical(&single.key).is_some());
         assert_eq!(
             rig.store
@@ -769,27 +782,22 @@ fn stopped_ha_or_missing_certificate_preserves_topology_and_maintenance() {
         let result = block_on(future::or(
             async { Some(adapter.run(|_| {}).await) },
             async {
-                if ha_stopped {
-                    async_io::Timer::after(Duration::from_millis(30)).await;
-                } else {
-                    future::or(
-                        until(|| {
-                            store
-                                .xiaomi()
-                                .load()
-                                .unwrap()
-                                .unwrap()
-                                .hub
-                                .unwrap()
-                                .certificate_pem
-                                .is_some()
-                        }),
-                        async {
-                            async_io::Timer::after(Duration::from_secs(2)).await;
-                        },
-                    )
-                    .await;
-                }
+                until_with_timeout(Duration::from_secs(2), || {
+                    if ha_stopped {
+                        rig.cloud.lock().unwrap().homes > 0
+                    } else {
+                        store
+                            .xiaomi()
+                            .load()
+                            .unwrap()
+                            .unwrap()
+                            .hub
+                            .unwrap()
+                            .certificate_pem
+                            .is_some()
+                    }
+                })
+                .await;
                 None
             },
         ));

@@ -279,7 +279,7 @@ fn logical_only_group_change_keeps_subscriptions_and_projects_to_the_new_sink() 
                 Rc::ptr_eq(&runtime, &current),
                 "a logical-only group change must reuse the native runtime"
             );
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            assert!(!current.life.is_closed());
             assert_eq!(
                 peer.count("subscribe", "group-1", 2),
                 subscribes,
@@ -289,8 +289,6 @@ fn logical_only_group_change_keeps_subscriptions_and_projects_to_the_new_sink() 
             // The retired logical instance cannot accept a new command or
             // reach the wire after the sink swap.
             assert!(old.execute(Command::On).await.is_err());
-            async_io::Timer::after(Duration::from_millis(20)).await;
-            assert_eq!(peer.count("rpcReq", "group-1", 2), writes);
 
             // Native notifications now project into the new logical sink.
             let new = function(&control.context, "group-1", "light:2");
@@ -301,6 +299,8 @@ fn logical_only_group_change_keeps_subscriptions_and_projects_to_the_new_sink() 
                 false,
             );
             until(|| new.snapshot().power() == Some(Power::Off)).await;
+            assert_eq!(peer.count("rpcReq", "group-1", 2), writes);
+            assert_eq!(peer.count("subscribe", "group-1", 2), subscribes);
         })
         .await;
     }));
@@ -351,7 +351,7 @@ fn a_sent_outlet_receipt_survives_revocation_readmission_without_touching_the_ne
     }
     block_on(rig.run(|c| async move {
         until(|| c.cloud.lock().unwrap().homes > 0).await;
-        for code in [0, -704] {
+        for code in [0, -704, -704_042_011, -704_012_904] {
             let old = function(&c.context, "one", "outlet:2");
             until(|| old.snapshot().power() == Some(Power::Off)).await;
             let (release, gate) = flume::bounded(1);
@@ -393,7 +393,7 @@ fn a_sent_outlet_receipt_survives_revocation_readmission_without_touching_the_ne
             assert_eq!(last.actual_path, Some(PathKind::Cloud));
             assert_eq!(last.result, Some(expected));
             assert!(status[0].inflight.is_none());
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            assert!(c.context.cloud_candidate("one", true).is_ok());
             assert_eq!(old.snapshot().power(), Some(Power::Off));
             assert_eq!(new.snapshot().power(), Some(Power::Off));
             assert_eq!(c.cloud.lock().unwrap().property_writes.len(), writes + 1);

@@ -354,7 +354,9 @@ fn group_waits_for_its_actual_member_sources_without_unrelated_hidden_brightness
                     group.notify_value_at(binding, &value, None, false, false, 1);
                 }
             }
+            assert!(!source.initial_reads_ready(&configuration));
             for did in ["member-a", "member-b"] {
+                assert!(!source.initial_reads_ready(&configuration));
                 let member = work(&restored.context, did);
                 for (binding, value) in [
                     (POWER, json!(true)),

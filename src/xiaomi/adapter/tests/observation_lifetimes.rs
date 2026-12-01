@@ -90,6 +90,14 @@ fn a_source_change_and_new_read_do_not_invalidate_a_held_write_without_notificat
         let control = &c;
         c.peer(Rc::new(Peer::default()), |peer| async move {
             freeze_initialized(control, &peer, &["one", "two"]).await;
+            peer.state.borrow_mut().pushless.insert("one".into());
+            peer.list_changed(&["one"]);
+            until(|| {
+                device_work(control, "one")
+                    .function_observer("outlet:2")
+                    .is_none()
+            })
+            .await;
             let one = function(&control.context, "one", "outlet:2");
             let two = function(&control.context, "two", "outlet:2");
             peer.state.borrow_mut().hold_writes = true;

@@ -128,6 +128,9 @@ fn subscription_and_read_retries_are_bounded_and_later_events_restore_them() {
                         == Some(Power::On)
                 })
                 .await;
+                assert!(read_work.refresh.borrow().property_problem("outlet:2", read_binding).is_none());
+                peer.notify("multi", 9, true);
+                until(|| function(&control.context, "multi", "outlet:9").snapshot().power() == Some(Power::On)).await;
                 // Availability and the new notification baseline can request separate reads.
                 let recovered_reads = peer.count("get", "one", 2) - failed_reads;
                 assert!((1..=2).contains(&recovered_reads), "{recovered_reads}");
