@@ -105,6 +105,14 @@ fn fan_stored_bindings_are_validated() {
         ),
     ] {
         let mut invalid = valid.clone();
+        if let Some(field @ ("model" | "instance_type")) =
+            pointer.strip_prefix("/devices/0/native/")
+        {
+            invalid["descriptions"][0][field] = value.clone();
+            if field == "instance_type" {
+                invalid["descriptions"][0]["instance"]["type"] = value.clone();
+            }
+        }
         *invalid.pointer_mut(pointer).unwrap() = value;
         corrupt(&store, &invalid);
         assert!(store.devices().load_configuration().is_err(), "{pointer}");
@@ -115,13 +123,21 @@ fn fan_stored_bindings_are_validated() {
 fn generic_fan_encodings_round_trip_and_invalid_mapping_is_rejected() {
     use super::configuration::{corrupt, native, raw};
     use serde_json::json;
-    for shape in [
-        json!({"value-range": [10, 30, 10]}),
-        json!({"value-list": [
-            {"value": 42, "description": "Level3"},
-            {"value": 0, "description": "Level1"},
-            {"value": 7, "description": "Level2"}
-        ]}),
+    for (shape, expected, invalid_mapping) in [
+        (
+            json!({"value-range": [10, 30, 10]}),
+            20,
+            json!({"kind":"range","min":10,"max":30,"step":0}),
+        ),
+        (
+            json!({"value-list": [
+                {"value": 42, "description": "Level3"},
+                {"value": 0, "description": "Level1"},
+                {"value": 7, "description": "Level2"}
+            ]}),
+            7,
+            json!({"kind":"discrete","values":[0,0]}),
+        ),
     ] {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::storage::Store::open(directory.path()).unwrap();
@@ -156,18 +172,23 @@ fn generic_fan_encodings_round_trip_and_invalid_mapping_is_rejected() {
             .unwrap();
         assert!(binding.mode().is_none());
         assert_eq!(binding.speed().count(), 3);
-        assert_eq!(
-            binding
-                .speed()
-                .read_value(&json!(binding.speed().encode(2)))
-                .unwrap(),
-            2
-        );
-        let mut invalid: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
-        *invalid
-            .pointer_mut("/devices/0/native/functions/0/speed/encoding")
-            .unwrap() = json!({"kind": "discrete", "values": [0, 0]});
-        corrupt(&store, &invalid);
-        assert!(store.devices().load_configuration().is_err());
+        assert_eq!(binding.speed().encode(2), expected);
+        assert_eq!(binding.speed().read_value(&json!(expected)).unwrap(), 2);
+        let valid: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
+        for (pointer, value) in [
+            (
+                "/devices/0/native/functions/0/speed/encoding",
+                invalid_mapping,
+            ),
+            (
+                "/devices/0/native/functions/0/speed/property/siid",
+                json!(9),
+            ),
+        ] {
+            let mut invalid = valid.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            corrupt(&store, &invalid);
+            assert!(store.devices().load_configuration().is_err(), "{pointer}");
+        }
     }
 }

@@ -45,6 +45,11 @@ fn bindings_round_trip_validate_and_survive_withdrawal_of_the_source() {
         corrupt(&store, &invalid);
         assert!(store.devices().load_configuration().is_err(), "{pointer}");
     }
+    let mut wrong_target = valid.clone();
+    wrong_target["temperature_bindings"][0]["target"] =
+        valid["temperature_bindings"][0]["source"].clone();
+    corrupt(&store, &wrong_target);
+    assert!(store.devices().load_configuration().is_err());
     let mut duplicate = valid.clone();
     let binding = duplicate["temperature_bindings"][0].clone();
     duplicate["temperature_bindings"]

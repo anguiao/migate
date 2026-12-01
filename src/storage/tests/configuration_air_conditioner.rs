@@ -96,6 +96,14 @@ fn mcn04_patch_round_trips_bindings_without_restoring_observations() {
     )
     .configuration;
     save(&store, &planned);
+    let wire: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
+    let patch = &wire["devices"][0]["native"]["functions"][0]["mcn04"];
+    assert_eq!(
+        patch,
+        &serde_json::json!({"state":{"siid":8,"piid":7},"range":{"siid":8,"piid":6}})
+    );
+    drop(store);
+    let store = crate::storage::Store::open(directory.path()).unwrap();
     let restored = load(&store);
     assert_eq!(restored, planned);
     let entry = &restored.devices[0];
@@ -122,6 +130,15 @@ fn mcn04_patch_round_trips_bindings_without_restoring_observations() {
             .unwrap(),
         Default::default()
     );
+    for (field, value) in [
+        ("state", serde_json::json!({"siid":8,"piid":6})),
+        ("range", serde_json::json!({"siid":9,"piid":6})),
+    ] {
+        let mut invalid = wire.clone();
+        invalid["devices"][0]["native"]["functions"][0]["mcn04"][field] = value;
+        corrupt(&store, &invalid);
+        assert!(store.devices().load_configuration().is_err(), "{field}");
+    }
 }
 
 #[test]

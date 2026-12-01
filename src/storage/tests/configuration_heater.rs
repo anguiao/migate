@@ -64,13 +64,21 @@ fn v13_round_trips_light_and_heating_only_bindings() {
         ),
         (3, 8, 25, 45, 1)
     );
-    let mut stored: Value = serde_json::from_str(&raw(&store)).unwrap();
-    stored["devices"][0]["native"]["functions"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|function| function["kind"] == "heater")
-        .unwrap()["temperature"]["format"] = serde_json::json!("float");
-    corrupt(&store, &stored);
-    assert!(store.devices().load_configuration().is_err());
+    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
+    for (pointer, value) in [
+        ("/temperature/format", serde_json::json!("float")),
+        ("/diagnostic_mode/piid", serde_json::json!(0)),
+        ("/power_refresh_trigger/siid", serde_json::json!(0)),
+    ] {
+        let mut stored = valid.clone();
+        let heater = stored["devices"][0]["native"]["functions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|function| function["kind"] == "heater")
+            .unwrap();
+        *heater.pointer_mut(pointer).unwrap() = value;
+        corrupt(&store, &stored);
+        assert!(store.devices().load_configuration().is_err(), "{pointer}");
+    }
 }
