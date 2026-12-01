@@ -139,6 +139,54 @@ fn a_real_cloud_online_recovery_reopens_one_exhausted_subscription_window() {
 }
 
 #[test]
+fn online_subscription_exhausts_four_attempts_and_accepts_offline_after_reconnect() {
+    let (rig, listener, peer) = with_cloud_peer(&["one"]);
+    let online = "device/one/state/#";
+    rig.clock
+        .automatic
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    peer.state
+        .borrow_mut()
+        .reject
+        .insert(online.into(), SubscribeReasonCode::QuotaExceeded);
+    block_on(rig.run(|c| async move {
+        future::or(peer.run(&listener), async {
+            until(|| peer.count(online) == 1 && cloud_active(&c, "one")).await;
+            for expected in 2..=4 {
+                advance_to(&c.clock, c.clock.now() + Duration::from_secs(1)).await;
+                until(|| peer.count(online) == expected).await;
+            }
+            let outlet = function(&c.context, "one", "outlet:2");
+            peer.property("one", 2, true);
+            until(|| outlet.snapshot().power() == Some(Power::On)).await;
+            peer.state.borrow_mut().reject.remove(online);
+            c.clock.advance(Duration::from_secs(2));
+            c.context.changed.notify(usize::MAX);
+            peer.property("one", 2, false);
+            until(|| outlet.snapshot().power() == Some(Power::Off)).await;
+            assert_eq!(peer.count(online), 4);
+
+            peer.send(Packet::Disconnect(Disconnect::new()));
+            until(|| c.context.notifications.borrow().is_none()).await;
+            advance_to(&c.clock, c.clock.now() + Duration::from_secs(10)).await;
+            until(|| peer.count(online) == 5 && cloud_active(&c, "one")).await;
+            assert_eq!(peer.state.borrow().connects.len(), 2);
+            peer.online("one", false);
+            until(|| {
+                !c.context.directory.borrow().devices["one"]
+                    .cloud_access
+                    .as_ref()
+                    .unwrap()
+                    .online
+            })
+            .await;
+            assert_eq!(peer.count(online), 5);
+        })
+        .await;
+    }));
+}
+
+#[test]
 fn held_online_subscription_cannot_retry_after_device_access_is_revoked() {
     let (rig, listener, peer) = with_cloud_peer(&["one"]);
     let online = "device/one/state/#";
