@@ -1,7 +1,7 @@
 //! Native binding and parsed-device boundary tests. The four supported light
 //! profiles come from real bindings; capability lists are diagnostics only.
 
-use super::key;
+use super::{CapabilityError, key};
 use crate::device::{LightProfile, NumericRange, TemperatureInterval};
 use crate::xiaomi::capability::{
     BrightnessBinding, ColorBinding, LightBindings, ModeBinding, NativeDescription, NumericFormat,
@@ -203,8 +203,14 @@ fn mired_conversion_keeps_precision_until_one_native_quantization() {
 #[test]
 fn parsed_devices_require_non_empty_unique_functions_and_supported_topologies() {
     let outlet = ParsedFunction::outlet("outlet:2", "Main", property(2, 1));
-    assert!(ParsedDevice::new(key(), vec![], None).is_err());
-    assert!(ParsedDevice::new(key(), vec![outlet.clone(), outlet.clone()], None).is_err());
+    assert_eq!(
+        ParsedDevice::new(key(), vec![], None).unwrap_err(),
+        CapabilityError::InvalidDescription("functions")
+    );
+    assert_eq!(
+        ParsedDevice::new(key(), vec![outlet.clone(), outlet.clone()], None).unwrap_err(),
+        CapabilityError::InvalidDescription("duplicate function key")
+    );
     assert!(ParsedDevice::new(key(), vec![outlet.clone()], None).is_ok());
 
     // Distinct source services have distinct stable function identities.
@@ -230,17 +236,16 @@ fn parsed_devices_require_non_empty_unique_functions_and_supported_topologies() 
         "model-specific topology is validated at the native boundary"
     );
 
-    // Unsupported combinations stay rejected even when bindings differ.
-    let overlapping = ParsedFunction::outlet("outlet:2", "Second", property(2, 1));
-    assert!(ParsedDevice::new(key(), vec![outlet.clone(), overlapping], None).is_err());
-
     let light = ParsedFunction::light(
         "light:2",
         "Light",
         property(2, 1),
         LightBindings::new(None, None, None, None).unwrap(),
     );
-    assert!(ParsedDevice::new(key(), vec![light.clone(), outlet.clone()], None).is_err());
+    assert_eq!(
+        ParsedDevice::new(key(), vec![light.clone(), outlet], None).unwrap_err(),
+        CapabilityError::InvalidDescription("function bindings")
+    );
     assert!(ParsedDevice::new(key(), vec![light.clone()], Some(property(9, 1))).is_ok());
     assert!(ParsedDevice::new(key(), vec![light], None).is_ok());
 }
@@ -346,4 +351,21 @@ fn declared_temperature_maximum_still_bounds_the_native_grid() {
         TemperatureBinding::new(property(2, 3), NumericFormat::Uint32, range).is_err(),
         "the declared maximum is part of the accepted domain"
     );
+}
+
+#[test]
+fn patched_ls2307_bindings_require_their_model_and_instance_identity() {
+    let model = "devcea.light.ls2307";
+    let value: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/devcea-light-ls2307.json"
+    ))
+    .unwrap();
+    let parsed = super::super::parse_device_for_model(key(), model, &value).unwrap();
+    let urn = value["type"].as_str().unwrap();
+    for (model, urn) in [
+        ("not.light.ls2307", urn),
+        (model, "urn:miot-spec-v2:device:light:0000A001:other:1"),
+    ] {
+        assert!(NativeDescription::new(model.into(), urn.into(), parsed.clone()).is_err());
+    }
 }

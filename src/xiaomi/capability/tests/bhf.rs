@@ -37,9 +37,21 @@ fn actual_v13_description_yields_light_heater_and_two_shared_fans() {
         ]
     );
 
-    for (id, power, channel_label) in [
-        ("fan:3:2", PropertyBinding { siid: 3, piid: 2 }, "吹风"),
-        ("fan:3:4", PropertyBinding { siid: 3, piid: 4 }, "换气"),
+    for (id, power, channel_label, channel, aiid) in [
+        (
+            "fan:3:2",
+            PropertyBinding { siid: 3, piid: 2 },
+            "吹风",
+            SharedFanChannel::Blow,
+            4,
+        ),
+        (
+            "fan:3:4",
+            PropertyBinding { siid: 3, piid: 4 },
+            "换气",
+            SharedFanChannel::Ventilation,
+            5,
+        ),
     ] {
         let function = parsed
             .functions()
@@ -56,7 +68,13 @@ fn actual_v13_description_yields_light_heater_and_two_shared_fans() {
         );
         assert_eq!(function.power(), Some(power), "{id}");
         assert_eq!(function.bindings(), [power], "{id}");
-        assert!(function.fan().is_some(), "{id}");
+        let shared = function.fan().unwrap().shared_speed().unwrap();
+        assert_eq!(shared.channel, channel, "{id}");
+        assert_eq!(
+            shared.cloud_action,
+            Some(crate::xiaomi::capability::ActionBinding { siid: 4, aiid }),
+            "{id}"
+        );
     }
 
     let heater = parsed

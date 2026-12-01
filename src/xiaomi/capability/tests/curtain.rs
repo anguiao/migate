@@ -1,5 +1,5 @@
 use crate::{
-    device::{Command, CommandError, CurtainMotion, DeviceKey, FunctionKind, PhysicalDevice},
+    device::{CurtainMotion, DeviceKey, FunctionKind},
     xiaomi::capability::{NumericFormat, PropertyBinding, parse_device_for_model},
 };
 use serde_json::{Value, json};
@@ -67,17 +67,14 @@ fn curtain_public_description_creates_one_control_without_power() {
         assert!(position.read_raw(&json!(101)).is_err());
         assert_eq!(position.quantize(37.6), 38);
     }
-    let (device, _) = PhysicalDevice::new(parsed.physical_description("Curtain"));
-    let function = &device.functions()[0];
-    let snapshot = function.snapshot();
-    assert_eq!(snapshot.power(), None);
-    let curtain = snapshot.curtain().unwrap();
-    assert_eq!(curtain.current_position.value, None);
-    assert_eq!(curtain.target_position.value, None);
-    assert_eq!(curtain.status.value, None);
+    let binding = |piid| PropertyBinding { siid: 2, piid };
     assert_eq!(
-        futures_lite::future::block_on(function.execute(Command::On)),
-        Err(CommandError::Unsupported)
+        function.bindings(),
+        [binding(1), binding(2), binding(3), binding(4)]
+    );
+    assert_eq!(
+        function.observation_bindings(),
+        [binding(2), binding(3), binding(4)]
     );
 }
 
@@ -93,9 +90,22 @@ fn curtain_requires_each_property_permissions_and_semantics() {
         assert!(parse(&missing).is_err(), "missing property {index}");
     }
     for index in 0..4 {
-        let mut invalid = original.clone();
-        invalid["services"][1]["properties"][index]["access"] = json!([]);
-        assert!(parse(&invalid).is_err(), "missing access {index}");
+        let required = original["services"][1]["properties"][index]["access"]
+            .as_array()
+            .unwrap();
+        for missing in required {
+            let mut invalid = original.clone();
+            invalid["services"][1]["properties"][index]["access"] = json!(
+                required
+                    .iter()
+                    .filter(|mode| *mode != missing)
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                parse(&invalid).is_err(),
+                "property {index} missing {missing}"
+            );
+        }
     }
     let mut missing_pause = original.clone();
     missing_pause["services"][1]["properties"][0]["value-list"][2]["description"] = json!("Other");

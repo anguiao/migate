@@ -114,6 +114,32 @@ fn invalid_or_absent_swing_is_not_published() {
         }
     );
     assert_eq!(parsed.functions()[0].fan().unwrap().swing(), None);
+    assert!(
+        parsed
+            .recognition()
+            .diagnostics()
+            .iter()
+            .any(|issue| issue.reason().contains("swing"))
+    );
+    let service = value["services"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|service| service["iid"] == 2)
+        .unwrap();
+    service["properties"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|prop| prop["iid"] != 4);
+    let absent = parse(&value).unwrap();
+    assert!(absent.functions()[0].fan().unwrap().swing().is_none());
+    assert!(
+        !absent
+            .recognition()
+            .diagnostics()
+            .iter()
+            .any(|issue| issue.reason().contains("swing"))
+    );
 }
 
 #[test]
@@ -181,6 +207,14 @@ fn generic_ranges_map_reachable_raw_values_to_ordered_speeds() {
         let speed = device.functions()[0].fan().unwrap().speed();
         for (raw, expected) in raw_and_speed {
             assert_eq!(speed.read_value(&json!(raw)).unwrap(), expected);
+            assert_eq!(speed.encode(expected), raw);
+        }
+        if range[2] != 1 {
+            assert!(
+                speed
+                    .read_value(&json!(range[0].as_i64().unwrap() + 1))
+                    .is_err()
+            );
         }
         assert!(speed.read_value(&json!(999)).is_err());
     }
@@ -315,4 +349,26 @@ fn dmaker_with_unrelated_mode_does_not_require_the_straight_wind_patch() {
     assert!(fan.mode().is_none());
     assert_eq!(fan.speed().property(), PropertyBinding { siid: 2, piid: 2 });
     assert_eq!(fan.speed().count(), 4);
+}
+
+#[test]
+fn invalid_alternative_speed_is_diagnosed_while_the_valid_input_is_used() {
+    let valid = generic_speed(2, json!({"value-range":[1, 3, 1]}));
+    let mut invalid = valid.clone();
+    invalid["iid"] = json!(4);
+    invalid["access"] = json!(["read"]);
+    let parsed = parse_generic(&generic_fan(vec![valid, invalid])).unwrap();
+    assert_eq!(
+        parsed.functions()[0].fan().unwrap().speed().property(),
+        PropertyBinding { siid: 2, piid: 2 }
+    );
+    assert!(
+        parsed
+            .recognition()
+            .diagnostics()
+            .iter()
+            .any(|issue| issue.target() == "fan:2"
+                && issue.reason().contains("2.4")
+                && issue.reason().contains("write"))
+    );
 }

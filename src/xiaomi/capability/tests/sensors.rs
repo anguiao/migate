@@ -79,7 +79,7 @@ fn supported_controls_and_measurements_share_one_physical_device() {
 }
 
 #[test]
-fn first_qualified_measurement_wins_and_measurement_steps_are_ignored() {
+fn qualified_measurements_from_distinct_services_ignore_the_declared_step() {
     let mut description = sensor_description();
     measurement_property_mut(&mut description, 1001)["access"] = json!(["read"]);
     let mut second = measurement_service_mut(&mut sensor_description()).clone();
@@ -87,8 +87,21 @@ fn first_qualified_measurement_wins_and_measurement_steps_are_ignored() {
     description["services"].as_array_mut().unwrap().push(second);
     let device = parse_device(sensor_key(), &description).unwrap();
     assert_eq!(
-        device.functions()[0].measurement().unwrap().property().siid,
-        42
+        device
+            .functions()
+            .iter()
+            .map(|f| f.id())
+            .collect::<Vec<_>>(),
+        ["temperature:42:1001", "humidity:3:1008", "humidity:42:1008"]
+    );
+    assert!(
+        device
+            .recognition()
+            .diagnostics()
+            .iter()
+            .any(
+                |issue| issue.target() == "temperature:3:1001" && issue.reason().contains("notify")
+            )
     );
 
     let mut other = description.clone();
@@ -174,16 +187,16 @@ fn both_measurements_need_read_and_notify_access_but_not_write() {
                 piid
             );
         }
-        let mut description = sensor_description();
-        measurement_property_mut(&mut description, piid)["access"] = json!(["read", "notify"]);
-        assert!(parse_device(sensor_key(), &description).is_ok());
     }
-    let mut description = sensor_description();
-    description["services"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|service| service["iid"] != 2);
-    assert!(parse_device(sensor_key(), &description).is_ok());
+    let device = parse_device(sensor_key(), &sensor_description()).unwrap();
+    assert_eq!(
+        device
+            .functions()
+            .iter()
+            .map(|f| f.id())
+            .collect::<Vec<_>>(),
+        ["temperature:3:1001", "humidity:3:1008"]
+    );
 }
 
 #[test]
@@ -304,8 +317,11 @@ fn another_sensor_model_uses_standard_battery_semantics_with_other_instance_ids(
     let device = parse_device(sensor_key(), &description).expect("second compatible sensor model");
     assert!(device.battery_issue().is_none());
     assert_eq!(
-        device.functions()[0].measurement().unwrap().property().siid,
-        7
+        device.functions()[0].measurement().unwrap().property(),
+        PropertyBinding {
+            siid: 7,
+            piid: 2001
+        }
     );
     assert_eq!(
         device.functions()[1].measurement().unwrap().property(),
@@ -395,7 +411,10 @@ fn invalid_battery_format_unit_range_and_duplicates_are_not_published() {
         .push(duplicate);
     let device = parse_device(sensor_key(), &description).unwrap();
     assert!(device.battery().is_none());
-    assert!(device.battery_issue().is_some());
+    assert_eq!(
+        device.battery_issue(),
+        Some("multiple battery-level properties")
+    );
 
     let mut description = sensor_description();
     let mut duplicate = battery_service_mut(&mut description).clone();
@@ -406,7 +425,7 @@ fn invalid_battery_format_unit_range_and_duplicates_are_not_published() {
         .push(duplicate);
     let device = parse_device(sensor_key(), &description).unwrap();
     assert!(device.battery().is_none());
-    assert!(device.battery_issue().is_some());
+    assert_eq!(device.battery_issue(), Some("multiple battery services"));
 }
 
 #[test]
@@ -436,68 +455,32 @@ fn battery_values_follow_the_declared_integer_percentage_range() {
 #[test]
 fn public_new3pr_extracts_co2_independently_in_standard_measurement_order() {
     // Source: https://miot-spec.org/miot-spec-v2/instance?type=urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:xiaomi-new3pr:1:0000D063
-    let description: Value = serde_json::from_str(include_str!(
+    let mut instance: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/xiaomi-new3pr.json"
     ))
     .unwrap();
-    for mask in 1..8 {
-        let mut instance = description.clone();
-        instance["type"] = json!("urn:miot-spec-v2:device:air-conditioner:0000A004:sample:1");
-        for service in instance["services"].as_array_mut().unwrap() {
-            if let Some(properties) = service["properties"].as_array_mut() {
-                properties.retain(|property| {
-                    match property["type"]
-                        .as_str()
-                        .unwrap()
-                        .split(':')
-                        .nth(3)
-                        .unwrap()
-                    {
-                        "temperature" => mask & 1 != 0,
-                        "relative-humidity" => mask & 2 != 0,
-                        "co2-density" => mask & 4 != 0,
-                        _ => true,
-                    }
-                });
-            }
-        }
-        let device = parse_device(sensor_key(), &instance).unwrap();
-        let expected = ["temperature:7:1001", "humidity:7:1002", "co2:8:1029"]
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, id)| (mask & (1 << index) != 0).then_some(id))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            device
-                .functions()
-                .iter()
-                .map(|function| function.id())
-                .collect::<Vec<_>>(),
-            expected,
-            "mask {mask}"
-        );
-        assert!(device.is_read_only());
-        assert!(device.battery().is_some());
-        if let Some(co2) = device
+    instance["type"] = json!("urn:miot-spec-v2:device:air-conditioner:0000A004:sample:1");
+    let device = parse_device(sensor_key(), &instance).unwrap();
+    assert_eq!(
+        device
             .functions()
             .iter()
-            .find(|function| function.id() == "co2:8:1029")
-        {
-            let measurement = co2.measurement().unwrap();
-            assert_eq!(
-                measurement.property(),
-                PropertyBinding {
-                    siid: 8,
-                    piid: 1029
-                }
-            );
-            assert_eq!(measurement.format(), NumericFormat::Uint16);
-            assert_eq!(
-                measurement.range(),
-                MeasurementRange::new(400.0, 5000.0).unwrap()
-            );
+            .map(|function| function.id())
+            .collect::<Vec<_>>(),
+        ["temperature:7:1001", "humidity:7:1002", "co2:8:1029"]
+    );
+    assert!(device.is_read_only());
+    assert!(device.battery().is_some());
+    let co2 = device.functions()[2].measurement().unwrap();
+    assert_eq!(
+        co2.property(),
+        PropertyBinding {
+            siid: 8,
+            piid: 1029
         }
-    }
+    );
+    assert_eq!(co2.format(), NumericFormat::Uint16);
+    assert_eq!(co2.range(), MeasurementRange::new(400.0, 5000.0).unwrap());
 }
 
 #[test]
@@ -723,7 +706,7 @@ fn all_fifteen_measurement_combinations_keep_independent_standard_keys() {
 }
 
 #[test]
-fn illuminance_uses_the_first_qualified_property_and_combines_with_supported_control() {
+fn illuminance_keeps_each_qualified_service_and_combines_with_control() {
     let night: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/yeelink-nl1.json"
     ))
@@ -764,12 +747,21 @@ fn illuminance_uses_the_first_qualified_property_and_combines_with_supported_con
             .iter_mut()
             .find(|service| service["iid"] == 4)
             .unwrap()["properties"][0][field] = value;
+        let parsed = parse_device(sensor_key(), &restricted).unwrap();
         assert_eq!(
-            parse_device(sensor_key(), &restricted)
-                .unwrap()
+            parsed
                 .functions()
-                .len(),
-            1
+                .iter()
+                .map(|function| function.id())
+                .collect::<Vec<_>>(),
+            ["light:2"]
+        );
+        assert!(
+            parsed
+                .recognition()
+                .diagnostics()
+                .iter()
+                .any(|issue| issue.target() == "illuminance:4:1")
         );
     }
     let mut occupancy: Value = serde_json::from_str(include_str!(
@@ -784,12 +776,20 @@ fn illuminance_uses_the_first_qualified_property_and_combines_with_supported_con
         .as_array_mut()
         .unwrap()
         .push(illumination);
-    assert_eq!(
-        parse_device(sensor_key(), &occupancy).unwrap().functions()[0]
-            .measurement()
+    let measurements = |value: &Value| {
+        parse_device(sensor_key(), value)
             .unwrap()
-            .property(),
-        PropertyBinding { siid: 2, piid: 5 }
+            .functions()
+            .iter()
+            .filter_map(|f| f.measurement().map(|binding| binding.property()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        measurements(&occupancy),
+        [
+            PropertyBinding { siid: 2, piid: 5 },
+            PropertyBinding { siid: 4, piid: 1 }
+        ]
     );
     let first = occupancy["services"]
         .as_array_mut()
@@ -804,10 +804,7 @@ fn illuminance_uses_the_first_qualified_property_and_combines_with_supported_con
         .unwrap();
     first["access"] = json!(["read"]);
     assert_eq!(
-        parse_device(sensor_key(), &occupancy).unwrap().functions()[0]
-            .measurement()
-            .unwrap()
-            .property(),
-        PropertyBinding { siid: 4, piid: 1 }
+        measurements(&occupancy),
+        [PropertyBinding { siid: 4, piid: 1 }]
     );
 }

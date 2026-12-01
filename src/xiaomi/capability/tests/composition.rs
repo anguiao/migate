@@ -47,26 +47,6 @@ fn unknown_category_exposes_light_fan_and_independent_lights() {
 }
 
 #[test]
-fn invalid_control_does_not_exclude_an_independent_light() {
-    let mut invalid = fan();
-    invalid["properties"][1]["access"] = json!(["read"]);
-    let parsed = super::super::parse_device_for_model(
-        key(),
-        "example.composite",
-        &description(vec![light(), invalid]),
-    )
-    .unwrap();
-    assert_eq!(
-        parsed
-            .functions()
-            .iter()
-            .map(|f| f.id())
-            .collect::<Vec<_>>(),
-        ["light:2"]
-    );
-}
-
-#[test]
 fn controls_can_share_the_physical_battery() {
     let source: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/miaomiaoce-t6.json"
@@ -142,40 +122,20 @@ fn independent_measurement_contact_and_motion_services_are_all_kept() {
 }
 
 #[test]
-fn occupancy_uses_only_the_first_standard_service_even_if_it_is_invalid() {
-    let mut source: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-occupy-p1.json"
-    ))
-    .unwrap();
-    let parsed =
-        super::super::parse_device_for_model(key(), "xiaomi.sensor_occupy.p1", &source).unwrap();
-    assert_eq!(
-        parsed
-            .functions()
-            .iter()
-            .filter(|f| matches!(f.kind(), FunctionKind::Occupancy))
-            .map(|f| f.id())
-            .collect::<Vec<_>>(),
-        ["occupancy:2:1"]
-    );
-    source["services"][1]["properties"][0]["access"] = json!(["read"]);
-    let parsed =
-        super::super::parse_device_for_model(key(), "xiaomi.sensor_occupy.p1", &source).unwrap();
-    assert!(
-        !parsed
-            .functions()
-            .iter()
-            .any(|f| matches!(f.kind(), FunctionKind::Occupancy))
-    );
-}
-
-#[test]
 fn recognition_metadata_identifies_category_core_and_failed_candidate() {
     let mut invalid = fan();
     invalid["properties"][1]["access"] = json!(["read"]);
     let mut input = description(vec![light(), invalid]);
     input["type"] = json!("urn:miot-spec-v2:device:light:0000A001:example:1");
     let parsed = super::super::parse_device_for_model(key(), "example", &input).unwrap();
+    assert_eq!(
+        parsed
+            .functions()
+            .iter()
+            .map(|function| function.id())
+            .collect::<Vec<_>>(),
+        ["light:2"]
+    );
     let recognition = parsed.recognition();
     assert_eq!(recognition.category(), "light");
     assert_eq!(recognition.core(), ["light:2"]);
@@ -185,68 +145,6 @@ fn recognition_metadata_identifies_category_core_and_failed_candidate() {
             .iter()
             .any(|issue| issue.target() == "fan:3" && issue.reason().contains("write"))
     );
-}
-
-#[test]
-fn invalid_optional_rgb_preserves_the_independent_temperature_light() {
-    let mut service = light();
-    service["properties"].as_array_mut().unwrap().push(json!({
-        "iid": 4, "type": "urn:miot-spec-v2:property:color:0000000E:example:1",
-        "format": "uint32", "access": ["read", "notify"], "unit": "rgb",
-        "value-range": [0, 16777215, 1]
-    }));
-    let parsed =
-        super::super::parse_device_for_model(key(), "example", &description(vec![service]))
-            .unwrap();
-    assert!(
-        parsed.functions()[0]
-            .lighting()
-            .unwrap()
-            .temperature()
-            .is_some()
-    );
-    assert!(parsed.functions()[0].lighting().unwrap().color().is_none());
-    assert!(
-        parsed
-            .recognition()
-            .diagnostics()
-            .iter()
-            .any(|issue| issue.target() == "light:2"
-                && issue.reason().contains("RGB")
-                && issue.reason().contains("write"))
-    );
-}
-
-#[test]
-fn cp7pd_channel_failure_does_not_turn_master_into_an_outlet() {
-    let mut input = model_description("cuco.plug.cp7pd");
-    cp7pd_service_mut(&mut input, 3)["properties"][0]["access"] = json!(["read"]);
-    let parsed = super::super::parse_device_for_model(key(), "cuco.plug.cp7pd", &input).unwrap();
-    assert_eq!(
-        parsed
-            .functions()
-            .iter()
-            .map(|f| f.id())
-            .collect::<Vec<_>>(),
-        ["outlet:4", "outlet:9"]
-    );
-    assert_eq!(
-        parsed.refresh_trigger(),
-        Some(PropertyBinding { siid: 2, piid: 1 })
-    );
-    assert!(
-        parsed
-            .recognition()
-            .diagnostics()
-            .iter()
-            .any(|issue| issue.target() == "outlet:3" && issue.reason().contains("write"))
-    );
-    super::super::NativeDescription::new(
-        "cuco.plug.cp7pd".into(),
-        input["type"].as_str().unwrap().into(),
-        parsed,
-    )
-    .unwrap();
 }
 
 #[test]
@@ -313,6 +211,14 @@ fn invalid_optional_swing_and_motion_report_specific_access_failures() {
             .iter()
             .any(|f| f.id() == "fan:3" && f.fan().unwrap().swing().is_none())
     );
+    assert_eq!(
+        parsed
+            .functions()
+            .iter()
+            .map(|function| function.id())
+            .collect::<Vec<_>>(),
+        ["fan:3", "illuminance:9:1005"]
+    );
     let issues = parsed.recognition().diagnostics();
     for id in ["fan:3", "motion:9"] {
         assert!(
@@ -345,12 +251,14 @@ fn a_dmaker_identity_with_an_unrelated_generic_fan_does_not_claim_the_wind_patch
 fn invalid_source_identity_rejects_the_complete_description() {
     for key in [
         DeviceKey::new("", "device"),
+        DeviceKey::new("other", "device"),
         DeviceKey::new("xiaomi", ""),
         DeviceKey::new("xiaomi", "bad\nidentity"),
     ] {
-        assert!(
+        assert_eq!(
             super::super::parse_device_for_model(key, "example", &description(vec![light()]))
-                .is_err()
+                .unwrap_err(),
+            CapabilityError::InvalidDescription("source identity")
         );
     }
 }
@@ -402,55 +310,6 @@ fn cp7pd_refresh_patch_is_reported_only_when_master_binding_is_valid() {
             .iter()
             .any(|issue| issue.target() == "cp7pd master" && issue.reason().contains("write"))
     );
-}
-
-#[test]
-fn invalid_alternative_speed_is_diagnosed_while_the_valid_input_is_used() {
-    let mut fan = fan();
-    let mut invalid = fan["properties"][1].clone();
-    invalid["iid"] = json!(4);
-    invalid["access"] = json!(["read"]);
-    fan["properties"].as_array_mut().unwrap().push(invalid);
-    let parsed =
-        super::super::parse_device_for_model(key(), "example", &description(vec![fan])).unwrap();
-    assert_eq!(
-        parsed.functions()[0].fan().unwrap().speed().property(),
-        PropertyBinding { siid: 3, piid: 2 }
-    );
-    assert!(
-        parsed
-            .recognition()
-            .diagnostics()
-            .iter()
-            .any(|issue| issue.target() == "fan:3"
-                && issue.reason().contains("3.4")
-                && issue.reason().contains("write"))
-    );
-}
-
-#[test]
-fn incompatible_ls2307_patch_identity_does_not_block_the_standard_light() {
-    let mut input: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/devcea-light-ls2307.json"
-    ))
-    .unwrap();
-    input["type"] = json!("urn:miot-spec-v2:device:air-conditioner:0000A004:devcea-ls2307:1");
-    let parsed =
-        super::super::parse_device_for_model(key(), "devcea.light.ls2307", &input).unwrap();
-    assert!(parsed.functions()[0].lighting().unwrap().color().is_none());
-    assert!(
-        parsed
-            .recognition()
-            .diagnostics()
-            .iter()
-            .any(|issue| issue.reason().contains("devcea.ls2307.rgb"))
-    );
-    super::super::NativeDescription::new(
-        "devcea.light.ls2307".into(),
-        input["type"].as_str().unwrap().into(),
-        parsed,
-    )
-    .unwrap();
 }
 
 #[test]

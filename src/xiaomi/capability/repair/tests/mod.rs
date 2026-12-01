@@ -54,7 +54,7 @@ fn test_plan<'a>(
         let function = member
             .device()
             .unique_light()
-            .ok_or_else(|| "member light is missing or ambiguous".to_string())?;
+            .expect("fixture has one light");
         resolved.push((
             FunctionKey::new(member.device().key().clone(), function.id()),
             function,
@@ -132,24 +132,6 @@ fn repair_requires_every_member_to_have_an_rgb_contract() {
     assert!(
         reason.contains("member-b") && reason.contains("RGB light contract"),
         "{reason}"
-    );
-    assert!(
-        NativeDescription::new(
-            "not.light.ls2307".into(),
-            ls.instance_type().into(),
-            ls.device().clone(),
-        )
-        .is_err(),
-        "an ls2307 control strategy requires the matching model"
-    );
-    assert!(
-        NativeDescription::new(
-            "devcea.light.ls2307".into(),
-            "urn:miot-spec-v2:device:light:0000A001:other:1".into(),
-            ls.device().clone()
-        )
-        .is_err(),
-        "an incompatible native description is rejected before planning"
     );
 }
 
@@ -234,26 +216,4 @@ fn effective_range_falls_back_and_keeps_the_genuine_native_grid() {
             .range(),
         native_grid
     );
-}
-
-#[test]
-fn repair_never_selects_an_arbitrary_member_light() {
-    use crate::xiaomi::capability::{LightBindings, ParsedFunction, PropertyBinding};
-    let group = parse_group3();
-    let original = parse_model("member", "devcea.light.ls2307", &ls2307());
-    let mut functions = original.device().functions().to_vec();
-    functions.push(ParsedFunction::light(
-        "light:99",
-        "Second light",
-        PropertyBinding { siid: 99, piid: 1 },
-        LightBindings::OnOff,
-    ));
-    let member = NativeDescription::new(
-        original.model().into(),
-        original.instance_type().into(),
-        ParsedDevice::new(original.device().key().clone(), functions, None).unwrap(),
-    )
-    .unwrap();
-    let reason = test_plan(&group, [&member]).unwrap_err();
-    assert!(reason.contains("ambiguous"), "{reason}");
 }

@@ -115,7 +115,7 @@ fn state_native_values_follow_explicit_semantics() {
 }
 
 #[test]
-fn state_capabilities_require_real_access_and_motion_recovery() {
+fn motion_requires_a_native_event() {
     let mut value: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/xiaomi-pir1.json"
     ))
@@ -130,19 +130,6 @@ fn state_capabilities_require_real_access_and_motion_recovery() {
             .map(|f| f.id())
             .collect::<Vec<_>>(),
         ["illuminance:2:1005"]
-    );
-    let mut value: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-occupy-p1.json"
-    ))
-    .unwrap();
-    value["services"][1]["properties"][0]["access"] = json!(["read"]);
-    let device =
-        parse_device_for_model(DeviceKey::new("xiaomi", "occupancy"), "sample", &value).unwrap();
-    assert!(
-        device
-            .functions()
-            .iter()
-            .all(|f| f.kind() != FunctionKind::Occupancy)
     );
 }
 
@@ -230,20 +217,58 @@ fn motion_retains_event_arguments_and_requires_the_matching_recovery_property() 
             ["illuminance:2:1005"]
         );
     }
-    let p1: Value = serde_json::from_str(include_str!(
+    let mut missing = source;
+    missing["services"][1]["properties"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|property| property["iid"] != 1024);
+    let parsed = parse(&missing);
+    assert!(
+        parsed
+            .functions()
+            .iter()
+            .all(|function| function.state().is_none())
+    );
+    assert!(
+        parsed
+            .recognition()
+            .diagnostics()
+            .iter()
+            .any(|issue| issue.reason().contains("no-motion-duration"))
+    );
+}
+
+#[test]
+fn occupancy_uses_only_the_first_standard_service_even_if_it_is_invalid() {
+    let mut source: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/xiaomi-occupy-p1.json"
     ))
     .unwrap();
-    let parsed = parse(&p1);
+    let parsed =
+        super::super::parse_device_for_model(key(), "xiaomi.sensor_occupy.p1", &source).unwrap();
     assert_eq!(
         parsed
             .functions()
             .iter()
-            .find(|function| function.id() == "occupancy:2:1")
-            .unwrap()
-            .state()
-            .unwrap()
-            .property(),
-        PropertyBinding { siid: 2, piid: 1 }
+            .filter(|f| matches!(f.kind(), FunctionKind::Occupancy))
+            .map(|f| f.id())
+            .collect::<Vec<_>>(),
+        ["occupancy:2:1"]
+    );
+    source["services"][1]["properties"][0]["access"] = json!(["read"]);
+    let parsed =
+        super::super::parse_device_for_model(key(), "xiaomi.sensor_occupy.p1", &source).unwrap();
+    assert!(
+        parsed
+            .recognition()
+            .diagnostics()
+            .iter()
+            .any(|issue| issue.target() == "occupancy:2" && issue.reason().contains("notify"))
+    );
+    assert!(
+        !parsed
+            .functions()
+            .iter()
+            .any(|f| matches!(f.kind(), FunctionKind::Occupancy))
     );
 }

@@ -29,7 +29,11 @@ fn compliant_standard_services_are_admitted_without_a_model_whitelist() {
         .iter()
         .find(|function| function.id() == "air-conditioner:3")
         .unwrap();
-    assert!(function.air_conditioner().is_some());
+    assert_eq!(parsed.functions().len(), 1);
+    let ac = function.air_conditioner().unwrap();
+    assert!(ac.mcn04().is_none());
+    assert_eq!(ac.observation_bindings(), ac.bindings());
+    assert!(parsed.recognition().patches().is_empty());
     assert!(
         !parsed
             .functions()
@@ -102,20 +106,16 @@ fn property(value: &mut Value, siid: u32, piid: u32) -> &mut Value {
 fn unrecognized_or_duplicate_enum_capabilities_are_not_trimmed() {
     for (siid, piid) in [(3, 2), (4, 2)] {
         let mut extra = instance();
-        property(&mut extra, siid, piid)["value-list"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"value": 99, "description": "Unexplained"}));
+        property(&mut extra, siid, piid)["value-list"][0]["description"] = json!("Unexplained");
         assert!(
             parse_result(&extra).is_err(),
             "extra enumeration at {siid}.{piid}"
         );
         let mut duplicate = instance();
-        let first = property(&mut duplicate, siid, piid)["value-list"][0].clone();
-        property(&mut duplicate, siid, piid)["value-list"]
+        let list = property(&mut duplicate, siid, piid)["value-list"]
             .as_array_mut()
-            .unwrap()
-            .push(first);
+            .unwrap();
+        list[1]["value"] = list[0]["value"].clone();
         assert!(
             parse_result(&duplicate).is_err(),
             "duplicate enumeration at {siid}.{piid}"
@@ -401,42 +401,13 @@ fn mcn04_requires_its_real_private_feedback_and_records_patch() {
                 && patch.target() == "air-conditioner:3")
     );
     for piid in [6, 7] {
-        let mut invalid = instance();
-        property(&mut invalid, 8, piid)["access"] = json!(["read", "write"]);
-        let result = super::super::parse_device_for_model(
-            crate::device::DeviceKey::new("xiaomi", "mcn04"),
-            "lumi.acpartner.mcn04",
-            &invalid,
-        );
-        assert!(
-            result.is_err()
-                || result
-                    .unwrap()
-                    .functions()
-                    .iter()
-                    .all(|function| function.air_conditioner().is_none())
-        );
-    }
-}
-
-#[test]
-fn mcn04_feedback_rejects_malformed_access_entries() {
-    for piid in [6, 7] {
-        let mut invalid = instance();
-        property(&mut invalid, 8, piid)["access"] = json!(["read", "notify", 17]);
-        let result = super::super::parse_device_for_model(
-            crate::device::DeviceKey::new("xiaomi", "mcn04"),
-            "lumi.acpartner.mcn04",
-            &invalid,
-        );
-        assert!(
-            result.is_err()
-                || result
-                    .unwrap()
-                    .functions()
-                    .iter()
-                    .all(|function| function.air_conditioner().is_none()),
-            "8.{piid}"
-        );
+        for (field, value, reason) in [("access", json!(["read", "write"]), "notify"), ("access", json!(["notify"]), "read"), ("access", json!(["read", "notify", 17]), "access"), ("format", json!("uint8"), "feedback format")] {
+            let mut invalid = instance();
+            property(&mut invalid, 8, piid)[field] = value;
+            let error = super::super::parse_device_for_model(
+                crate::device::DeviceKey::new("xiaomi", "mcn04"), "lumi.acpartner.mcn04", &invalid,
+            ).unwrap_err();
+            assert!(error.to_string().contains(reason), "8.{piid} {field}: {error}");
+        }
     }
 }

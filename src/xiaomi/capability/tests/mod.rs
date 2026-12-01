@@ -48,12 +48,10 @@ fn four_single_outlet_models_accept_their_public_instance_urns() {
             outlet.functions()[0].power().unwrap(),
             PropertyBinding { siid: 2, piid: 1 }
         );
-        let device =
-            super::parse_device_for_model(key(), model, &model_description(model)).unwrap();
-        assert_eq!(device.functions().len(), 1);
-        assert_eq!(device.functions()[0].id(), "outlet:2");
-        assert_eq!(device.functions()[0].power(), outlet.functions()[0].power());
-        assert_eq!(device.refresh_trigger(), None);
+        assert_eq!(outlet.functions().len(), 1);
+        assert_eq!(outlet.functions()[0].id(), "outlet:2");
+        assert_eq!(outlet.functions()[0].kind(), FunctionKind::Outlet);
+        assert_eq!(outlet.refresh_trigger(), None);
     }
 }
 
@@ -149,14 +147,28 @@ fn assert_cp7pd_partial(description: &Value, failed_siid: u32, reason: &str) {
             .collect::<Vec<_>>(),
         expected
     );
-    assert_eq!(parsed.refresh_trigger().is_some(), failed_siid != 2);
+    let target = if failed_siid == 2 {
+        "cp7pd master".to_owned()
+    } else {
+        format!("outlet:{failed_siid}")
+    };
+    assert_eq!(
+        parsed.refresh_trigger(),
+        (failed_siid != 2).then_some(PropertyBinding { siid: 2, piid: 1 })
+    );
     assert!(
         parsed
             .recognition()
             .diagnostics()
             .iter()
-            .any(|issue| issue.reason().contains(reason))
+            .any(|issue| issue.target() == target && issue.reason().contains(reason))
     );
+    super::NativeDescription::new(
+        "cuco.plug.cp7pd".into(),
+        description["type"].as_str().unwrap().into(),
+        parsed,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -365,6 +377,7 @@ fn minimal_description() -> Value {
 fn public_spec_selects_main_switch_and_ignores_indicator_and_vendor_switches() {
     let outlet = parse_device(key(), &public_description()).unwrap();
     assert_eq!(*outlet.key(), key());
+    assert_eq!(outlet.functions().len(), 1);
     assert!(outlet.functions()[0].label().len() <= 32);
     assert_eq!(outlet.functions()[0].kind(), FunctionKind::Outlet);
     assert_eq!(
@@ -388,10 +401,10 @@ fn descriptions_do_not_determine_the_main_power() {
     for service in description["services"].as_array_mut().unwrap() {
         service["description"] = json!("Switch");
     }
+    let parsed = parse_device(key(), &description).unwrap();
+    assert_eq!(parsed.functions().len(), 1);
     assert_eq!(
-        parse_device(key(), &description).unwrap().functions()[0]
-            .power()
-            .unwrap(),
+        parsed.functions()[0].power().unwrap(),
         PropertyBinding { siid: 2, piid: 1 }
     );
 }
@@ -451,7 +464,10 @@ fn multiple_functional_power_properties_are_ambiguous() {
             .to_string()
             .contains("multiple standard outlet")
     );
+}
 
+#[test]
+fn separate_switch_services_expose_distinct_outlets() {
     let mut description = minimal_description();
     let mut second = description["services"][0].clone();
     second["iid"] = json!(43);

@@ -1,7 +1,7 @@
 use super::super::group::parse_group;
 use super::*;
 use crate::device::{DeviceKey, FunctionKind, LightProfile, TemperatureInterval};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn instance() -> Value {
     serde_json::from_str(include_str!(
@@ -57,6 +57,16 @@ fn rejects_a_group_instance_that_is_not_a_standard_light() {
         serde_json::from_str(include_str!("../../../../tests/fixtures/miot/outlet.json")).unwrap();
     assert!(matches!(
         parse_group(DeviceKey::new("xiaomi", "group-x"), "group", &outlet),
-        Err(CapabilityError::InvalidGroup(_))
+        Err(CapabilityError::InvalidGroup(
+            "group instance is not a standard light device"
+        ))
     ));
+    let mut multiple = instance();
+    let mut other = multiple["services"][1].clone();
+    other["iid"] = json!(42);
+    multiple["services"].as_array_mut().unwrap().push(other);
+    assert_eq!(
+        parse_group(DeviceKey::new("xiaomi", "group-x"), "group", &multiple).unwrap_err(),
+        CapabilityError::InvalidGroup("group light is missing or ambiguous")
+    );
 }

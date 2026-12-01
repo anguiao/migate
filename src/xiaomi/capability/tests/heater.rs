@@ -195,6 +195,7 @@ fn invalid_heating_or_target_temperature_descriptions_are_not_admitted() {
 #[test]
 fn another_standard_ptc_service_uses_the_same_contract() {
     let mut instance = v13();
+    change_vendor(&mut instance);
     // Recognition is anchored on the standard service and property semantics,
     // not on the representative model, vendor suffix, or description strings.
     for service in instance["services"].as_array_mut().unwrap() {
@@ -221,4 +222,18 @@ fn another_standard_ptc_service_uses_the_same_contract() {
         .map(|function| function.id())
         .collect::<Vec<_>>();
     assert!(ids.contains(&HEATER));
+    assert!(!ids.contains(&"fan:3:2") && !ids.contains(&"fan:3:4"));
+    let heater = parsed
+        .functions()
+        .iter()
+        .find(|f| f.id() == HEATER)
+        .unwrap();
+    assert_eq!(
+        heater.bindings(),
+        [
+            PropertyBinding { siid: 3, piid: 3 },
+            PropertyBinding { siid: 3, piid: 8 }
+        ]
+    );
+    assert!(parsed.recognition().patches().is_empty());
 }

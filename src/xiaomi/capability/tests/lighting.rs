@@ -80,8 +80,14 @@ fn standard_lights_are_admitted_as_one_main_function() {
 #[test]
 fn standard_parser_uses_capabilities_instead_of_a_model_allowlist() {
     let mut instance = description("xiaomi.light.ceil04");
+    let original = parse_device(key(), &instance).unwrap();
     instance["type"] = json!("urn:miot-spec-v2:device:light:0000A001:unknown-light:7");
-    assert!(parse_device_for_model(key(), "unknown.light.v7", &instance).is_ok());
+    let other = parse_device_for_model(key(), "unknown.light.v7", &instance).unwrap();
+    assert_eq!(other.functions(), original.functions());
+    assert!(matches!(
+        other.functions()[0].kind(),
+        FunctionKind::Light(LightProfile::ColorTemperature(_))
+    ));
 }
 
 #[test]
@@ -141,6 +147,7 @@ fn ls2307_combines_exact_rgb_and_mode_binding_without_scene_inference() {
         "wrong-color-access",
         "wrong-mode-enum",
         "wrong-vendor",
+        "wrong-device-type",
     ] {
         let mut invalid = instance.clone();
         match mutation {
@@ -156,19 +163,45 @@ fn ls2307_combines_exact_rgb_and_mode_binding_without_scene_inference() {
             "wrong-mode-enum" => {
                 invalid["services"][2]["properties"][1]["value-list"][1]["value"] = json!(9)
             }
+            "wrong-device-type" => {
+                invalid["type"] =
+                    json!("urn:miot-spec-v2:device:air-conditioner:0000A004:devcea-ls2307:1")
+            }
             "wrong-vendor" => {
                 invalid["type"] = json!("urn:miot-spec-v2:device:light:0000A001:other-model:1")
             }
             _ => unreachable!(),
         }
         let parsed = parse_device_for_model(key(), "devcea.light.ls2307", &invalid).unwrap();
+        if mutation == "missing-mode" {
+            assert_eq!(
+                parsed.functions()[0].kind(),
+                FunctionKind::Light(LightProfile::Dimmable)
+            );
+            assert!(
+                parsed
+                    .recognition()
+                    .diagnostics()
+                    .iter()
+                    .any(|issue| issue.target() == "light:2" && issue.reason().contains("mode"))
+            );
+        }
+        if mutation == "wrong-device-type" {
+            assert!(parsed.recognition().patches().is_empty());
+            super::super::NativeDescription::new(
+                "devcea.light.ls2307".into(),
+                invalid["type"].as_str().unwrap().into(),
+                parsed.clone(),
+            )
+            .unwrap();
+        }
         assert_eq!(
             parsed.functions()[0]
                 .lighting()
                 .unwrap()
                 .temperature()
                 .is_some(),
-            mutation == "wrong-vendor",
+            matches!(mutation, "wrong-vendor" | "wrong-device-type"),
             "{mutation}"
         );
         assert!(
@@ -187,27 +220,6 @@ fn ls2307_combines_exact_rgb_and_mode_binding_without_scene_inference() {
 }
 
 #[test]
-fn ls2307_without_mode_feedback_keeps_dimming_but_does_not_infer_white_mode() {
-    let mut instance = description("devcea.light.ls2307");
-    instance["services"][2]["properties"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|property| property["iid"] != 2);
-    let parsed = parse_device_for_model(key(), "devcea.light.ls2307", &instance).unwrap();
-    assert_eq!(
-        parsed.functions()[0].kind(),
-        FunctionKind::Light(LightProfile::Dimmable)
-    );
-    assert!(
-        parsed
-            .recognition()
-            .diagnostics()
-            .iter()
-            .any(|issue| issue.target() == "light:2" && issue.reason().contains("mode"))
-    );
-}
-
-#[test]
 fn ls2307_uses_required_mode_values_independently_of_labels_and_other_modes() {
     let model = "devcea.light.ls2307";
     let mut instance = description(model);
@@ -221,8 +233,11 @@ fn ls2307_uses_required_mode_values_independently_of_labels_and_other_modes() {
     let parsed = parse_device_for_model(key(), model, &instance).unwrap();
     assert_eq!(parsed, expected);
     let mode = parsed.functions()[0].lighting().unwrap().mode().unwrap();
-    assert!(mode.read_mode(&json!(0)).is_ok());
-    assert!(mode.read_mode(&json!(1)).is_ok());
+    assert_eq!(
+        mode.read_mode(&json!(0)),
+        Ok(crate::device::LightMode::Temperature)
+    );
+    assert_eq!(mode.read_mode(&json!(1)), Ok(crate::device::LightMode::Rgb));
     assert!(mode.read_mode(&json!(2)).is_err());
 }
 
@@ -413,6 +428,7 @@ fn light_recognition_requires_power_and_reports_unsupported_optional_combination
 #[test]
 fn present_invalid_optional_properties_are_rejected_and_scene_modes_are_ignored() {
     for (kind, field, value) in [
+        (":color:", "access", json!(["read", "notify"])),
         (":color:", "unit", json!("kelvin")),
         (":color:", "format", json!("uint16")),
         (":color:", "value-range", json!([0, 65535, 1])),
@@ -439,8 +455,20 @@ fn present_invalid_optional_properties_are_rejected_and_scene_modes_are_ignored(
             "{kind} {field}"
         );
         assert!(parsed.functions()[0].lighting().unwrap().color().is_none());
-        assert!(!parsed.recognition().diagnostics().is_empty());
+        assert!(
+            parsed
+                .recognition()
+                .diagnostics()
+                .iter()
+                .any(|issue| issue.target() == "light:2"
+                    && issue.reason().contains("RGB")
+                    && (field != "access" || issue.reason().contains("write")))
+        );
     }
+}
+
+#[test]
+fn scene_mode_names_do_not_supply_rgb_mode_feedback() {
     let mut mode_only = profile_description(true, true, true, false);
     mode_only["services"][1]["properties"]
         .as_array_mut()
@@ -503,6 +531,15 @@ fn temperature_and_rgb_protocol_values_are_validated_and_quantized() {
     let temperature = lighting.temperature().unwrap();
     assert_eq!(temperature.temperature_to_raw(1000.0), 2700);
     assert_eq!(temperature.temperature_to_raw(10000.0), 6500);
+    for value in [2700, 6500] {
+        assert_eq!(temperature.read_raw(&json!(value)), Ok(value));
+    }
+    for value in [2699, 6501] {
+        assert!(temperature.read_raw(&json!(value)).is_err());
+    }
+    for value in [0, 0xffffff] {
+        assert_eq!(lighting.color().unwrap().read_raw(&json!(value)), Ok(value));
+    }
     assert!(temperature.read_raw(&json!(2700.5)).is_err());
     assert!(temperature.read_raw(&json!(true)).is_err());
     assert!(
