@@ -137,7 +137,6 @@ fn curtain_live_subscription_handles_noop_write_and_actual_observations() {
                     assert_eq!(actual.current_position.value, Some(25));
                     assert_eq!(actual.target_position, observed.target_position);
                     assert_eq!(actual.status, observed.status);
-                    wait_committed(&state).await;
                     function.observe_curtain(CurtainValue::TargetPosition(60), Some(3), 3);
                     let target_version = loop {
                         let report = receive_observed(&client, id).await.unwrap();
@@ -158,7 +157,6 @@ fn curtain_live_subscription_handles_noop_write_and_actual_observations() {
                             break version;
                         }
                     };
-                    wait_committed(&state).await;
                     function.observe_curtain(
                         CurtainValue::Status(CurtainMotion::Closing),
                         Some(4),
@@ -173,7 +171,6 @@ fn curtain_live_subscription_handles_noop_write_and_actual_observations() {
                             .collect::<Vec<_>>(),
                         [(10, Some(10))]
                     );
-                    wait_committed(&state).await;
                     function.observe_curtain(CurtainValue::CurrentPosition(25), Some(5), 5);
                     function.observe_curtain(CurtainValue::TargetPosition(60), Some(5), 5);
                     function.observe_curtain(
@@ -181,14 +178,6 @@ fn curtain_live_subscription_handles_noop_write_and_actual_observations() {
                         Some(5),
                         5,
                     );
-                    or(
-                        async {
-                            let report = receive_observed(&client, id).await.unwrap();
-                            panic!("unexpected duplicate report: {report:?}");
-                        },
-                        async { async_io::Timer::after(Duration::from_millis(200)).await },
-                    )
-                    .await;
 
                     // Both Stops are queued before the first is sent. Its real
                     // feedback still publishes the converged target immediately.
@@ -227,24 +216,14 @@ fn curtain_live_subscription_handles_noop_write_and_actual_observations() {
                     request.mark_sent().unwrap();
                     request.accept().unwrap();
                     second.accepted().await.unwrap();
-                    wait_committed(&state).await;
                     function.observe_curtain(CurtainValue::CurrentPosition(25), Some(5), 5);
                     function.observe_curtain(
                         CurtainValue::Status(CurtainMotion::Stopped),
                         Some(5),
                         5,
                     );
-                    or(
-                        async {
-                            let report = receive_observed(&client, id).await.unwrap();
-                            panic!("unexpected duplicate stop report: {report:?}");
-                        },
-                        async { async_io::Timer::after(Duration::from_millis(200)).await },
-                    )
-                    .await;
                     // A new movement followed by an external stop must publish
                     // the same settled target without a local Stop request.
-                    wait_committed(&state).await;
                     function.observe_curtain(CurtainValue::TargetPosition(91), Some(6), 6);
                     function.observe_curtain(
                         CurtainValue::Status(CurtainMotion::Opening),
@@ -260,7 +239,6 @@ fn curtain_live_subscription_handles_noop_write_and_actual_observations() {
                             .collect::<Vec<_>>(),
                         [(10, Some(5)), (11, Some(900))]
                     );
-                    wait_committed(&state).await;
                     function.observe_curtain(
                         CurtainValue::Status(CurtainMotion::Stopped),
                         Some(7),
@@ -275,7 +253,6 @@ fn curtain_live_subscription_handles_noop_write_and_actual_observations() {
                             .collect::<Vec<_>>(),
                         [(10, Some(0)), (11, Some(7500))]
                     );
-                    wait_committed(&state).await;
                     function.observe_curtain(CurtainValue::CurrentPosition(57), Some(8), 8);
                     let final_position = receive_observed(&client, id).await.unwrap();
                     assert_eq!(

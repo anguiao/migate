@@ -114,10 +114,10 @@ async fn expect_battery_report(
     percent: u8,
     level: u8,
     replacement: bool,
-) -> Result<(), Error> {
+) -> Result<u32, Error> {
     let mut exchange = Exchange::accept(client.transport()).await?;
     exchange.recv_fetch().await?;
-    {
+    let version = {
         let rx = exchange.rx()?;
         assert_eq!(rx.meta().proto_opcode, OpCode::ReportData as u8);
         let report = ReportDataResp::from_tlv(&TLVElement::new(rx.payload()))?;
@@ -143,14 +143,27 @@ async fn expect_battery_report(
                 .collect::<Vec<_>>(),
             [(2, replacement)]
         );
-    }
+        let versions = report
+            .attr_reports
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter_map(|attr| match attr.unwrap() {
+                AttrResp::Data(data) if data.path.cluster == Some(0x2f) => data.data_ver,
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(versions.as_slice(), [versions[0]; 3]);
+        versions[0]
+    };
     exchange
         .send_with(|_, buffer| {
             StatusResp::write(buffer, IMStatusCode::Success)?;
             Ok(Some(OpCode::StatusResponse.into()))
         })
         .await?;
-    exchange.acknowledge().await
+    exchange.acknowledge().await?;
+    Ok(version)
 }
 
 fn with_sensor_subscription(
@@ -248,15 +261,29 @@ fn battery_subscription_reports_shared_percentage_charge_and_replacement() {
         let id = subscribe_battery(client).await.unwrap();
         wait_committed(state).await;
         device.observe_battery(55.0, Some(2), 3).unwrap();
-        expect_battery_report(client, id, 110, 0, false)
+        let normal = expect_battery_report(client, id, 110, 0, false)
             .await
             .unwrap();
         device.observe_battery(5.0, Some(3), 4).unwrap();
-        expect_battery_report(client, id, 10, 2, true)
+        let critical = expect_battery_report(client, id, 10, 2, true)
             .await
             .unwrap();
+        assert_ne!(normal, critical);
         device.observe_battery(5.0, Some(4), 5).unwrap();
-        async_io::Timer::after(Duration::from_millis(50)).await;
+        let paths = [AttrPath::from_gp(&GenericPath::new(
+            Some(2),
+            Some(0x2f),
+            Some(12),
+        ))];
+        assert_eq!(
+            read_paths(client, &paths).await.unwrap().battery_percent,
+            Some((critical, 10))
+        );
+        device.observe_battery(8.0, Some(5), 6).unwrap();
+        let warning = expect_battery_report(client, id, 16, 1, false)
+            .await
+            .unwrap();
+        assert_ne!(warning, critical);
     });
 }
 

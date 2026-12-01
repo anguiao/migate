@@ -518,9 +518,10 @@ struct Observed {
     status: Vec<(u16, IMStatusCode)>,
     lighting: std::collections::BTreeMap<(u16, u32, u32), (u32, u16)>,
     curtain: std::collections::BTreeMap<u32, (u32, Option<u16>)>,
-    fan: std::collections::BTreeMap<u32, (u32, u8)>,
+    fan: std::collections::BTreeMap<u32, (u32, Option<u8>)>,
     thermostat: std::collections::BTreeMap<u32, (u32, i16)>,
     ambient_temperature: Option<(u32, Option<i16>)>,
+    battery_percent: Option<(u32, u8)>,
 }
 impl Observed {
     fn add(&mut self, report: &ReportDataResp<'_>) {
@@ -560,6 +561,10 @@ impl Observed {
                                     (data.data_ver.unwrap(), data.data.u32().unwrap()),
                                 );
                             }
+                            (Some(0x2f), Some(12)) => {
+                                self.battery_percent =
+                                    Some((data.data_ver.unwrap(), data.data.u8().unwrap()));
+                            }
                             (Some(0x102), Some(attribute)) => {
                                 let value = if data.data.null().is_ok() {
                                     None
@@ -570,10 +575,12 @@ impl Observed {
                                     .insert(attribute, (data.data_ver.unwrap(), value));
                             }
                             (Some(0x202), Some(attribute)) => {
-                                self.fan.insert(
-                                    attribute,
-                                    (data.data_ver.unwrap(), data.data.u8().unwrap()),
-                                );
+                                let value = if data.data.null().is_ok() {
+                                    None
+                                } else {
+                                    Some(data.data.u8().unwrap())
+                                };
+                                self.fan.insert(attribute, (data.data_ver.unwrap(), value));
                             }
                             (Some(0x201), Some(0)) => {
                                 self.ambient_temperature = Some((
@@ -616,13 +623,6 @@ async fn subscribe_paths(
     client: &Matter<'_>,
     paths: &[AttrPath],
 ) -> Result<(u32, Observed), Error> {
-    subscribe_paths_with_min_interval(client, paths, 0).await
-}
-async fn subscribe_paths_with_min_interval(
-    client: &Matter<'_>,
-    paths: &[AttrPath],
-    min_interval: u16,
-) -> Result<(u32, Observed), Error> {
     let exchange = Exchange::initiate(
         client,
         test_only_crypto(),
@@ -636,7 +636,7 @@ async fn subscribe_paths_with_min_interval(
             TxOutcome::BuildRequest(builder) => {
                 sender = builder
                     .keep_subs(false)?
-                    .min_int_floor(min_interval)?
+                    .min_int_floor(0)?
                     .max_int_ceil(60)?
                     .attr_requests_from(paths)?
                     .fabric_filtered(false)?

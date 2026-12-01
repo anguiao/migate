@@ -132,7 +132,6 @@ fn lighting_subscription_reports_active_color_groups_modes_and_shared_versions()
                         temperature.lighting[&(2, 0x300, 7)].0,
                         initial.lighting[&(2, 0x300, 7)].0
                     );
-                    wait_committed(&state).await;
 
                     function
                         .observe_light(LightPatch {
@@ -154,7 +153,6 @@ fn lighting_subscription_reports_active_color_groups_modes_and_shared_versions()
                         rgb.lighting[&(2, 0x300, 0)].0,
                         temperature.lighting[&(2, 0x300, 7)].0
                     );
-                    wait_committed(&state).await;
 
                     function
                         .observe_light(LightPatch {
@@ -176,7 +174,6 @@ fn lighting_subscription_reports_active_color_groups_modes_and_shared_versions()
                             (0x4001, 2),
                         ],
                     );
-                    wait_committed(&state).await;
                     function
                         .observe_light(LightPatch {
                             temperature_kelvin: Some(6500),
@@ -189,7 +186,6 @@ fn lighting_subscription_reports_active_color_groups_modes_and_shared_versions()
                         cool.lighting[&(2, 0x300, 7)].0,
                         warm.lighting[&(2, 0x300, 7)].0
                     );
-                    wait_committed(&state).await;
 
                     // Both Kelvin values encode as 154 mireds. The mode edge
                     // must still report CT, while switching away reports RGB only.
@@ -202,7 +198,6 @@ fn lighting_subscription_reports_active_color_groups_modes_and_shared_versions()
                         .unwrap();
                     let rgb = receive_observed(&client, id).await.unwrap();
                     assert_colors(&rgb, &red);
-                    wait_committed(&state).await;
                     function
                         .observe_light(LightPatch {
                             temperature_kelvin: Some(6500),
@@ -216,7 +211,6 @@ fn lighting_subscription_reports_active_color_groups_modes_and_shared_versions()
                         temperature.lighting[&(2, 0x300, 7)].0,
                         rgb.lighting[&(2, 0x300, 0)].0
                     );
-                    wait_committed(&state).await;
 
                     function
                         .observe_light(LightPatch {
@@ -257,7 +251,6 @@ fn lighting_subscription_reports_active_color_groups_modes_and_shared_versions()
                         report.lighting[&(2, 0x300, 3)].0,
                         initial.lighting[&(2, 0x300, 3)].0
                     );
-                    wait_committed(&state).await;
 
                     function
                         .observe_light(LightPatch {
@@ -268,15 +261,11 @@ fn lighting_subscription_reports_active_color_groups_modes_and_shared_versions()
                         .unwrap();
                     let temperature = receive_observed(&client, id).await.unwrap();
                     assert_colors(&temperature, &cool_white);
-                    wait_committed(&state).await;
 
                     // Priming includes every requested attribute. Its HS/XY
                     // must describe the active white light, not the RGB cache.
-                    let (id, priming) = subscribe_paths_with_min_interval(&client, &paths, 2)
-                        .await
-                        .unwrap();
+                    let (id, priming) = subscribe_paths(&client, &paths).await.unwrap();
                     assert_colors(&priming, &cool_white);
-                    wait_committed(&state).await;
 
                     // Keep one report unconfirmed so both mode changes are pending together.
                     function

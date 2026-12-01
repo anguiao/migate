@@ -200,7 +200,6 @@ fn run_boot(directory: &Path, boot: u16, previous_subscription: Option<u32>) -> 
 
 #[test]
 fn test_fabric_groups_and_subscription_survive_restarts_and_report_terminal_changes() {
-    env_logger::Builder::from_default_env().is_test(true).init();
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
