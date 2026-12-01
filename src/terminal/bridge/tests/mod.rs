@@ -1,7 +1,7 @@
 mod heater;
 mod mcn02;
 pub(crate) mod support;
-use support::{add_device, handle_line, rename, run_input, saved_description};
+use support::{add_device, handle_line, rename, saved_description};
 
 use crate::{
     device::{
@@ -12,10 +12,7 @@ use crate::{
     terminal::AuthStatus,
     xiaomi::{auth::AuthService, cloud::CloudClient},
 };
-use futures_lite::{
-    future::{self, block_on, poll_once},
-    io::Cursor,
-};
+use futures_lite::future::{self, block_on, poll_once};
 fn fixture() -> (
     tempfile::TempDir,
     Store,
@@ -537,92 +534,20 @@ fn light_terminal_onoff_remains_power_only_and_has_no_dimming_commands() {
     });
 }
 #[test]
-fn input_recovers_and_returns_at_eof() {
+fn pending_diagnostics_use_the_saved_device_name() {
     block_on(async {
-        let (_dir, store, status, devices, mut receivers) = fixture();
-        let mut output = Vec::new();
-        future::or(
-            run_input(
-                &devices,
-                &store.devices(),
-                &status,
-                Cursor::new(b" \non one outlet:2\nbad\nstatus\noff one outlet:2"),
-                &mut output,
-            ),
-            async {
-                loop {
-                    let request = receivers[0].next_power().await.unwrap();
-                    devices
-                        .iter()
-                        .find(|device| device.key() == &DeviceKey::new("xiaomi", "one"))
-                        .unwrap()
-                        .functions()[0]
-                        .observe(request.target);
-                    request.accept().unwrap();
-                }
-            },
-        )
-        .await
-        .unwrap();
-        let output = String::from_utf8(output).unwrap();
-        assert!(output.contains("Available commands:"));
-        assert!(output.ends_with("one: command accepted\n"));
-        assert_eq!(
-            devices
-                .iter()
-                .find(|device| device.key() == &DeviceKey::new("xiaomi", "one"))
-                .unwrap()
-                .functions()[0]
-                .snapshot()
-                .power(),
-            Some(Power::Off)
-        );
-    })
-}
-#[test]
-fn input_and_output_errors_propagate() {
-    block_on(async {
-        let (_dir, store, status, devices, _receivers) = fixture();
-        let error = run_input(
-            &devices,
-            &store.devices(),
-            &status,
-            Cursor::new(b"\xff\n"),
-            Vec::new(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<std::io::Error>().unwrap().kind(),
-            std::io::ErrorKind::InvalidData
-        );
-        assert!(
-            run_input(
-                &devices,
-                &store.devices(),
-                &status,
-                Cursor::new(b"status\n"),
-                Cursor::new(&mut [0u8; 0][..])
-            )
-            .await
-            .is_err()
-        );
-    })
-}
-#[test]
-fn pending_diagnostics_keep_the_saved_name_and_help_explains_stable_channels() {
-    block_on(async {
-        let (_dir, store, status, devices, _receivers) = fixture();
+        let (_dir, store, status, mut devices, _receivers) = fixture();
         rename(
             &store,
             &DeviceKey::new("xiaomi", "multi"),
             "Home edited name",
         );
-        devices
-            .iter()
-            .find(|device| device.key() == &DeviceKey::new("xiaomi", "multi"))
-            .unwrap()
-            .set_label("Home edited name".into());
+        let saved = saved_description(&store, &DeviceKey::new("xiaomi", "multi"));
+        let device = devices
+            .iter_mut()
+            .find(|device| device.key() == saved.key())
+            .unwrap();
+        *device = PhysicalDevice::new(saved).0;
         let report = AuthService::new(store.xiaomi(), CloudClient::new().unwrap())
             .unwrap()
             .local_status()
@@ -644,28 +569,19 @@ fn pending_diagnostics_keep_the_saved_name_and_help_explains_stable_channels() {
             &devices,
             &store.devices(),
             &status,
-            diagnostics.clone(),
+            diagnostics,
             "list",
         )
         .await
         .unwrap()
         .unwrap();
-        assert!(list.contains("Home edited name"));
-        assert!(!list.contains("New cloud name"));
-        assert!(list.contains("subscription rejected"));
-        let help = support::handle_line_with_diagnostics(
-            &devices,
-            &store.devices(),
-            &status,
-            diagnostics.clone(),
-            "help",
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(help.contains("FUNCTION"));
-        assert!(help.contains("list"));
-        assert!(help.contains("on DID FUNCTION"));
+        assert!(
+            list.lines()
+                .any(|line| line.trim()
+                    == "multi (Home edited name): pending (subscription rejected)"),
+            "{list}"
+        );
+        assert!(!list.contains("New cloud name"), "{list}");
     })
 }
 
@@ -772,3 +688,34 @@ fn detailed_status_filters_device_routes_while_list_and_help_remain_concise() {
 }
 
 mod sensors;
+
+#[test]
+fn preparing_bridge_commands_report_the_current_phase_and_exit_status() {
+    let (_directory, _store, status, _devices, _receivers) = fixture();
+    use crate::terminal::management::{Output, Session};
+    let management = super::Management::new(&status);
+    management.wait_for_login();
+    for (words, success) in [
+        (&["help"][..], true),
+        (&["status"], true),
+        (&["status", "device"], true),
+        (&["list"], false),
+        (&["on", "outlet", "outlet:2"], false),
+        (&["pairing"], false),
+        (&["pairing", "open"], false),
+    ] {
+        let mut bytes = Vec::new();
+        let result = block_on(management.execute(
+            words,
+            &Session::default(),
+            &mut Output::terminal(&mut bytes),
+        ))
+        .unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(
+            text.contains("Waiting for Xiaomi sign-in."),
+            "{words:?}: {text}"
+        );
+        assert_eq!(result, success, "{words:?}: {text}");
+    }
+}

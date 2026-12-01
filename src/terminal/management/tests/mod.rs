@@ -99,3 +99,38 @@ fn stdin_treats_a_single_terminal_eof_as_the_end_of_input() {
     future::block_on(input.read_to_string(&mut received)).unwrap();
     assert_eq!(received, "status\n");
 }
+
+#[test]
+fn terminal_input_skips_blank_lines_and_delivers_the_last_command_at_eof() {
+    let mut commands = Vec::new();
+    future::block_on(read_terminal(
+        Cursor::new(b" \n on one outlet:2 \nbad\nstatus"),
+        async |words| {
+            commands.push(words.join(" "));
+            Ok(())
+        },
+    ))
+    .unwrap();
+    assert_eq!(commands, ["on one outlet:2", "bad", "status"]);
+}
+
+#[test]
+fn terminal_input_and_output_propagate_io_errors() {
+    future::block_on(async {
+        let error = read_terminal(Cursor::new(b"\xff\n"), async |_| {
+            panic!("invalid input reached execution")
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            ErrorKind::InvalidData
+        );
+        let mut writer = Cursor::new(&mut [][..]);
+        let error = Output::terminal(&mut writer)
+            .write(&Session::default(), "reply".into())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::WriteZero);
+    });
+}

@@ -3,12 +3,10 @@
 
 use super::super::{Context, View};
 use crate::{
-    RuntimeError,
     app::EffectiveConfiguration,
     device::{DeviceKey, PhysicalDevice, PhysicalDeviceDescription},
     storage::{DeviceStore, StorageError, Store},
     terminal::AuthStatus,
-    terminal::management::{Output, Session, read_terminal},
     xiaomi::{
         adapter::{AdapterStatus, GatewayStatus, publication::SourceEntry},
         auth::{AuthReport, AuthenticationState, CertificateUpdate},
@@ -140,27 +138,6 @@ pub(crate) async fn handle_line_with_diagnostics(
         .handle_words(&words, status, || diagnostics)
         .await
         .map(|reply| reply.text))
-}
-
-pub(super) async fn run_input(
-    devices: &[PhysicalDevice],
-    store: &DeviceStore,
-    status: &AuthStatus,
-    input: impl futures_lite::io::AsyncBufRead + Unpin,
-    mut output: impl futures_lite::io::AsyncWrite + Unpin,
-) -> Result<(), RuntimeError> {
-    let session = Session::default();
-    let mut output = Output::terminal(&mut output);
-    read_terminal(input, async |words| {
-        if let Some(reply) = view(devices, store)?
-            .handle_words(words, status, diagnostics)
-            .await
-        {
-            output.write(&session, format!("{}\n", reply.text)).await?;
-        }
-        Ok(())
-    })
-    .await
 }
 
 /// Exercise terminal commands against the same Function used by a protocol test.

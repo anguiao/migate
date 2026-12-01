@@ -360,7 +360,7 @@ impl<R: Read> Read for StdinReader<R> {
     }
 }
 
-pub(crate) async fn read_terminal(
+async fn read_terminal(
     input: impl AsyncBufRead + Unpin,
     mut execute: impl AsyncFnMut(&[&str]) -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
