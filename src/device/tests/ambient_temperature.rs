@@ -98,10 +98,31 @@ fn subscriptions_follow_validity_readings_and_normal_source_switches() {
             matches!(changes.changed().await.ambient_temperature(), Some(Ambient::Available(value)) if value.value == Some(23.0))
         );
         other.set_availability(Availability::Available);
-        assert!(poll_once(changes.changed()).await.is_none());
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+            task::{Context, Wake, Waker},
+        };
+        #[derive(Default)]
+        struct Notified(AtomicBool);
+        impl Wake for Notified {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let notified = Arc::new(Notified::default());
+        let waker = Waker::from(notified.clone());
+        let mut context = Context::from_waker(&waker);
+        let mut pending = Box::pin(changes.changed());
+        assert!(pending.as_mut().poll(&mut context).is_pending());
+        sensor.observe_measurement(28.0, Some(8), 12).unwrap();
+        assert!(!notified.0.load(Ordering::Relaxed));
         second.observe_measurement(23.0, Some(8), 12).unwrap();
+        assert!(notified.0.load(Ordering::Relaxed));
         assert_eq!(
-            changes.changed().await.ambient_temperature(),
+            pending.await.ambient_temperature(),
             Some(Ambient::Available(MeasurementSnapshot {
                 value: Some(23.0),
                 source_time: Some(8),

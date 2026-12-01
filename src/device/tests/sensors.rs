@@ -146,13 +146,16 @@ fn a_new_value_without_source_time_does_not_inherit_the_previous_source_time() {
 
 #[test]
 fn availability_changes_and_loss_of_all_paths_keep_measurements() {
-    let physical = sensor();
+    let physical = battery_sensor();
+    physical.observe_battery(45.0, Some(100), 200).unwrap();
+    let battery = physical.battery_snapshot().unwrap();
     let temperature = &physical.functions()[0];
     temperature
         .observe_measurement(21.5, Some(100), 200)
         .unwrap();
     physical.set_availability(Availability::Available);
     physical.set_availability(Availability::Unavailable("no read path".into()));
+    assert_eq!(physical.battery_snapshot(), Some(battery));
     let snapshot = temperature.snapshot();
     assert_eq!(snapshot.measurement().unwrap().value, Some(21.5));
     assert_eq!(
@@ -160,6 +163,7 @@ fn availability_changes_and_loss_of_all_paths_keep_measurements() {
         Availability::Unavailable("no read path".into())
     );
     physical.set_availability(Availability::Available);
+    assert_eq!(physical.battery_snapshot(), Some(battery));
     assert_eq!(
         temperature.snapshot().measurement().unwrap().value,
         Some(21.5)
@@ -202,10 +206,17 @@ fn battery_capability_is_shared_and_starts_unknown_without_a_third_function() {
 fn battery_values_update_independently_with_their_own_times() {
     let physical = battery_sensor();
     let temperature = &physical.functions()[0];
-    let battery_before = temperature.snapshot().revision;
+    let before = physical
+        .functions()
+        .iter()
+        .map(|f| f.snapshot())
+        .collect::<Vec<_>>();
     physical
         .observe_battery(45.0, Some(1_700_000_000), 1_700_000_010)
         .unwrap();
+    for (function, expected) in physical.functions().iter().zip(&before) {
+        assert_eq!(&function.snapshot(), expected);
+    }
     temperature
         .observe_measurement(21.5, Some(1_700_000_001), 1_700_000_011)
         .unwrap();
@@ -218,10 +229,14 @@ fn battery_values_update_independently_with_their_own_times() {
         })
     );
     assert_eq!(
-        temperature.snapshot().measurement().unwrap().value,
-        Some(21.5)
+        temperature.snapshot().measurement().unwrap(),
+        MeasurementSnapshot {
+            value: Some(21.5),
+            source_time: Some(1_700_000_001),
+            received_at: Some(1_700_000_011)
+        }
     );
-    assert!(temperature.snapshot().revision > battery_before);
+    assert!(temperature.snapshot().revision > before[0].revision);
     // A battery-only update never invented a temperature or humidity value.
     assert_eq!(
         physical.functions()[1]
@@ -234,32 +249,22 @@ fn battery_values_update_independently_with_their_own_times() {
 }
 
 #[test]
-fn battery_values_survive_availability_loss_without_creating_measurements() {
-    let physical = battery_sensor();
-    physical.observe_battery(45.0, Some(100), 200).unwrap();
-    let before = physical.battery_snapshot();
-    physical.set_availability(Availability::Unavailable("no read path".into()));
-    assert_eq!(physical.battery_snapshot(), before);
-    assert_eq!(
-        physical.functions()[0]
-            .snapshot()
-            .measurement()
-            .unwrap()
-            .value,
-        None
-    );
-}
-
-#[test]
 fn timestamp_only_battery_updates_keep_the_value_without_creating_measurements() {
     let physical = battery_sensor();
     physical.observe_battery(50.0, Some(100), 200).unwrap();
-    physical.observe_battery(50.0, Some(101), 201).unwrap();
+    let mut changes = physical.subscribe_battery();
+    physical.observe_battery(50.0, Some(100), 200).unwrap();
+    assert!(block_on(futures_lite::future::poll_once(changes.changed())).is_none());
+    physical.observe_battery(50.0, None, 201).unwrap();
+    assert_eq!(
+        Some(block_on(changes.changed())),
+        physical.battery_snapshot()
+    );
     assert_eq!(
         physical.battery_snapshot(),
         Some(crate::device::BatterySnapshot {
             value: Some(50.0),
-            source_time: Some(101),
+            source_time: None,
             received_at: Some(201),
         })
     );

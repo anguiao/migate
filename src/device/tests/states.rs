@@ -40,6 +40,15 @@ fn state_functions_have_no_commands_and_preserve_valid_observations_on_disconnec
             )
             .unwrap();
         let known = function.snapshot().state_sensor().unwrap();
+        assert_eq!(
+            known,
+            StateSnapshot {
+                active: Some(true),
+                input: Some(StateInput::Property(serde_json::json!(0))),
+                source_time: Some(10),
+                received_at: Some(20),
+            }
+        );
         physical.set_availability(Availability::Unavailable("source disconnected".into()));
         assert_eq!(function.snapshot().state_sensor().unwrap(), known);
         function
@@ -53,8 +62,9 @@ fn state_functions_have_no_commands_and_preserve_valid_observations_on_disconnec
             unknown.input,
             Some(StateInput::Property(serde_json::json!(2)))
         );
+        let before = function.snapshot();
         function.observe(false);
-        assert_eq!(function.snapshot().state_sensor().unwrap(), unknown);
+        assert_eq!(function.snapshot(), before);
         assert_eq!(
             futures_lite::future::block_on(function.execute(Command::On)),
             Err(CommandError::Unsupported)

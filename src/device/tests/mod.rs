@@ -133,9 +133,9 @@ fn commands_are_fifo_and_toggle_uses_snapshot_at_execution_time() {
         futures_lite::pin!(first, second);
         let before_queue = std::time::Instant::now();
         poll_once(first.as_mut()).await;
-        poll_once(second.as_mut()).await;
-        let after_queue = std::time::Instant::now();
         let first_request = receiver.next_power().await.unwrap();
+        assert!(poll_once(second.as_mut()).await.is_none());
+        let after_queue = std::time::Instant::now();
         assert!((before_queue..=after_queue).contains(&first_request.queued_at()));
         assert!(poll_once(receiver.next_power()).await.is_none());
         device.observe(true);
@@ -172,33 +172,6 @@ fn toggle_unknown_and_unavailable_commands_fail_without_sending() {
             device.execute(Command::On).await,
             Err(CommandError::Unavailable("offline".into()))
         );
-    });
-}
-
-#[test]
-fn queued_commands_wait_for_the_active_adapter_request() {
-    block_on(async {
-        let (physical, mut receiver) = new_device(outlet());
-        let device = &physical.functions()[0];
-        device.observe(false);
-        physical.set_availability(Availability::Available);
-        let first = device.execute(Command::On);
-        let second = device.execute(Command::Off);
-        futures_lite::pin!(first, second);
-        poll_once(first.as_mut()).await;
-        let request = receiver.next_power().await.unwrap();
-        poll_once(second.as_mut()).await;
-        assert!(poll_once(first.as_mut()).await.is_none());
-        assert!(poll_once(second.as_mut()).await.is_none());
-        device.observe(true);
-        request.accept().unwrap();
-        assert_eq!(first.await.unwrap().power(), Some(Power::On));
-        let request = receiver.next_power().await.unwrap();
-        assert!(!request.target);
-        device.observe(false);
-        request.accept().unwrap();
-        assert_eq!(second.await.unwrap().power(), Some(Power::Off));
-        assert_eq!(device.snapshot().power(), Some(Power::Off));
     });
 }
 
@@ -258,31 +231,6 @@ fn physical_availability_notifications_do_not_follow_channel_power_changes() {
 }
 
 #[test]
-fn active_acceptance_survives_an_offline_observation() {
-    block_on(async {
-        let (physical, mut receiver) = ready_device();
-        let device = &physical.functions()[0];
-        let mut command = Box::pin(device.execute(Command::On));
-        assert!(poll_once(command.as_mut()).await.is_none());
-        let request = receiver.next_power().await.unwrap();
-        physical.set_availability(Availability::Unavailable("offline".into()));
-        assert!(poll_once(command.as_mut()).await.is_none());
-        device.observe(true);
-        let accepted = request.accept().unwrap();
-        assert_eq!(accepted.power(), Some(Power::On));
-        assert_eq!(
-            accepted.availability,
-            Availability::Unavailable("offline".into())
-        );
-        assert_eq!(command.await.unwrap(), accepted);
-        assert!(matches!(
-            device.execute(Command::Off).await,
-            Err(CommandError::Unavailable(_))
-        ));
-    });
-}
-
-#[test]
 fn becoming_unavailable_ends_queued_requests_but_preserves_active_acceptance() {
     block_on(async {
         let (physical, mut receiver) = ready_device();
@@ -297,11 +245,16 @@ fn becoming_unavailable_ends_queued_requests_but_preserves_active_acceptance() {
         let error = CommandError::Unavailable("connection lost".into());
         assert!(poll_once(first.as_mut()).await.is_none());
         assert_eq!(poll_once(second.as_mut()).await, Some(Err(error.clone())));
-        device.observe(false);
-        physical.set_availability(Availability::Available);
         device.observe(true);
-        assert_eq!(stale.accept().unwrap().power(), Some(Power::On));
-        assert_eq!(first.await.unwrap().power(), Some(Power::On));
+        let accepted = stale.accept().unwrap();
+        assert_eq!(accepted.power(), Some(Power::On));
+        assert_eq!(
+            accepted.availability,
+            Availability::Unavailable("connection lost".into())
+        );
+        assert_eq!(first.await.unwrap(), accepted);
+        assert_eq!(device.execute(Command::Off).await, Err(error));
+        physical.set_availability(Availability::Available);
         assert!(poll_once(receiver.next_power()).await.is_none());
         assert_eq!(device.snapshot().power(), Some(Power::On));
     });
