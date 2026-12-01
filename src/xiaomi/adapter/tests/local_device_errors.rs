@@ -1,5 +1,6 @@
 use super::*;
 use crate::xiaomi::adapter::routing::{ControlPath, PathPriority};
+use crate::xiaomi::central::{CentralError, RequestOutcome, RequestStage, RequestTimeout};
 
 #[test]
 fn local_offline_or_missing_writes_revoke_only_the_target_until_a_new_list_observation() {
@@ -167,4 +168,92 @@ fn local_device_offline_reads_continue_over_cloud_without_degrading_other_device
         })
         .await;
     }));
+}
+
+#[test]
+fn background_property_timeout_keeps_the_hub_route_but_device_offline_still_revokes_it() {
+    for code in [-10_007, -704_042_001, -704_042_011, -704_090_001] {
+        let rig = Rig::new(true, &["one"]);
+        let context = &rig.source.context;
+        let handle = install_memory_hub(&rig);
+        let work = context.directory.borrow().devices["one"]
+            .work
+            .clone()
+            .unwrap();
+        context.local_device_outcome(
+            &handle,
+            &work,
+            &RequestOutcome::<()> {
+                result: Err(CentralError::Timeout),
+                stage: RequestStage::MayHaveBeenSent,
+                timeout: Some(RequestTimeout::Response),
+            },
+        );
+        assert_eq!(context.priority(), PathPriority::LocalFirst);
+        assert!(context.local_candidate("one", false).is_ok());
+
+        context.local_device_outcome(
+            &handle,
+            &work,
+            &RequestOutcome::<()> {
+                result: Err(CentralError::Rejected(code)),
+                stage: RequestStage::BusinessResult,
+                timeout: None,
+            },
+        );
+        assert_eq!(context.priority(), PathPriority::LocalFirst);
+        assert!(context.local_candidate("one", false).is_err());
+        assert!(
+            !context
+                .hub
+                .borrow()
+                .access("one")
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .online
+        );
+    }
+}
+
+#[test]
+fn stale_local_device_errors_cannot_revoke_current_access() {
+    for stale in 0..2 {
+        let rig = Rig::new(true, &["one"]);
+        let context = &rig.source.context;
+        let handle = install_memory_hub(&rig);
+        let work = context.directory.borrow().devices["one"]
+            .work
+            .clone()
+            .unwrap();
+        match stale {
+            0 => {
+                // A different current connection makes the captured one stale.
+                install_memory_hub(&rig);
+            }
+            _ => work.life.close(),
+        }
+        context.local_device_outcome(
+            &handle,
+            &work,
+            &RequestOutcome::<()> {
+                result: Err(CentralError::Rejected(-704_042_011)),
+                stage: RequestStage::BusinessResult,
+                timeout: None,
+            },
+        );
+        assert!(
+            context
+                .hub
+                .borrow()
+                .access("one")
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .online
+        );
+        assert_eq!(context.priority(), PathPriority::LocalFirst);
+    }
 }

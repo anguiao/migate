@@ -41,11 +41,7 @@ fn one_device_read_timeout_keeps_other_devices_on_the_hub() {
                 .read_timeout
                 .insert(("one".into(), 2, 1));
             work.refresh();
-            for _ in 0..20 {
-                future::yield_now().await;
-            }
-            control.clock.advance(Duration::from_secs(1));
-            until(|| peer.count("get", "one", 2) > reads).await;
+            run_read_rounds_until(&control.clock, || peer.count("get", "one", 2) > reads).await;
             until(|| {
                 work.refresh
                     .borrow()
@@ -109,11 +105,13 @@ fn sent_write_timeout_is_not_replayed_and_other_devices_stay_on_the_hub() {
                 control.context.control_path("two"),
                 Some(ControlPath::Local(_))
             ));
-            two.execute(Command::On).await.unwrap();
             peer.release("one", 2, accepted("one", 2, 0)).await;
-            for _ in 0..20 {
-                future::yield_now().await;
-            }
+            two.execute(Command::On).await.unwrap();
+            assert_eq!(one.snapshot().power(), Some(Power::Off));
+            assert!(matches!(
+                control.context.control_path("one"),
+                Some(ControlPath::Local(_))
+            ));
             assert_eq!(peer.count("rpcReq", "one", 2), 1);
             assert_eq!(peer.count("rpcReq", "two", 2), 1);
             assert!(control.cloud.lock().unwrap().property_writes.is_empty());

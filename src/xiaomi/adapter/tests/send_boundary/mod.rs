@@ -1,9 +1,7 @@
 use super::*;
 use crate::xiaomi::{
     adapter::{hub::Session, routing::PathPriority},
-    central::{
-        CentralError, RequestOutcome, RequestStage, RequestTimeout, SessionDriver, SessionHandle,
-    },
+    central::{SessionDriver, SessionHandle},
 };
 use futures_lite::io::{AsyncRead, AsyncWrite};
 use std::{
@@ -120,14 +118,6 @@ fn local(c: &Control, wire: Rc<Wire>) -> (SessionHandle, SessionDriver) {
     c.context.reconcile_all().unwrap();
     (handle, driver)
 }
-fn response_timeout() -> RequestOutcome<()> {
-    RequestOutcome {
-        result: Err(CentralError::Timeout),
-        stage: RequestStage::MayHaveBeenSent,
-        timeout: Some(RequestTimeout::Response),
-    }
-}
-
 #[test]
 fn a_rejected_local_power_step_stops_fan_and_air_conditioner_speed_commands() {
     use crate::device::{
@@ -198,87 +188,6 @@ fn a_rejected_local_power_step_stops_fan_and_air_conditioner_speed_commands() {
             .accepted()
             .await
     });
-}
-
-#[test]
-fn background_property_timeout_keeps_the_hub_route_but_device_offline_still_revokes_it() {
-    for code in [-10_007, -704_042_001, -704_042_011, -704_090_001] {
-        block_on(Rig::new(true, &["one"]).run(|c| async move {
-            let (handle, _) = local(&c, Rc::new(Wire::default()));
-            let work = c.context.directory.borrow().devices["one"]
-                .work
-                .clone()
-                .unwrap();
-            c.context
-                .local_device_outcome(&handle, &work, &response_timeout());
-            assert_eq!(c.context.priority(), PathPriority::LocalFirst);
-            assert!(c.context.local_candidate("one", false).is_ok());
-
-            c.context.local_device_outcome(
-                &handle,
-                &work,
-                &RequestOutcome::<()> {
-                    result: Err(CentralError::Rejected(code)),
-                    stage: RequestStage::BusinessResult,
-                    timeout: None,
-                },
-            );
-            assert_eq!(c.context.priority(), PathPriority::LocalFirst);
-            assert!(c.context.local_candidate("one", false).is_err());
-            assert!(
-                !c.context
-                    .hub
-                    .borrow()
-                    .access("one")
-                    .as_ref()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .online
-            );
-        }));
-    }
-}
-
-#[test]
-fn stale_local_device_errors_cannot_revoke_current_access() {
-    for stale in 0..2 {
-        block_on(Rig::new(true, &["one"]).run(|c| async move {
-            let (handle, _) = local(&c, Rc::new(Wire::default()));
-            let work = c.context.directory.borrow().devices["one"]
-                .work
-                .clone()
-                .unwrap();
-            match stale {
-                0 => {
-                    // A different current connection makes the captured one stale.
-                    local(&c, Rc::new(Wire::default()));
-                }
-                _ => work.life.close(),
-            }
-            c.context.local_device_outcome(
-                &handle,
-                &work,
-                &RequestOutcome::<()> {
-                    result: Err(CentralError::Rejected(-704_042_011)),
-                    stage: RequestStage::BusinessResult,
-                    timeout: None,
-                },
-            );
-            assert!(
-                c.context
-                    .hub
-                    .borrow()
-                    .access("one")
-                    .as_ref()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .online
-            );
-            assert_eq!(c.context.priority(), PathPriority::LocalFirst);
-        }));
-    }
 }
 
 #[test]
@@ -378,27 +287,6 @@ fn write_observation_capture_occurs_at_first_socket_bytes() {
 }
 
 #[test]
-fn only_current_session_list_restores_priority_after_disconnect() {
-    block_on(Rig::new(true, &["one"]).run(|c| async move {
-        let (old, _) = local(&c, Rc::new(Wire::default()));
-        c.context.disconnect("test reconnect".into());
-        let (new, _) = SessionDriver::ready_for_test(
-            Transport(Rc::new(Wire::default())),
-            Duration::from_secs(1),
-        );
-        c.context
-            .hub
-            .borrow_mut()
-            .install(Session::new(new.clone()));
-        assert_eq!(c.context.priority(), PathPriority::CloudFirst);
-        c.context.local_list_success(&old);
-        assert_eq!(c.context.priority(), PathPriority::CloudFirst);
-        c.context.local_list_success(&new);
-        assert_eq!(c.context.priority(), PathPriority::LocalFirst);
-    }));
-}
-
-#[test]
 fn a_withdrawn_zero_byte_refresh_keeps_one_demand_until_device_recovery() {
     block_on(Rig::new(true, &["one"]).run(|c| async move {
         let wire = Rc::new(Wire::default());
@@ -426,9 +314,14 @@ fn a_withdrawn_zero_byte_refresh_keeps_one_demand_until_device_recovery() {
                         .store(false, std::sync::atomic::Ordering::Relaxed);
                     local_device_offline(&c.context, &handle, "one");
                     wire.allow(usize::MAX);
-                    for _ in 0..20 {
-                        future::yield_now().await;
-                    }
+                    until(|| {
+                        let snapshot = work.refresh.borrow().snapshot();
+                        snapshot.inflight.is_empty()
+                            && snapshot.pending.len() == 1
+                            && snapshot.pending[0].attempts == 0
+                            && snapshot.problems.is_empty()
+                    })
+                    .await;
                     for _ in 0..3 {
                         work.refresh();
                     }
@@ -443,10 +336,8 @@ fn a_withdrawn_zero_byte_refresh_keeps_one_demand_until_device_recovery() {
                         )]);
                     c.context.reconcile_all().unwrap();
                     c.context.refresh_changed.notify(usize::MAX);
-                    for _ in 0..20 {
-                        future::yield_now().await;
-                    }
-                    c.clock.advance(Duration::from_millis(200));
+                    let due = c.clock.now() + Duration::from_millis(200);
+                    advance_to(&c.clock, due).await;
                     until(|| {
                         let mut frames = crate::xiaomi::mqtt::Frames::default();
                         frames.push(&wire.written.borrow()).unwrap();
@@ -492,13 +383,14 @@ fn dropping_a_zero_byte_refresh_task_retires_its_operation_and_returns_the_deman
                 panic!("driver unexpectedly stopped");
             },
             async {
-                while wire.polls.get() == 0 {
-                    assert!(poll_once(reads.as_mut()).await.is_none());
-                    future::yield_now().await;
-                }
                 c.clock
                     .automatic
                     .store(false, std::sync::atomic::Ordering::Relaxed);
+                assert!(poll_once(reads.as_mut()).await.is_none());
+                let due = c.clock.now() + Duration::from_millis(200);
+                advance_to(&c.clock, due).await;
+                assert!(poll_once(reads.as_mut()).await.is_none());
+                until(|| wire.polls.get() > 0).await;
                 assert_eq!(work.refresh.borrow().snapshot().inflight.len(), 1);
                 drop(reads);
                 assert!(work.refresh.borrow().snapshot().inflight.is_empty());

@@ -295,6 +295,30 @@ fn five_minute_member_sync_preserves_normal_periodic_channel_reads() {
                     > reads
             })
             .await;
+            control
+                .clock
+                .automatic
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            let work = control.context.directory.borrow().devices["one"]
+                .work
+                .clone()
+                .unwrap();
+            run_read_rounds_until(&control.clock, || {
+                let state = work.refresh.borrow().snapshot();
+                state.pending.is_empty() && state.inflight.is_empty()
+            })
+            .await;
+            let channel_reads = peer.count("get", "one", 2);
+            peer.value("one", work.binding("outlet:2"), json!(false));
+            control.clock.advance(Duration::from_secs(60));
+            run_read_rounds_until(&control.clock, || {
+                peer.count("get", "one", 2) > channel_reads
+                    && function(&control.context, "one", "outlet:2")
+                        .snapshot()
+                        .power()
+                        == Some(Power::Off)
+            })
+            .await;
             assert_eq!(peer.lists(), lists);
         })
         .await;
@@ -398,14 +422,7 @@ fn incomplete_foreign_or_failed_directory_sync_cannot_remove_published_devices()
                     control.cloud.lock().unwrap().missing_home = true;
                 }
                 peer.list_changed(&["one"]);
-                until(|| {
-                    control.context.diagnostics().catalog_problem.is_some()
-                        || matches!(
-                            control.context.diagnostics().auth.ha,
-                            crate::xiaomi::auth::AuthenticationState::Unavailable(_)
-                        )
-                })
-                .await;
+                until(|| control.context.diagnostics().catalog_problem.is_some()).await;
                 assert!(
                     control
                         .context
@@ -419,8 +436,7 @@ fn incomplete_foreign_or_failed_directory_sync_cannot_remove_published_devices()
                         .load_configuration()
                         .unwrap()
                         .device(&DeviceKey::new("xiaomi", "one"))
-                        .cloned()
-                        .is_some()
+                        .is_some_and(|device| device.native.is_some())
                 );
                 assert_eq!(
                     function(&control.context, "one", "outlet:2")

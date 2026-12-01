@@ -154,18 +154,7 @@ fn initial_list_waits_for_baseline_suback_and_preserves_its_timeout() {
                 panic!("baseline SUBSCRIBE expected")
             };
             c.clock.advance(Duration::from_secs(4));
-            future::or(
-                async {
-                    panic!(
-                        "business packet before baseline SUBACK: {:?}",
-                        broker.next().await
-                    )
-                },
-                async {
-                    async_io::Timer::after(Duration::from_millis(40)).await;
-                },
-            )
-            .await;
+            assert!(poll_once(broker.next()).await.is_none());
             if acknowledge {
                 broker
                     .send(Packet::SubAck(SubAck::new(
@@ -263,6 +252,7 @@ fn filtered_lists_only_update_requested_members_and_preserve_other_access() {
             assert_eq!(one.availability(), Availability::Available);
             context.observe_access_filtered(&["one".into()], Vec::new());
             assert!(context.hub.borrow().access("one").is_none());
+            assert!(matches!(one.availability(), Availability::Unavailable(_)));
             assert_eq!(multi.availability(), Availability::Available);
         })
         .await;
@@ -270,14 +260,12 @@ fn filtered_lists_only_update_requested_members_and_preserve_other_access() {
 }
 
 #[test]
-fn local_reconnects_use_six_to_sixty_seconds_and_reset_on_every_connection() {
+fn local_reconnect_and_gateway_list_backoff_saturate_at_their_own_caps() {
     let mut reconnect = Backoff::new(6, 60);
     let actual = (0..7)
         .map(|_| reconnect.failed().as_secs())
         .collect::<Vec<_>>();
     assert_eq!(actual, [6, 12, 24, 48, 60, 60, 60]);
-    reconnect = Backoff::new(6, 60);
-    assert_eq!(reconnect.failed(), Duration::from_secs(6));
 
     let mut other = Backoff::new(1, 30);
     let actual = (0..7).map(|_| other.failed().as_secs()).collect::<Vec<_>>();

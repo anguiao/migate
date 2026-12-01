@@ -1,21 +1,24 @@
 use super::*;
 
 #[test]
-fn cached_local_control_survives_temporary_cloud_detail_failures() {
-    block_on(Rig::new(true, &["one"]).run(|c| async move {
-        c.cloud.lock().unwrap().detail_status = 503;
+fn cached_local_control_survives_a_failed_cloud_device_info_request() {
+    let rig = Rig::new(true, &["one"]);
+    rig.cloud.lock().unwrap().info_status = 503;
+    block_on(rig.run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
         let control = &c;
         c.peer(peer, |peer| async move {
             until(|| {
-                control
-                    .context
-                    .directory
-                    .borrow()
-                    .devices
-                    .values()
-                    .all(|slot| slot.loading.is_none())
+                control.cloud.lock().unwrap().infos > 0
+                    && control.context.directory.borrow().problem().is_some()
+                    && control
+                        .context
+                        .directory
+                        .borrow()
+                        .devices
+                        .values()
+                        .all(|slot| slot.loading.is_none())
                     && matches!(
                         control.context.diagnostics().auth.ha,
                         crate::xiaomi::auth::AuthenticationState::Authenticated
@@ -196,6 +199,9 @@ fn gateway_list_retries_recover_without_events_and_preserve_cloud_diagnostics() 
         if timeout {
             rig.network.use_short_gateway_request_timeout();
         }
+        rig.clock
+            .automatic
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         rig.cloud.lock().unwrap().status = 503;
         block_on(rig.run(|c| async move {
             c.announce();
@@ -227,6 +233,11 @@ fn gateway_list_retries_recover_without_events_and_preserve_cloud_diagnostics() 
                 control
                     .clock
                     .advance(Duration::from_secs(if timeout { 60 } else { 3 }));
+                until(|| peer.lists() == 2).await;
+                control
+                    .clock
+                    .automatic
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 initialized(control, &peer, &["one"]).await;
                 assert_eq!(peer.lists(), 2);
                 assert!(control.context.hub.borrow().problem().is_none());
@@ -252,10 +263,15 @@ fn gateway_list_retries_recover_without_events_and_preserve_cloud_diagnostics() 
 
 #[test]
 fn disconnect_cancels_gateway_list_backoff_before_a_new_session_starts() {
-    block_on(Rig::new(true, &["one"]).run(|c| async move {
+    let rig = Rig::new(true, &["one"]);
+    rig.network.use_short_gateway_request_timeout();
+    rig.clock
+        .automatic
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    block_on(rig.run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
-        peer.state.borrow_mut().list_error = true;
+        peer.state.borrow_mut().list_timeout = true;
         let control = &c;
         c.peer(peer, |peer| async move {
             until(|| control.context.hub.borrow().problem().is_some()).await;
@@ -272,6 +288,11 @@ fn disconnect_cancels_gateway_list_backoff_before_a_new_session_starts() {
         c.clock.advance(Duration::from_secs(6));
         let peer = Rc::new(Peer::default());
         c.peer(peer, |peer| async move {
+            until(|| peer.lists() == 1).await;
+            control
+                .clock
+                .automatic
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             initialized(control, &peer, &["one"]).await;
             peer.state.borrow_mut().online.insert("one".into(), false);
             super::super::local::refresh_access(&control.context);
@@ -831,4 +852,20 @@ fn native_groups_use_own_routes_and_respect_virtual_type() {
         })
         .await;
     }));
+}
+
+#[test]
+fn only_current_session_list_restores_priority_after_disconnect() {
+    use crate::xiaomi::adapter::{hub::Session, routing::PathPriority};
+    let rig = Rig::new(true, &["one"]);
+    let context = &rig.source.context;
+    let old = install_memory_hub(&rig);
+    context.disconnect("test reconnect".into());
+    let new = memory_hub_session();
+    context.hub.borrow_mut().install(Session::new(new.clone()));
+    assert_eq!(context.priority(), PathPriority::CloudFirst);
+    context.local_list_success(&old);
+    assert_eq!(context.priority(), PathPriority::CloudFirst);
+    context.local_list_success(&new);
+    assert_eq!(context.priority(), PathPriority::LocalFirst);
 }

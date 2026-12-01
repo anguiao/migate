@@ -301,6 +301,30 @@ impl Clock for TestClock {
     }
 }
 
+pub(super) fn memory_hub_session() -> crate::xiaomi::central::SessionHandle {
+    crate::xiaomi::central::SessionDriver::ready_for_test(
+        futures_lite::io::Cursor::new(Vec::<u8>::new()),
+        Duration::from_secs(1),
+    )
+    .0
+}
+
+pub(super) fn install_memory_hub(rig: &Rig) -> crate::xiaomi::central::SessionHandle {
+    let context = &rig.source.context;
+    let handle = memory_hub_session();
+    context
+        .hub
+        .borrow_mut()
+        .install(super::super::hub::Session::new(handle.clone()));
+    context.local_list_success(&handle);
+    context.observe_access(vec![super::list_scheduling::observation(
+        &rig.data[0],
+        true,
+    )]);
+    context.reconcile_all().unwrap();
+    handle
+}
+
 pub(super) fn announcement(
     address: SocketAddr,
     uid: &str,
@@ -411,6 +435,32 @@ pub(super) fn initialized(c: &Control, peer: &Peer, dids: &[&str]) -> impl Futur
             .filter(|(op, _)| op == "getDevList")
             .count()
             >= 1
+    })
+}
+/// Drive registered per-device read spacing without crossing a periodic polling interval.
+#[track_caller]
+pub(super) fn run_read_rounds_until(
+    clock: &TestClock,
+    mut done: impl FnMut() -> bool,
+) -> impl Future<Output = ()> {
+    let limit = clock.now() + Duration::from_secs(3);
+    until(move || {
+        if done() {
+            return true;
+        }
+        let now = clock.now();
+        let nearest = clock
+            .deadlines
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|d| *d > now && *d <= limit && *d <= now + Duration::from_millis(200))
+            .min();
+        if let Some(next) = nearest {
+            clock.advance(next - now);
+        }
+        false
     })
 }
 pub(super) async fn advance_to(clock: &TestClock, deadline: Duration) {
