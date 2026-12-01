@@ -374,164 +374,138 @@ fn relay_mode_is_reread_when_its_usable_path_changes_without_device_unavailabili
 #[test]
 fn relay_power_read_reports_its_real_source_in_terminal_status() {
     let rig = rig();
-    let status = Rc::new(crate::terminal::AuthStatus::new(
-        rig.source.context.diagnostics().auth.clone(),
-        "/bin/migate".into(),
-        "/data".into(),
-    ));
-    let report = status.clone();
-    block_on(rig.run_with_status(
-        move |next| report.update_adapter(next),
-        move |c| async move {
-            c.announce();
-            let peer = panel_peer(RelayMode::Wired);
-            let control = &c;
-            c.peer(peer, |_| async move {
-                until(|| {
-                    let live = control.context.directory.borrow();
-                    let work = live.devices["one"].work.as_ref().unwrap();
-                    let relay = work.physical().function("relay:3").unwrap();
-                    relay.snapshot().power() == Some(Power::Off)
-                        && work.function_observer("relay:3").is_some()
-                        && work.property_source("relay:3", binding(3, 2)) == Some(PathKind::Local)
-                })
-                .await;
-                async_io::Timer::after(Duration::from_millis(40)).await;
-                let terminal = crate::terminal::bridge::Context::committed(
-                    control.publication.clone(),
-                    &status,
-                );
-                let details = terminal.handle_line("status one").await.unwrap().unwrap();
-                let relay = details
-                    .split("  relay:3 (")
-                    .nth(1)
-                    .unwrap()
-                    .split("  relay:4 (")
-                    .next()
-                    .unwrap();
-                assert!(
-                    relay.contains("Power: property 3.1; observation source hub"),
-                    "{relay}"
-                );
-                assert!(
-                    relay.contains("notification source hub; observation source hub"),
-                    "{relay}"
-                );
+    block_on(rig.run(|c| async move {
+        c.announce();
+        let peer = panel_peer(RelayMode::Wired);
+        let control = &c;
+        c.peer(peer, |_| async move {
+            until(|| {
+                let live = control.context.directory.borrow();
+                let work = live.devices["one"].work.as_ref().unwrap();
+                let relay = work.physical().function("relay:3").unwrap();
+                relay.snapshot().power() == Some(Power::Off)
+                    && work.function_observer("relay:3").is_some()
+                    && work.property_source("relay:3", binding(3, 1)) == Some(PathKind::Local)
             })
             .await;
-        },
-    ));
+            let terminal = control.terminal();
+            let details = terminal.handle_line("status one").await.unwrap().unwrap();
+            let relay = details
+                .split("  relay:3 (")
+                .nth(1)
+                .unwrap()
+                .split("  relay:4 (")
+                .next()
+                .unwrap();
+            assert!(
+                relay.contains("Power: property 3.1; observation source hub"),
+                "{relay}"
+            );
+            assert!(
+                relay.contains("notification source hub; observation source hub"),
+                "{relay}"
+            );
+        })
+        .await;
+    }));
 }
 
 #[test]
 fn relay_power_live_notification_records_source_without_accepting_retained_or_invalid_as_fresh() {
     let rig = rig();
-    let status = Rc::new(crate::terminal::AuthStatus::new(
-        rig.source.context.diagnostics().auth.clone(),
-        "/bin/migate".into(),
-        "/data".into(),
-    ));
-    let report = status.clone();
-    block_on(rig.run_with_status(
-        move |next| report.update_adapter(next),
-        move |c| async move {
-            c.announce();
-            let peer = panel_peer(RelayMode::Wired);
-            peer.state
-                .borrow_mut()
-                .read_timeout
-                .insert(("one".into(), 2, 1));
-            let control = &c;
-            c.peer(peer, |peer| async move {
-                let work = control.context.directory.borrow().devices["one"]
-                    .work
-                    .clone()
-                    .unwrap();
-                let relay = work.physical().function("relay:2").unwrap();
-                until(|| {
-                    relay.snapshot().relay_mode() == Some(RelayMode::Wired)
-                        && work.function_observer("relay:2").is_some()
-                })
-                .await;
-                assert_eq!(relay.snapshot().power(), Some(Power::Unknown));
-                assert_eq!(work.observation_source("relay:2"), None);
-                assert_eq!(work.property_source("relay:2", binding(2, 1)), None);
-                let source = work.function_observer("relay:2").unwrap();
-                control.context.property_value_event(
-                    &source,
-                    "one",
-                    binding(2, 1),
-                    &json!(true),
-                    None,
-                    true,
-                );
-                assert_eq!(relay.snapshot().power(), Some(Power::On));
-                assert_eq!(work.property_source("relay:2", binding(2, 1)), None);
-                control.context.property_value_event(
-                    &source,
-                    "one",
-                    binding(2, 1),
-                    &json!("bad"),
-                    None,
-                    false,
-                );
-                assert_eq!(work.observation_source("relay:2"), None);
-                let stale = work.observations.read_stamp_input(
-                    "relay:2",
-                    crate::xiaomi::capability::ReadInput::Property(binding(2, 1)),
-                );
-                peer.notify_value("one", binding(2, 1), json!(false), false);
-                until(|| relay.snapshot().power() == Some(Power::Off)).await;
-                work.observe_read_at(
-                    "relay:2",
-                    binding(2, 1),
-                    &stale,
-                    &json!(true),
-                    Observation {
-                        source: PathKind::Cloud,
-                        source_time: None,
-                        received_at: 0,
-                    },
-                )
+    block_on(rig.run(|c| async move {
+        c.announce();
+        let peer = panel_peer(RelayMode::Wired);
+        peer.state
+            .borrow_mut()
+            .read_timeout
+            .insert(("one".into(), 2, 1));
+        let control = &c;
+        c.peer(peer, |peer| async move {
+            let work = control.context.directory.borrow().devices["one"]
+                .work
+                .clone()
                 .unwrap();
-                assert_eq!(relay.snapshot().power(), Some(Power::Off));
-                assert_eq!(
-                    work.property_source("relay:2", binding(2, 1)),
-                    Some(PathKind::Local)
-                );
-                async_io::Timer::after(Duration::from_millis(40)).await;
-                let terminal = crate::terminal::bridge::Context::committed(
-                    control.publication.clone(),
-                    &status,
-                );
-                let details = terminal.handle_line("status one").await.unwrap().unwrap();
-                let section = details
-                    .split("  relay:2 (")
-                    .nth(1)
-                    .unwrap()
-                    .split("  relay:3 (")
-                    .next()
-                    .unwrap();
-                assert!(
-                    section.contains("Power: property 2.1; observation source hub"),
-                    "{section}"
-                );
-                assert!(
-                    section.contains("notification source hub; observation source hub"),
-                    "{section}"
-                );
-                control.context.property_value_event(
-                    &source,
-                    "one",
-                    binding(2, 1),
-                    &json!(true),
-                    None,
-                    true,
-                );
-                assert_eq!(relay.snapshot().power(), Some(Power::Off));
-                assert_eq!(work.observation_source("relay:2"), Some(PathKind::Local));
+            let relay = work.physical().function("relay:2").unwrap();
+            until(|| {
+                relay.snapshot().relay_mode() == Some(RelayMode::Wired)
+                    && work.function_observer("relay:2").is_some()
             })
             .await;
-        },
-    ));
+            assert_eq!(relay.snapshot().power(), Some(Power::Unknown));
+            assert_eq!(work.observation_source("relay:2"), None);
+            assert_eq!(work.property_source("relay:2", binding(2, 1)), None);
+            let source = work.function_observer("relay:2").unwrap();
+            control.context.property_value_event(
+                &source,
+                "one",
+                binding(2, 1),
+                &json!(true),
+                None,
+                true,
+            );
+            assert_eq!(relay.snapshot().power(), Some(Power::On));
+            assert_eq!(work.property_source("relay:2", binding(2, 1)), None);
+            control.context.property_value_event(
+                &source,
+                "one",
+                binding(2, 1),
+                &json!("bad"),
+                None,
+                false,
+            );
+            assert_eq!(work.observation_source("relay:2"), None);
+            let stale = work.observations.read_stamp_input(
+                "relay:2",
+                crate::xiaomi::capability::ReadInput::Property(binding(2, 1)),
+            );
+            peer.notify_value("one", binding(2, 1), json!(false), false);
+            until(|| relay.snapshot().power() == Some(Power::Off)).await;
+            work.observe_read_at(
+                "relay:2",
+                binding(2, 1),
+                &stale,
+                &json!(true),
+                Observation {
+                    source: PathKind::Cloud,
+                    source_time: None,
+                    received_at: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(relay.snapshot().power(), Some(Power::Off));
+            assert_eq!(
+                work.property_source("relay:2", binding(2, 1)),
+                Some(PathKind::Local)
+            );
+            let terminal = control.terminal();
+            let details = terminal.handle_line("status one").await.unwrap().unwrap();
+            let section = details
+                .split("  relay:2 (")
+                .nth(1)
+                .unwrap()
+                .split("  relay:3 (")
+                .next()
+                .unwrap();
+            assert!(
+                section.contains("Power: property 2.1; observation source hub"),
+                "{section}"
+            );
+            assert!(
+                section.contains("notification source hub; observation source hub"),
+                "{section}"
+            );
+            control.context.property_value_event(
+                &source,
+                "one",
+                binding(2, 1),
+                &json!(true),
+                None,
+                true,
+            );
+            assert_eq!(relay.snapshot().power(), Some(Power::Off));
+            assert_eq!(work.observation_source("relay:2"), Some(PathKind::Local));
+        })
+        .await;
+    }));
 }

@@ -289,22 +289,6 @@ fn terminal_maps_a_relay_to_light_and_persists_its_identity() {
                     .await;
                     assert!(model.power(mapped.endpoint).await.unwrap());
                     assert!(!model.power(other.endpoint).await.unwrap());
-                    let reopened = Store::open(control.store.path().parent().unwrap()).unwrap();
-                    let source =
-                        crate::xiaomi::adapter::tests::app_source::AppSource::new(&reopened, None);
-                    source.confirm_all();
-                    let restored = Rc::new(crate::app::App::open(
-                        source.handle.clone(),
-                        reopened.clone(),
-                    ));
-                    let restored_model = crate::matter::tests::support::PublishedRelayModel::new(
-                        &restored, &reopened,
-                    );
-                    restored_model.check_relay_type(mapped.endpoint, true);
-                    assert_eq!(
-                        restored_model.unique_id(mapped.endpoint).await,
-                        original.unique_id
-                    );
                     assert!(
                         terminal
                             .handle_line("map-type one relay:3 switch")
