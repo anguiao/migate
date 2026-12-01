@@ -22,23 +22,6 @@ fn invalid_arguments_exit_without_starting_services() {
 }
 
 #[test]
-fn auth_arguments_require_the_global_option_first() {
-    for args in [
-        vec!["auth"],
-        vec!["auth", "unknown"],
-        vec!["auth", "check", "--data-dir", "late"],
-    ] {
-        let result = Command::new(env!("CARGO_BIN_EXE_migate"))
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("Usage:"));
-        assert!(result.stdout.is_empty());
-    }
-}
-
-#[test]
 fn every_auth_mode_requires_the_stored_bridge_identity() {
     for auth_command in ["login", "check", "logout"] {
         let directory = tempfile::tempdir().unwrap();

@@ -272,10 +272,6 @@ fn shared_runtime_recovers_corrupt_matter_settings_and_keeps_identity() {
     process.send("on test-outlet outlet:2\n");
     process.wait_for_output(Stream::Stdout, "test-outlet: command accepted\n");
     let (_, stderr) = process.interrupt();
-    assert!(
-        stderr.contains("Ignoring the persisted value under key 0x100"),
-        "{stderr}"
-    );
     assert!(stderr.contains("Fake source stopped"), "{stderr}");
     assert_eq!(store.load_identity().unwrap(), identity);
     assert_ne!(

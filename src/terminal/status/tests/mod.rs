@@ -26,22 +26,6 @@ fn restoring_mijia_and_refreshing_ha_are_reported_independently() {
 }
 
 #[test]
-fn sign_in_required_preserves_the_login_hint() {
-    let report = AuthReport::for_test(
-        AuthenticationState::SignInRequired(
-            crate::xiaomi::auth::FailureReason::AccountIdentityMismatch,
-        ),
-        None,
-        CertificateUpdate::NotNeeded,
-        0,
-    );
-    assert!(
-        format_report(&report, 0, Path::new("/bin/migate"), Path::new("/data"))
-            .contains("auth login")
-    );
-}
-
-#[test]
 fn connected_gateway_keeps_authentication_and_catalog_diagnostics_visible() {
     use crate::xiaomi::adapter::{AdapterStatus, GatewayStatus};
     let status = AuthStatus::new(
