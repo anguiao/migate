@@ -186,7 +186,7 @@ fn rejected_acknowledgements_and_wrong_packet_ids_never_accept_writes() {
                         broker.send(Packet::PubComp(ack)).await;
                     }
                 }
-                async_io::Timer::after(Duration::from_millis(20)).await;
+                assert!(broker.next_optional().await.is_none());
             },
             move |handle, driver| async move {
                 let work = async {

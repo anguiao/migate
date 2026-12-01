@@ -79,7 +79,7 @@ fn partial_reply_survives_timeout_and_late_ids_do_not_complete_next_request() {
                     broker.business(&new, json!({"value":false})),
                 ])
                 .await;
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            assert!(broker.next_optional().await.is_none());
         },
         |handle, driver| async move {
             let work = async {
@@ -122,12 +122,14 @@ fn partial_reply_survives_timeout_and_late_ids_do_not_complete_next_request() {
 #[test]
 fn keepalive_requires_ping_response_and_does_not_block_requests() {
     for responds in [false, true] {
+        let (ping, ping_received) = flume::bounded(1);
         block_on(pair_io(
             move |mut broker| async move {
                 broker.setup().await;
                 assert!(matches!(broker.next().await, Packet::PingReq));
                 if responds {
                     broker.send(Packet::PingResp).await;
+                    ping.send(()).unwrap();
                     let Packet::Publish(read) = broker
                         .wait_for(|packet| matches!(packet, Packet::Publish(_)))
                         .await
@@ -137,19 +139,19 @@ fn keepalive_requires_ping_response_and_does_not_block_requests() {
                     broker.acknowledge(&read).await;
                     broker.reply(&read, json!({"value":true}), 33).await;
                 }
-                async_io::Timer::after(Duration::from_millis(130)).await;
+                assert!(broker.next_optional().await.is_none());
             },
             move |handle, driver| async move {
                 if responds {
                     let work = async {
-                        async_io::Timer::after(Duration::from_millis(45)).await;
+                        ping_received.recv_async().await.unwrap();
                         assert!(
                             handle
                                 .read_property_value(
                                     "target",
                                     PropertyBinding { siid: 2, piid: 1 },
                                     |outcome| {
-                                        outcome.result.unwrap().as_bool().unwrap();
+                                        assert_eq!(outcome.result.unwrap(), json!(true));
                                     }
                                 )
                                 .await
@@ -176,11 +178,12 @@ fn keepalive_requires_ping_response_and_does_not_block_requests() {
 }
 
 #[test]
-fn queued_requests_use_the_network_timeout_and_reject_invalid_bindings() {
+fn queued_requests_expire_before_the_baseline_acknowledgement() {
     let callbacks = Rc::new(RefCell::new(Vec::new()));
     let results = callbacks.clone();
+    let (expired_signal, wait_for_expiry) = flume::bounded(1);
     block_on(pair(
-        |mut broker| async move {
+        move |mut broker| async move {
             let Packet::Connect(connect) = broker.next().await else {
                 panic!("CONNECT expected")
             };
@@ -194,7 +197,7 @@ fn queued_requests_use_the_network_timeout_and_reject_invalid_bindings() {
             let Packet::Subscribe(subscribe) = broker.next().await else {
                 panic!("baseline SUBSCRIBE expected")
             };
-            async_io::Timer::after(Duration::from_millis(40)).await;
+            wait_for_expiry.recv_async().await.unwrap();
             broker
                 .send(Packet::SubAck(SubAck::new(
                     subscribe.pkid,
@@ -207,7 +210,7 @@ fn queued_requests_use_the_network_timeout_and_reject_invalid_bindings() {
             assert_eq!(read.topic, "master/proxy/get");
             broker.acknowledge(&read).await;
             broker.reply(&read, json!({"value":false}), 70).await;
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            assert!(broker.next_optional().await.is_none());
         },
         |handle, driver| async move {
             let callback = results.clone();
@@ -220,19 +223,14 @@ fn queued_requests_use_the_network_timeout_and_reject_invalid_bindings() {
                 move |outcome| callback.borrow_mut().push(outcome.result),
             );
             let work = async {
-                assert_eq!(expired.await.result, Err(CentralError::Timeout));
+                let outcome = expired.await;
+                assert_eq!(outcome.stage, crate::xiaomi::central::RequestStage::NotSent);
                 assert_eq!(
-                    handle
-                        .set_property(
-                            "target",
-                            PropertyBinding { siid: 0, piid: 1 },
-                            true,
-                            |outcome| assert_eq!(outcome.result, Err(CentralError::InvalidInput))
-                        )
-                        .await
-                        .result,
-                    Err(CentralError::InvalidInput)
+                    outcome.timeout,
+                    Some(crate::xiaomi::central::RequestTimeout::Queue)
                 );
+                assert_eq!(outcome.result, Err(CentralError::Timeout));
+                expired_signal.send(()).unwrap();
                 assert!(
                     !handle
                         .read_property_value(

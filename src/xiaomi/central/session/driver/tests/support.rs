@@ -139,38 +139,6 @@ pub(super) fn count_result<T>(calls: &Rc<Cell<usize>>) -> impl FnOnce(RequestOut
     move |_| calls.set(calls.get() + 1)
 }
 
-pub(super) struct PendingIo;
-impl AsyncRead for PendingIo {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-        _: &mut [u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Poll::Pending
-    }
-}
-impl AsyncWrite for PendingIo {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-        _: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Poll::Pending
-    }
-    fn poll_flush(
-        self: Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Poll::Pending
-    }
-    fn poll_close(
-        self: Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-}
-
 impl SessionDriver {
     pub(in crate::xiaomi) fn ready_for_test(
         stream: impl AsyncRead + AsyncWrite + Unpin + 'static,

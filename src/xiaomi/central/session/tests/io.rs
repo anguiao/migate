@@ -34,7 +34,7 @@ fn short_writes_preserve_offsets_and_partial_timeout_closes_without_replay() {
                             )
                             .await;
                     }
-                    async_io::Timer::after(Duration::from_millis(20)).await;
+                    assert!(broker.next_optional().await.is_none());
                 }
             },
             move |handle, driver| async move {
@@ -58,6 +58,15 @@ fn short_writes_preserve_offsets_and_partial_timeout_closes_without_replay() {
                     );
                     let (first, second) = future::zip(first_write, second_write).await;
                     if stalls {
+                        assert_eq!(
+                            first.stage,
+                            crate::xiaomi::central::RequestStage::MayHaveBeenSent
+                        );
+                        assert_eq!(second.stage, crate::xiaomi::central::RequestStage::NotSent);
+                        assert_eq!(
+                            first.timeout,
+                            Some(crate::xiaomi::central::RequestTimeout::Transport)
+                        );
                         assert_eq!(first.result, Err(CentralError::Timeout));
                         assert_eq!(second.result, Err(CentralError::Timeout));
                     } else {

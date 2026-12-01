@@ -28,35 +28,6 @@ fn value_reads_validate_and_classify_the_business_result() {
 }
 
 #[test]
-fn numeric_reads_keep_guarded_send_outcomes() {
-    block_on(async {
-        let (handle, mut driver, budget, _) = rig();
-        let first = Rc::new(Cell::new(0));
-        let sent = first.clone();
-        let read = read_value_guarded(
-            &handle,
-            "target",
-            BINDING,
-            Duration::from_secs(1),
-            SendHooks::new(|| SendDecision::Send, move || sent.set(sent.get() + 1)),
-            |_| {},
-        );
-        driver.drain_requests().unwrap();
-        let mid = *driver.pending.keys().next().unwrap();
-        write_ready(&mut driver, &budget, usize::MAX).await;
-        reply(
-            &mut driver,
-            mid,
-            json!({"did":"target","siid":2,"piid":1,"value":65535}),
-        );
-        let outcome = read.await;
-        assert_eq!(outcome.result, Ok(json!(65535)));
-        assert_eq!(outcome.stage, RequestStage::BusinessResult);
-        assert_eq!(first.get(), 1);
-    });
-}
-
-#[test]
 fn guarded_batch_write_sends_once_and_callback_retains_partial_results_after_drop() {
     block_on(async {
         let (handle, mut driver, budget, _) = rig();

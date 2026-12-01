@@ -125,7 +125,7 @@ async fn ready_event(handle: &SessionHandle, driver: &mut SessionDriver) {
 fn qos2_event(pkid: u16) -> Packet {
     let Packet::Publish(mut publish) = event(
         false,
-        json!({"did":"target","siid":2,"eiid":1,"arguments":[]}),
+        json!({"did":"target","siid":2,"eiid":1,"arguments":[{"piid":1005,"value":pkid}]}),
     ) else {
         unreachable!()
     };
@@ -134,26 +134,26 @@ fn qos2_event(pkid: u16) -> Packet {
     Packet::Publish(publish)
 }
 
-fn acknowledge_unsubscribe(driver: &mut SessionDriver) {
-    let (&pkid, subscription) = driver
-        .subscriptions
-        .iter()
-        .find(|(_, subscription)| subscription.kind == SubscriptionKind::Unsubscribe)
+fn acknowledge_unsubscribe(driver: &mut SessionDriver, filter: &str) {
+    let mut frames = Frames::default();
+    frames
+        .push(driver.output.back().unwrap().frame.bytes())
         .unwrap();
-    let mut ack = UnsubAck::new(pkid);
-    ack.reasons = vec![UnsubAckReason::Success; subscription.count];
+    let Some(Packet::Unsubscribe(packet)) = frames.next_packet().unwrap() else {
+        panic!("expected an MQTT UNSUBSCRIBE");
+    };
+    assert_eq!(packet.filters, [filter]);
+    let mut ack = UnsubAck::new(packet.pkid);
+    ack.reasons = vec![UnsubAckReason::Success];
     driver.packet(Packet::UnsubAck(ack), &mut |_| {}).unwrap();
     driver.output.clear();
 }
 
 #[test]
-fn local_event_generations_and_scoped_unsubscription_preserve_other_work() {
+fn event_invalidation_discards_the_old_qos2_payload_and_delivers_the_new_one_once() {
     block_on(async {
         let (handle, mut driver, _, _) = rig();
-        ready_property(&handle, &mut driver, "target").await;
         ready_event(&handle, &mut driver).await;
-        let read = handle.read_property_value("target", BINDING, |_| {});
-        driver.drain_requests().unwrap();
         let mut events = Vec::new();
         driver
             .packet(qos2_event(81), &mut |event| events.push(event))
@@ -186,7 +186,21 @@ fn local_event_generations_and_scoped_unsubscription_preserve_other_work() {
                 )
                 .unwrap();
         }
-        assert_eq!(events.len(), 1);
+        assert!(
+            matches!(&events[..], [CentralEvent::EventOccurred { arguments, .. }] if arguments == &[json!({"piid":1005,"value":82})])
+        );
+    });
+}
+
+#[test]
+fn scoped_unsubscription_sends_the_matching_filter_and_preserves_other_work() {
+    block_on(async {
+        let (handle, mut driver, _, _) = rig();
+        ready_property(&handle, &mut driver, "target").await;
+        ready_event(&handle, &mut driver).await;
+        let read = handle.read_property_value("target", BINDING, |_| {});
+        driver.drain_requests().unwrap();
+        let mut events = Vec::new();
         driver
             .packet(qos2_event(83), &mut |event| events.push(event))
             .unwrap();
@@ -200,7 +214,7 @@ fn local_event_generations_and_scoped_unsubscription_preserve_other_work() {
         );
         assert_eq!(driver.pending.len(), 1);
         driver.drain_requests().unwrap();
-        acknowledge_unsubscribe(&mut driver);
+        acknowledge_unsubscribe(&mut driver, "master/appMsg/notify/iot/target/event/2.1");
         unsubscribe.await.unwrap();
         ready_event(&handle, &mut driver).await;
         driver
@@ -211,7 +225,7 @@ fn local_event_generations_and_scoped_unsubscription_preserve_other_work() {
             .unwrap();
         assert_eq!(
             events.len(),
-            1,
+            0,
             "retired QoS2 event reappeared after resubscription"
         );
         let unsubscribe = handle.unsubscribe_properties("target");
@@ -224,7 +238,7 @@ fn local_event_generations_and_scoped_unsubscription_preserve_other_work() {
         );
         assert_eq!(driver.pending.len(), 1);
         driver.drain_requests().unwrap();
-        acknowledge_unsubscribe(&mut driver);
+        acknowledge_unsubscribe(&mut driver, "master/appMsg/notify/iot/target/property/2.1");
         unsubscribe.await.unwrap();
         driver
             .packet(
@@ -232,13 +246,13 @@ fn local_event_generations_and_scoped_unsubscription_preserve_other_work() {
                 &mut |event| events.push(event),
             )
             .unwrap();
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 1);
         let unsubscribe = handle.unsubscribe_device("target");
         driver.drain_cancellations();
         assert!(driver.notification_topics.is_empty());
         assert_eq!(read.await.result, Err(CentralError::Cancelled));
         driver.drain_requests().unwrap();
-        acknowledge_unsubscribe(&mut driver);
+        acknowledge_unsubscribe(&mut driver, "master/appMsg/notify/iot/target/event/2.1");
         unsubscribe.await.unwrap();
         driver
             .packet(
@@ -246,7 +260,7 @@ fn local_event_generations_and_scoped_unsubscription_preserve_other_work() {
                 &mut |event| events.push(event),
             )
             .unwrap();
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 1);
     });
 }
 
@@ -269,7 +283,7 @@ fn local_late_event_subacks_and_failures_cannot_restore_retired_subscriptions() 
             .unwrap();
         assert!(driver.notification_topics.is_empty());
         driver.drain_requests().unwrap();
-        acknowledge_unsubscribe(&mut driver);
+        acknowledge_unsubscribe(&mut driver, "master/appMsg/notify/iot/target/event/2.1");
         unsubscribe.await.unwrap();
         let rejected = handle.subscribe_event("target", EVENT, |_| {});
         driver.drain_requests().unwrap();
@@ -291,15 +305,22 @@ fn local_late_event_subacks_and_failures_cannot_restore_retired_subscriptions() 
 #[test]
 fn local_event_timeouts_do_not_accept_late_subacks_and_requests_are_bounded() {
     block_on(async {
-        let (handle, mut driver, _, _) = rig();
+        let (handle, mut driver, budget, _) = rig();
         assert_eq!(
             handle
                 .subscribe_event("target", EventBinding { siid: 0, eiid: 1 }, |_| {})
                 .await,
             Err(CentralError::InvalidInput)
         );
+        assert_eq!(
+            handle
+                .subscribe_event("target", EventBinding { siid: 2, eiid: 0 }, |_| {})
+                .await,
+            Err(CentralError::InvalidInput)
+        );
         let expired = handle.subscribe_event("target", EVENT, |_| {});
         driver.drain_requests().unwrap();
+        write_ready(&mut driver, &budget, usize::MAX).await;
         let pkid = *driver.subscriptions.keys().next().unwrap();
         driver.subscriptions.get_mut(&pkid).unwrap().deadline =
             Instant::now() - Duration::from_millis(1);

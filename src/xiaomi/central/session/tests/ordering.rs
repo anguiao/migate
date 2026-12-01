@@ -5,8 +5,8 @@ fn business_acceptance_precedes_pubcomp_and_callbacks_preserve_notification_orde
     let order = Rc::new(RefCell::new(Vec::new()));
     let events = order.clone();
     let writes = order.clone();
-    let accepted = Rc::new(Cell::new(false));
-    let server_accepted = accepted.clone();
+    let (accepted, business_result) = flume::bounded(1);
+    let (completed, pubcomp_sent) = flume::bounded(1);
     block_on(pair(
         move |mut broker| async move {
             broker.setup().await;
@@ -46,13 +46,10 @@ fn business_acceptance_precedes_pubcomp_and_callbacks_preserve_notification_orde
             broker
                 .wait_for(|packet| matches!(packet,Packet::PubRel(ack) if ack.pkid==write.pkid))
                 .await;
-            async_io::Timer::after(Duration::from_millis(40)).await;
-            assert!(
-                server_accepted.get(),
-                "business acceptance must precede outgoing PUBCOMP"
-            );
+            business_result.recv_async().await.unwrap();
             broker.send(Packet::PubComp(PubComp::new(write.pkid))).await;
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            completed.send(()).unwrap();
+            assert!(broker.next_optional().await.is_none());
         },
         |handle, driver| async move {
             let drive = driver.run(move |event| {
@@ -72,14 +69,14 @@ fn business_acceptance_precedes_pubcomp_and_callbacks_preserve_notification_orde
                         true,
                         move |outcome| {
                             outcome.result.unwrap();
-                            accepted.set(true);
+                            accepted.send(()).unwrap();
                             writes.borrow_mut().push(true);
                         },
                     )
                     .await
                     .result
                     .unwrap();
-                async_io::Timer::after(Duration::from_millis(55)).await;
+                pubcomp_sent.recv_async().await.unwrap();
                 handle.close();
             };
             let (result, ()) = future::zip(drive, work).await;
@@ -91,6 +88,7 @@ fn business_acceptance_precedes_pubcomp_and_callbacks_preserve_notification_orde
 
 #[test]
 fn coalesced_read_and_access_callbacks_run_before_later_notifications() {
+    let (notified, received) = flume::bounded(1);
     let order = Rc::new(RefCell::new(Vec::new()));
     let observations = order.clone();
     let accesses = order.clone();
@@ -142,7 +140,7 @@ fn coalesced_read_and_access_callbacks_run_before_later_notifications() {
                 ),
             ));
             broker.batch(vec![reply, notify]).await;
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            assert!(broker.next_optional().await.is_none());
         },
         |handle, driver| async move {
             let work = async {
@@ -181,6 +179,7 @@ fn coalesced_read_and_access_callbacks_run_before_later_notifications() {
                         .as_bool()
                         .unwrap()
                 );
+                received.recv_async().await.unwrap();
                 handle.close();
             };
             let (result, ()) = future::zip(
@@ -189,7 +188,10 @@ fn coalesced_read_and_access_callbacks_run_before_later_notifications() {
                         CentralEvent::PropertyValue {
                             value: serde_json::Value::Bool(true),
                             ..
-                        } => "notify true",
+                        } => {
+                            notified.send(()).unwrap();
+                            "notify true"
+                        }
                         CentralEvent::DeviceListChanged { dids } => {
                             assert_eq!(dids, ["target"]);
                             "list changed"

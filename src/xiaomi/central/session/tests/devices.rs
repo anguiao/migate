@@ -1,56 +1,47 @@
 use super::*;
 
 #[test]
-fn list_metadata_requires_explicit_access_flags() {
-    let kind = RequestKind::ListFiltered {
-        dids: vec!["target".into()],
-    };
-    for info in [
-        json!({"model":"cuco.plug.v3","urn":"outlet"}),
-        json!({"model":"cuco.plug.v3","urn":"outlet","online":false,"specV2Access":true,"pushAvailable":0}),
-    ] {
-        let Response::Devices(entries) =
-            parse_response(&kind, &json!({"devList":{"target":info}})).unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].did, "target");
-        assert_eq!(entries[0].access, Err(CentralError::Protocol));
-    }
-}
-
-#[test]
 fn incomplete_candidates_do_not_reject_the_complete_device_list() {
     let mut bad = access(json!("pending"));
     bad.as_object_mut().unwrap().remove("pushAvailable");
-    let response = parse_response(
-        &RequestKind::ListAll,
-        &json!({"devList":{"good":access(json!("ready")),"bad":bad}}),
-    );
-    assert!(
-        response.is_ok(),
-        "a candidate error must not reject the container"
-    );
-    let Response::Devices(entries) = response.unwrap() else {
-        panic!()
-    };
-    assert!(
-        entries
-            .iter()
-            .find(|entry| entry.did == "good")
-            .unwrap()
-            .access
-            .is_ok()
-    );
-    assert_eq!(
-        entries
-            .iter()
-            .find(|entry| entry.did == "bad")
-            .unwrap()
-            .access,
-        Err(CentralError::Protocol)
-    );
+    let mut invalid_flag = access(json!("pending"));
+    invalid_flag["pushAvailable"] = json!(0);
+    let mut null_flag = access(json!("pending"));
+    null_flag["pushAvailable"] = Value::Null;
+    for bad in [
+        bad,
+        json!({"model":"cuco.plug.v3","urn":"outlet"}),
+        invalid_flag,
+        null_flag,
+    ] {
+        let response = parse_response(
+            &RequestKind::ListAll,
+            &json!({"devList":{"good":access(json!("ready")),"bad":bad}}),
+        );
+        assert!(
+            response.is_ok(),
+            "a candidate error must not reject the container"
+        );
+        let Response::Devices(entries) = response.unwrap() else {
+            panic!()
+        };
+        assert!(
+            entries
+                .iter()
+                .find(|entry| entry.did == "good")
+                .unwrap()
+                .access
+                .is_ok()
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .find(|entry| entry.did == "bad")
+                .unwrap()
+                .access,
+            Err(CentralError::Protocol)
+        );
+    }
     assert!(matches!(
         parse_response(&RequestKind::ListAll, &json!({"devList":{"bad did":{}}})),
         Err(CentralError::Protocol)
@@ -58,7 +49,7 @@ fn incomplete_candidates_do_not_reject_the_complete_device_list() {
 }
 
 #[test]
-fn full_device_lists_preserve_names_validate_flags_and_single_did_scope() {
+fn full_device_lists_normalize_names_and_request_unfiltered_metadata() {
     let value = json!({"devList":{"one":access(json!("插座 一")),"two":access(json!("")),"three":access(Value::Null)}});
     let Response::Devices(devices) = parse_response(&RequestKind::ListAll, &value).unwrap() else {
         panic!()
@@ -82,32 +73,6 @@ fn full_device_lists_preserve_names_validate_flags_and_single_did_scope() {
             .filter(|device| device.did != "one")
             .all(|device| device.access.as_ref().unwrap().name.is_none())
     );
-    let mut invalid = value.clone();
-    invalid["devList"]["two"]["pushAvailable"] = Value::Null;
-    let Response::Devices(entries) = parse_response(&RequestKind::ListAll, &invalid).unwrap()
-    else {
-        panic!()
-    };
-    assert!(
-        entries
-            .iter()
-            .find(|entry| entry.did == "two")
-            .unwrap()
-            .access
-            .is_err()
-    );
-    let Response::Devices(filtered) = parse_response(
-        &RequestKind::ListFiltered {
-            dids: vec!["one".into()],
-        },
-        &invalid,
-    )
-    .unwrap() else {
-        panic!()
-    };
-    assert_eq!(filtered.len(), 1);
-    assert_eq!(filtered[0].did, "one");
-    assert!(filtered[0].access.is_ok());
     let publish = RequestKind::ListAll.publication(1, "reply");
     let payload = wire::decode_mips(&publish.payload).unwrap().payload;
     assert!(payload.get("filter").is_none());

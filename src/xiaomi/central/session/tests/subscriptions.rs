@@ -105,7 +105,7 @@ fn baseline_and_property_subscription_rejections_are_observed() {
                         )))
                         .await;
                 }
-                async_io::Timer::after(Duration::from_millis(20)).await;
+                assert!(broker.next_optional().await.is_none());
             },
             move |handle, driver| async move {
                 let work = async {
@@ -114,7 +114,7 @@ fn baseline_and_property_subscription_rejections_are_observed() {
                             .subscribe_property(
                                 "target",
                                 PropertyBinding { siid: 2, piid: 1 },
-                                |_| {}
+                                |result| assert_eq!(result, Err(CentralError::Rejected(135)))
                             )
                             .await,
                         Err(CentralError::Rejected(135))
@@ -168,7 +168,7 @@ fn receive_maximum_does_not_block_subscription_control_packets() {
             };
             broker.acknowledge(&second).await;
             broker.reply(&second, json!({"value":false}), 81).await;
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            assert!(broker.next_optional().await.is_none());
         },
         |handle, driver| async move {
             let first = handle.read_property_value(

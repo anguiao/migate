@@ -121,7 +121,7 @@ fn reconnect_never_completes_from_old_session_request_id() {
                             .await;
                     }
                     broker.reply(&read, json!({"value":false}), 90).await;
-                    async_io::Timer::after(Duration::from_millis(20)).await;
+                    assert!(broker.next_optional().await.is_none());
                 },
                 move |handle, driver| async move {
                     let work = async {
