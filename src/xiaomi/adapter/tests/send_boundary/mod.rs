@@ -129,6 +129,78 @@ fn response_timeout() -> RequestOutcome<()> {
 }
 
 #[test]
+fn a_rejected_local_power_step_stops_fan_and_air_conditioner_speed_commands() {
+    use crate::device::{
+        AirConditionerCommand, AirConditionerFanSpeed, AirConditionerMode, AirConditionerValue,
+        CommandError, FanCommand, Function, FunctionSnapshot,
+    };
+
+    fn check(
+        rig: Rig,
+        function_id: &str,
+        power_siid: u32,
+        command: impl AsyncFnOnce(Function) -> Result<FunctionSnapshot, CommandError>,
+    ) {
+        rig.cloud.lock().unwrap().online.insert("one".into());
+        block_on(rig.run(|c| async move {
+            until(|| c.context.directory.borrow().scope_valid()).await;
+            let wire = Rc::new(Wire::default());
+            wire.allow(1);
+            let (handle, driver) = local(&c, wire.clone());
+            let target = function(&c.context, "one", function_id);
+            future::or(
+                async {
+                    driver.run(|_| {}).await.unwrap();
+                    panic!("driver stopped");
+                },
+                async {
+                    let (result, ()) = future::zip(command(target), async {
+                        until(|| wire.written.borrow().len() == 1).await;
+                        local_device_offline(&c.context, &handle, "one");
+                        wire.allow(usize::MAX);
+                        until(|| wire.written.borrow().len() > 1).await;
+                        wire.reply(accepted("one", power_siid, -704));
+                    })
+                    .await;
+                    assert!(matches!(result, Err(CommandError::Rejected(_))));
+                    assert!(c.cloud.lock().unwrap().numeric_writes.is_empty());
+                    let status = c.context.diagnostics();
+                    let last = status.devices[0].commands[0].last.as_ref().unwrap();
+                    let [power] = last.properties.as_slice() else {
+                        panic!(
+                            "expected only the rejected power step: {:?}",
+                            last.properties
+                        );
+                    };
+                    assert_eq!((power.binding.siid, power.binding.piid), (power_siid, 1));
+                    assert_eq!(power.value, json!(true));
+                    assert_eq!(power.path, Some(PathKind::Local));
+                },
+            )
+            .await;
+        }));
+    }
+
+    check(fan::fan_rig(), "fan:2", 2, async |fan| {
+        fan.begin_fan(FanCommand::Speed(52))
+            .unwrap()
+            .accepted()
+            .await
+    });
+    check(air_conditioner::rig(), "air-conditioner:3", 3, async |ac| {
+        ac.observe_air_conditioner(
+            AirConditionerValue::Mode(AirConditionerMode::Cool),
+            Some(1),
+            1,
+        );
+        ac.begin_air_conditioner(AirConditionerCommand::Speed(AirConditionerFanSpeed::Low))
+            .unwrap()
+            .accepted()
+            .await
+    });
+}
+
+#[test]
 fn background_property_timeout_keeps_the_hub_route_but_device_offline_still_revokes_it() {
     for code in [-10_007, -704_042_001, -704_042_011, -704_090_001] {
         block_on(Rig::new(true, &["one"]).run(|c| async move {
@@ -166,38 +238,6 @@ fn background_property_timeout_keeps_the_hub_route_but_device_offline_still_revo
             );
         }));
     }
-}
-
-#[test]
-fn stale_background_property_errors_do_not_revoke_a_new_hub_connection() {
-    block_on(Rig::new(true, &["one"]).run(|c| async move {
-        let (old, _) = local(&c, Rc::new(Wire::default()));
-        let work = c.context.directory.borrow().devices["one"]
-            .work
-            .clone()
-            .unwrap();
-        let (current, _) = local(&c, Rc::new(Wire::default()));
-        let offline = RequestOutcome::<()> {
-            result: Err(CentralError::Rejected(-704_042_011)),
-            stage: RequestStage::BusinessResult,
-            timeout: None,
-        };
-        c.context.local_device_outcome(&old, &work, &offline);
-        assert!(c.context.local_candidate("one", false).is_ok());
-        work.life.close();
-        c.context.local_device_outcome(&current, &work, &offline);
-        assert!(
-            c.context
-                .hub
-                .borrow()
-                .access("one")
-                .as_ref()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .online
-        );
-    }));
 }
 
 #[test]

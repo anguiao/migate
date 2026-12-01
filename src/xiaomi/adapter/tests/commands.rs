@@ -130,17 +130,17 @@ fn a_late_success_for_an_obsolete_native_instance_does_not_override_the_current_
                 .context
                 .physical(&DeviceKey::new("xiaomi", "one"))
                 .unwrap();
-            let mut changed = control.context.directory.borrow().devices["one"]
+            let old_work = control.context.directory.borrow().devices["one"]
                 .work
                 .as_ref()
                 .unwrap()
-                .native
                 .clone();
-            changed = crate::xiaomi::capability::NativeDescription::new(
-                changed.model().to_owned(),
-                changed.instance_type().to_owned(),
+            let native = &old_work.native;
+            let changed = crate::xiaomi::capability::NativeDescription::new(
+                native.model().to_owned(),
+                native.instance_type().to_owned(),
                 super::support::device_with_temperature_grid(
-                    changed.device(),
+                    native.device(),
                     crate::device::NumericRange::new(2700, 6500, 1).unwrap(),
                 ),
             )
@@ -169,6 +169,11 @@ fn a_late_success_for_an_obsolete_native_instance_does_not_override_the_current_
             };
             let current = current_physical.function("light:2").unwrap();
             until(|| current.snapshot().power() == Some(Power::Off)).await;
+            assert!(old_work.life.is_closed());
+            assert!(matches!(
+                one.snapshot().availability,
+                Availability::Unavailable(_)
+            ));
             peer.release("one", 2, accepted("one", 2, 0)).await;
             // A sent light receipt keeps its ownership and settles the
             // original request; it must not project into the new instance.

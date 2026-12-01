@@ -1,8 +1,8 @@
 use super::*;
-use crate::device::{CommandError, FanCommand, FanValue};
+use crate::device::{FanCommand, FanValue};
 use crate::xiaomi::adapter::PathKind;
 
-fn fan_rig() -> Rig {
+pub(super) fn fan_rig() -> Rig {
     let description = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/miot/dmaker-p5c.json"
     ))
@@ -108,54 +108,6 @@ fn route_change_reselects_only_an_unsent_step_and_records_each_path() {
             .await;
         }));
     }
-}
-
-#[test]
-fn possibly_sent_rejected_step_is_never_replayed_or_followed() {
-    let rig = fan_rig();
-    rig.cloud.lock().unwrap().online.insert("one".into());
-    block_on(rig.run(|c| async move {
-        until(|| c.context.directory.borrow().scope_valid()).await;
-        let wire = Rc::new(Wire::default());
-        wire.allow(1);
-        let (handle, driver) = local(&c, wire.clone());
-        let fan = function(&c.context, "one", "fan:2");
-        future::or(
-            async {
-                driver.run(|_| {}).await.unwrap();
-                panic!("driver stopped");
-            },
-            async {
-                let action = fan.begin_fan(FanCommand::Speed(52)).unwrap();
-                until(|| wire.written.borrow().len() == 1).await;
-                local_device_offline(&c.context, &handle, "one");
-                wire.allow(usize::MAX);
-                until(|| wire.written.borrow().len() > 1).await;
-                wire.reply(json!({"result":[{"did":"one","siid":2,"piid":1,"code":-704}]}));
-                assert!(matches!(
-                    action.accepted().await,
-                    Err(CommandError::Rejected(_))
-                ));
-                for _ in 0..30 {
-                    future::yield_now().await;
-                }
-                assert!(c.cloud.lock().unwrap().numeric_writes.is_empty());
-                let last = c.context.diagnostics().devices[0].commands[0]
-                    .last
-                    .clone()
-                    .unwrap();
-                assert_eq!(
-                    last.properties
-                        .iter()
-                        .map(|property| property.path.unwrap())
-                        .collect::<Vec<_>>(),
-                    vec![PathKind::Local]
-                );
-                assert_eq!(last.properties.len(), 1);
-            },
-        )
-        .await;
-    }));
 }
 
 #[test]

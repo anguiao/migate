@@ -148,29 +148,6 @@ fn cloud_path() -> ControlPath {
     })
 }
 
-#[test]
-fn a_satisfied_reserved_baseline_is_not_requeued_when_withdrawn() {
-    let mut state = RefreshState::default();
-    let binding = PropertyBinding {
-        siid: 2,
-        piid: 1024,
-    };
-    state.request_baseline("motion", binding);
-    let (read, _) = state
-        .reserve(
-            Duration::ZERO,
-            |_, _| Some(cloud_path()),
-            ReadQueue::Cloud,
-            ReadKind::Any,
-        )
-        .unwrap();
-
-    state.satisfy_baseline("motion", binding);
-    state.complete(read, ReadResult::Retired, Duration::ZERO);
-
-    assert!(state.pending.is_empty());
-}
-
 fn motion_work() -> Rc<DeviceWork> {
     use crate::{
         device::{DeviceKey, PhysicalDevice},

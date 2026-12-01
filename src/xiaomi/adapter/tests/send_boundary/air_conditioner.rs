@@ -6,7 +6,7 @@ use crate::device::{
 };
 use crate::xiaomi::adapter::PathKind;
 
-fn rig() -> Rig {
+pub(super) fn rig() -> Rig {
     let description = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/miot/lumi-mcn04.json"
     ))
@@ -191,49 +191,4 @@ fn route_switch_reselects_only_an_unsent_air_conditioner_step() {
             .await;
         }));
     }
-}
-
-#[test]
-fn possibly_sent_failed_air_conditioner_step_is_not_replayed_or_followed() {
-    let rig = rig();
-    rig.cloud.lock().unwrap().online.insert("one".into());
-    block_on(rig.run(|c| async move {
-        until(|| c.context.directory.borrow().scope_valid()).await;
-        let wire = Rc::new(Wire::default());
-        wire.allow(1);
-        let (handle, driver) = local(&c, wire.clone());
-        let function = function(&c.context, "one", "air-conditioner:3");
-        function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Cool), Some(1), 1);
-        future::or(
-            async {
-                driver.run(|_| {}).await.unwrap();
-                panic!("driver stopped");
-            },
-            async {
-                let action = function
-                    .begin_air_conditioner(Command::Speed(Speed::Low))
-                    .unwrap();
-                until(|| wire.written.borrow().len() == 1).await;
-                local_device_offline(&c.context, &handle, "one");
-                wire.allow(usize::MAX);
-                until(|| wire.written.borrow().len() > 1).await;
-                wire.reply(json!({"result":[{"did":"one","siid":3,"piid":1,"code":-704}]}));
-                assert!(matches!(
-                    action.accepted().await,
-                    Err(CommandError::Rejected(_))
-                ));
-                for _ in 0..30 {
-                    future::yield_now().await;
-                }
-                assert!(c.cloud.lock().unwrap().numeric_writes.is_empty());
-                let last = c.context.diagnostics().devices[0].commands[0]
-                    .last
-                    .clone()
-                    .unwrap();
-                assert_eq!(last.properties.len(), 1);
-                assert_eq!(last.properties[0].path, Some(PathKind::Local));
-            },
-        )
-        .await;
-    }));
 }
