@@ -179,59 +179,46 @@ fn invalid_temperature_and_non_heating_function_do_not_send_commands() {
         function.observe_heater(HeaterValue::Power(false), Some(1), 1);
         function.observe_heater(HeaterValue::Temperature(25), Some(1), 1);
 
-        let invalid = handle_line(
-            &devices,
-            &store.devices(),
-            &status,
-            "temperature bath heater:3 warm",
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(invalid.contains("whole number"), "{invalid}");
-        assert!(poll_once(receiver.next_operation()).await.is_none());
-
-        let reply = handle_line(
-            &devices,
-            &store.devices(),
-            &status,
-            "temperature bath heater:3 24",
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(
-            reply.contains("outside the supported constraint"),
-            "{reply}"
-        );
-        assert!(poll_once(receiver.next_operation()).await.is_none());
-
-        let (outlet, _) = PhysicalDevice::new(
+        let (outlet, mut outlet_receivers) = PhysicalDevice::new(
             PhysicalDeviceDescription::new(
                 DeviceKey::new("xiaomi", "outlet"),
                 "Outlet",
                 vec![FunctionDescription {
                     id: "outlet:2".into(),
-                    label: "主电源".into(),
+                    label: "Power".into(),
                     kind: FunctionKind::Outlet,
                 }],
             )
             .unwrap(),
         );
+        outlet.set_availability(Availability::Available);
         add_device(&store, &outlet.description());
         devices.push(outlet);
-        let unsupported = handle_line(
-            &devices,
-            &store.devices(),
-            &status,
-            "mode outlet outlet:2 heat",
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let view = support::view(&devices, &store.devices()).unwrap();
+        for (line, expected) in [
+            ("temperature bath heater:3 warm", "whole number"),
+            (
+                "temperature bath heater:3 24",
+                "outside the supported constraint",
+            ),
+            ("mode outlet outlet:2 heat", "does not support heating mode"),
+        ] {
+            let words = line.split_whitespace().collect::<Vec<_>>();
+            let reply = view
+                .handle_words(&words, &status, support::diagnostics)
+                .await
+                .unwrap();
+            assert!(
+                !reply.success && reply.text.contains(expected),
+                "{line}: {}",
+                reply.text
+            );
+        }
+        assert!(poll_once(receiver.next_operation()).await.is_none());
         assert!(
-            unsupported.contains("does not support heating mode"),
-            "{unsupported}"
+            poll_once(outlet_receivers[0].next_operation())
+                .await
+                .is_none()
         );
     });
 }

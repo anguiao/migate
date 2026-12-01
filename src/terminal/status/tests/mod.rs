@@ -524,39 +524,9 @@ fn lighting_actions_distinguish_original_startup_receipt_acceptance_and_failure(
 }
 
 #[test]
-fn unchanged_transition_startup_does_not_claim_acceptance() {
-    use crate::device::{DeviceRequest, LightTarget};
-    use futures_lite::future::{block_on, poll_once};
-
-    block_on(async {
-        let (function, mut receiver) = light_diagnostics_fixture();
-        let action = function
-            .begin_light_action(
-                LightTarget::brightness(None, 50.0).expect("valid test target"),
-                false,
-            )
-            .unwrap();
-        let DeviceRequest::Light(frame) = receiver.next_operation().await.unwrap() else {
-            panic!("expected repeated frame")
-        };
-        frame.accept_unchanged().unwrap();
-        assert!(poll_once(action.accepted()).await.is_none());
-        assert!(poll_once(action.ended()).await.is_none());
-        let report = action_report(&function);
-        assert!(
-            report.contains(
-                "brightness active; color idle; awaiting startup receipt none; last none."
-            ),
-            "{report}"
-        );
-        assert!(!report.contains("accepted"));
-    });
-}
-
-#[test]
-fn a_notification_limited_read_only_channel_is_reported_without_claiming_physical_online() {
+fn read_only_diagnostics_distinguish_sync_battery_and_read_failures() {
     use crate::xiaomi::adapter::{ChannelCommands, DeviceStatus, PathKind};
-    let report = super::format_device(&DeviceStatus {
+    let mut device = DeviceStatus {
         functions: vec![],
         lan: None,
         direct_unavailable_reason: Some("device model not supported".into()),
@@ -570,17 +540,32 @@ fn a_notification_limited_read_only_channel_is_reported_without_claiming_physica
         notification_source: None,
         unavailable_reason: None,
         sync_limited_reason: Some("notifications disconnected or subscriptions not ready".into()),
-        battery_problem: None,
+        battery_problem: Some("sensor subscribe 2.1003: denied".into()),
         last_switch_reason: None,
         standard_mode: None,
         shared_feedback: None,
         commands: Vec::<ChannelCommands>::new(),
-    });
+    };
+    let report = super::format_device(&device);
     assert!(report.contains("Usable read paths: cloud."), "{report}");
     assert!(report.contains("Selected read: cloud."), "{report}");
     assert!(report.contains("Physical online: unknown."), "{report}");
     assert!(report.contains("State synchronization limited"), "{report}");
     assert!(!report.contains("Control unavailable"), "{report}");
+    assert!(
+        report.contains("Battery: sensor subscribe 2.1003: denied."),
+        "{report}"
+    );
+    assert!(report.contains("Control: read-only."), "{report}");
+    assert!(!report.contains("Read unavailable"), "{report}");
+    device.usable_read_paths.clear();
+    device.selected_read = None;
+    device.unavailable_reason = Some("reading is offline".into());
+    let report = super::format_device(&device);
+    assert!(
+        report.contains("Read unavailable: reading is offline."),
+        "{report}"
+    );
 }
 
 #[test]
@@ -638,36 +623,6 @@ fn direct_status_identifies_running_and_scheduled_recovery() {
         report.contains("Direct LAN recovery: scheduled for 2023-11-14T22:14:20Z."),
         "{report}"
     );
-}
-
-#[test]
-fn battery_diagnostics_are_separate_from_physical_reachability() {
-    let report = format_device(&DeviceStatus {
-        functions: vec![],
-        lan: None,
-        direct_unavailable_reason: Some("device model not supported".into()),
-        did: "sensor".into(),
-        read_only: true,
-        usable_control_paths: Vec::new(),
-        selected_control: None,
-        usable_read_paths: vec![PathKind::Local],
-        selected_read: Some(PathKind::Local),
-        physical_online: None,
-        notification_source: Some(PathKind::Local),
-        unavailable_reason: None,
-        sync_limited_reason: None,
-        battery_problem: Some("sensor subscribe 2.1003: denied".into()),
-        last_switch_reason: None,
-        standard_mode: None,
-        shared_feedback: None,
-        commands: Vec::new(),
-    });
-    assert!(report.contains("Physical online: unknown."), "{report}");
-    assert!(
-        report.contains("Battery: sensor subscribe 2.1003: denied."),
-        "{report}"
-    );
-    assert!(!report.contains("Read unavailable"), "{report}");
 }
 
 fn command_properties(

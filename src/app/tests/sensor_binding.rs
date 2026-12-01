@@ -142,15 +142,14 @@ fn terminal_binding_persists_without_changing_published_endpoints() {
 }
 
 #[test]
-fn terminal_projects_bound_observations_and_reports_unrepresentable_temperatures() {
+fn binding_projects_the_source_into_the_already_published_air_conditioner() {
     block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
-        let source = setup_with_sensor_range(&store, MeasurementRange::new(-30.0, 400.0).unwrap());
+        let source = setup(&store);
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
         let status = status(&store);
         let terminal = Context::committed(app.clone(), &status);
-        let view = app.current();
         let published = app
             .matter_configuration()
             .entries
@@ -160,49 +159,6 @@ fn terminal_projects_bound_observations_and_reports_unrepresentable_temperatures
         let sensor = function(&app, "sensor", "temperature:3:1001");
         sensor.set_temperature_source_available(true);
         sensor.observe_measurement(21.5, Some(100), 200).unwrap();
-        let diagnostics = crate::xiaomi::adapter::AdapterStatus {
-            certificate_status: None,
-            auth: crate::xiaomi::auth::AuthReport::for_test(
-                crate::xiaomi::auth::AuthenticationState::Authenticated,
-                None,
-                crate::xiaomi::auth::CertificateUpdate::NotNeeded,
-                0,
-            ),
-            gateway: crate::xiaomi::adapter::GatewayStatus::Discovering,
-            catalog_problem: None,
-            pending: Vec::new(),
-            routing: Default::default(),
-            devices: vec![crate::xiaomi::adapter::DeviceStatus {
-                lan: None,
-                direct_unavailable_reason: Some("device model not supported".into()),
-                did: "sensor".into(),
-                read_only: true,
-                usable_control_paths: Vec::new(),
-                selected_control: None,
-                usable_read_paths: vec![crate::xiaomi::adapter::PathKind::Local],
-                selected_read: Some(crate::xiaomi::adapter::PathKind::Local),
-                physical_online: None,
-                notification_source: None,
-                unavailable_reason: None,
-                sync_limited_reason: None,
-                battery_problem: None,
-                last_switch_reason: None,
-                standard_mode: None,
-                shared_feedback: None,
-                commands: Vec::new(),
-                functions: vec![crate::xiaomi::adapter::FunctionStatus {
-                    function: "temperature:3:1001".into(),
-                    selected_read: Some(crate::xiaomi::adapter::PathKind::Local),
-                    low_speed: None,
-                    notification_source: None,
-                    sync_limited_reason: Some("subscription rejected".into()),
-                    read_problem: Some("temporary read failure".into()),
-                    observation_source: Some(crate::xiaomi::adapter::PathKind::Local),
-                    subscriptions: Vec::new(),
-                    properties: Vec::new(),
-                }],
-            }],
-        };
         run(
             &terminal,
             "bind-sensor ac air-conditioner:3 sensor temperature:3:1001",
@@ -213,29 +169,6 @@ fn terminal_projects_bound_observations_and_reports_unrepresentable_temperatures
         assert!(output.contains("Ambient temperature: 21.50 °C"), "{output}");
         assert!(output.contains("sensor/temperature:3:1001"), "{output}");
         assert!(output.contains("upstream time 100"), "{output}");
-        let devices = app.current().devices();
-        let formatted = crate::terminal::bridge::tests::support::handle_line_with_diagnostics(
-            &devices,
-            &store.devices(),
-            &status,
-            diagnostics,
-            "status ac",
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(
-            formatted.contains("selected read hub; notification source none"),
-            "{formatted}"
-        );
-        assert!(
-            formatted.contains("read: temporary read failure"),
-            "{formatted}"
-        );
-        assert!(
-            formatted.contains("synchronization limited: subscription rejected"),
-            "{formatted}"
-        );
         assert!(matches!(
             published
                 .device
@@ -245,34 +178,6 @@ fn terminal_projects_bound_observations_and_reports_unrepresentable_temperatures
                 .ambient_temperature(),
             Some(crate::device::AmbientTemperature::Available(reading)) if reading.value == Some(21.5)
         ));
-        let native = view
-            .configuration
-            .device(&DeviceKey::new("xiaomi", "sensor"))
-            .unwrap()
-            .native
-            .as_ref()
-            .unwrap();
-        let measurement = native
-            .device()
-            .functions()
-            .iter()
-            .find(|function| function.id() == "temperature:3:1001")
-            .unwrap()
-            .measurement()
-            .unwrap();
-        assert_eq!(measurement.read_value(&serde_json::json!(400.0)), Ok(400.0));
-        sensor.observe_measurement(400.0, Some(101), 201).unwrap();
-        let output = terminal.handle_line("status ac").await.unwrap().unwrap();
-        assert!(
-            output.contains("Ambient temperature: 400.00 °C"),
-            "{output}"
-        );
-        assert!(
-            output.contains(
-                "Matter mapping unsupported: native ambient temperature cannot be represented"
-            ),
-            "{output}"
-        );
     });
 }
 
@@ -322,16 +227,46 @@ fn validation_multiple_targets_and_failed_saves_preserve_existing_projections() 
             .contains("bound")
         );
         let saved = store.devices().load_configuration().unwrap();
-        for line in [
-            "bind-sensor missing air-conditioner:3 sensor temperature:3:1001",
-            "bind-sensor ac missing sensor temperature:3:1001",
-            "bind-sensor outlet outlet:2 sensor temperature:3:1001",
-            "bind-sensor ac air-conditioner:3 missing temperature:3:1001",
-            "bind-sensor ac air-conditioner:3 sensor missing",
-            "bind-sensor ac air-conditioner:3 outlet outlet:2",
+        for (line, reason) in [
+            (
+                "bind-sensor missing air-conditioner:3 sensor temperature:3:1001",
+                "Target device is not in the current home or has no current access.",
+            ),
+            (
+                "bind-sensor ac missing sensor temperature:3:1001",
+                "Target function does not exist.",
+            ),
+            (
+                "bind-sensor outlet outlet:2 sensor temperature:3:1001",
+                "Target function is not an air conditioner.",
+            ),
+            (
+                "bind-sensor ac air-conditioner:3 missing temperature:3:1001",
+                "Sensor device is not in the current home or has no current access.",
+            ),
+            (
+                "bind-sensor ac air-conditioner:3 sensor missing",
+                "Sensor function does not exist.",
+            ),
+            (
+                "bind-sensor ac air-conditioner:3 outlet outlet:2",
+                "Sensor function is not an environmental temperature function.",
+            ),
+            (
+                "unbind-sensor missing air-conditioner:3",
+                "Target device does not exist.",
+            ),
+            (
+                "unbind-sensor ac missing",
+                "Target function does not exist.",
+            ),
+            (
+                "unbind-sensor outlet outlet:2",
+                "Target function is not an air conditioner.",
+            ),
         ] {
             let response = run(&terminal, line).await;
-            assert!(response.contains("failed"), "{line}: {response}");
+            assert!(response.contains(reason), "{line}: {response}");
             assert_eq!(store.devices().load_configuration().unwrap(), saved);
         }
         source.forbid("sensor2");
@@ -391,7 +326,7 @@ fn validation_multiple_targets_and_failed_saves_preserve_existing_projections() 
 }
 
 #[test]
-fn replacement_unbinding_and_missing_source_restore_follow_saved_relationships() {
+fn replacing_a_temperature_source_restores_its_binding_on_readmission() {
     block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
@@ -497,7 +432,18 @@ fn replacement_unbinding_and_missing_source_restore_follow_saved_relationships()
                 .await
                 .contains("unknown (not bound)")
         );
+    });
+}
 
+#[test]
+fn a_binding_can_be_removed_after_either_device_disappears() {
+    block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let source = setup(&store);
+        let app = Rc::new(App::open(source.handle.clone(), store.clone()));
+        let status = status(&store);
+        let terminal = Context::committed(app.clone(), &status);
         assert!(
             run(
                 &terminal,

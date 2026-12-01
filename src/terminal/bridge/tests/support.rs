@@ -126,7 +126,7 @@ pub(crate) async fn handle_line(
 }
 
 /// Exercise formatting with an explicit diagnostic input, without a live source.
-pub(crate) async fn handle_line_with_diagnostics(
+pub(super) async fn handle_line_with_diagnostics(
     devices: &[PhysicalDevice],
     store: &DeviceStore,
     status: &AuthStatus,

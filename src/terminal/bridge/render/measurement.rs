@@ -1,7 +1,4 @@
-use super::{
-    measurement_text,
-    primitives::{known, observed_text},
-};
+use super::primitives::{known, observed_text};
 use crate::device::{
     AmbientTemperature, BatterySnapshot, FunctionDescription, FunctionKey, FunctionKind,
     MeasurementSnapshot, StateInput, StateSnapshot,
@@ -82,7 +79,7 @@ pub(super) fn measurement_line(
     )
 }
 
-pub(super) fn text(measurement: MeasurementSnapshot, unit: &str) -> String {
+fn measurement_text(measurement: MeasurementSnapshot, unit: &str) -> String {
     let value = known(measurement.value, |value| format!("{value:.2} {unit}"));
     observed_text(&value, measurement.source_time, measurement.received_at)
 }

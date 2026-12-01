@@ -7,7 +7,6 @@ mod primitives;
 use super::View;
 use crate::device::{
     AmbientTemperature, Availability, DeviceKey, Function, FunctionKey, FunctionState,
-    MeasurementSnapshot,
 };
 use configuration::configuration_lines;
 use diagnostics::FunctionDiagnostics;
@@ -238,8 +237,4 @@ fn ambient_source(
                 }),
         ),
     })
-}
-
-pub(super) fn measurement_text(measurement: MeasurementSnapshot, unit: &str) -> String {
-    measurement::text(measurement, unit)
 }
