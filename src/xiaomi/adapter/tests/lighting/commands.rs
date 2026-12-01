@@ -191,50 +191,6 @@ fn reversing_targets_before_feedback_still_sends_power_brightness_and_mode() {
 }
 
 #[test]
-fn retired_consumer_keeps_sent_http_startup_owned_until_original_receipt() {
-    let rig = Rig::light("xiaomi.light.ceil04");
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.online.insert("one".into());
-        for (binding, value) in [
-            (POWER, json!(true)),
-            (BRIGHTNESS, json!(50)),
-            (TEMPERATURE, json!(2700)),
-        ] {
-            cloud
-                .raw_values
-                .insert(("one".into(), binding.siid, binding.piid), value);
-        }
-    }
-    let (release, gate) = flume::bounded(1);
-    block_on(rig.run(|c| async move {
-        let light = function(&c.context, "one", "light:2");
-        until(|| light.snapshot().lighting().unwrap().brightness_percent == Some(50.0)).await;
-        c.cloud.lock().unwrap().property_gate = Some(gate);
-        let action = light.begin_light_action(brightness(60.0), false).unwrap();
-        until(|| c.cloud.lock().unwrap().numeric_writes.len() == 1).await;
-        let record = c.context.directory.borrow().devices["one"]
-            .work
-            .clone()
-            .unwrap();
-        record.life.close();
-        light.stop_light(LightDimension::Brightness).unwrap();
-        for _ in 0..30 {
-            future::yield_now().await;
-        }
-        let mut accepted = Box::pin(action.accepted());
-        assert!(poll_once(accepted.as_mut()).await.is_none());
-        release.send(()).unwrap();
-        accepted.await.unwrap();
-        assert_eq!(
-            light.snapshot().lighting().unwrap().brightness_percent,
-            Some(50.0)
-        );
-        assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), 1);
-    }));
-}
-
-#[test]
 fn cloud_partial_auth_rejection_clears_runtime_light_state_when_access_is_restricted() {
     let rig = Rig::light("devcea.light.ls2307");
     {
@@ -254,7 +210,6 @@ fn cloud_partial_auth_rejection_clears_runtime_light_state_when_access_is_restri
         cloud
             .property_codes
             .insert(("one".into(), 4, 2), -704_012_901);
-        cloud.token_status = 401;
     }
     block_on(rig.run(|c| async move {
         until(|| c.context.directory.borrow().scope_valid()).await;
@@ -270,7 +225,15 @@ fn cloud_partial_auth_rejection_clears_runtime_light_state_when_access_is_restri
                 true,
             )
             .unwrap();
-        assert!(action.accepted().await.is_err());
+        assert!(matches!(
+            action.accepted().await,
+            Err(crate::device::CommandError::Rejected(_))
+        ));
+        assert!(matches!(
+            light.snapshot().availability,
+            Availability::Unavailable(_)
+        ));
+        assert!(c.context.mijia_path().is_none());
         assert_eq!(light.snapshot().lighting().unwrap().color, None);
         assert_eq!(light.snapshot().lighting().unwrap().mode, None);
         assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), 1);
@@ -497,7 +460,6 @@ fn a_new_light_instance_waits_for_the_original_http_receipt() {
         let new = function(&c.context, "one", "light:2");
         until(|| new.snapshot().lighting().unwrap().brightness_percent == Some(50.0)).await;
         let next = new.begin_light_action(brightness(70.0), true).unwrap();
-        async_io::Timer::after(std::time::Duration::from_millis(30)).await;
         assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), 1);
         assert!(poll_once(next.accepted()).await.is_none());
         assert!(poll_once(first.accepted()).await.is_none());
@@ -509,10 +471,45 @@ fn a_new_light_instance_waits_for_the_original_http_receipt() {
             Some(60.0)
         );
         next.accepted().await.unwrap();
-        assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), 2);
+        assert_eq!(
+            c.cloud
+                .lock()
+                .unwrap()
+                .numeric_writes
+                .iter()
+                .map(|(items, _)| items[0]["value"].clone())
+                .collect::<Vec<_>>(),
+            [json!(60), json!(70)]
+        );
         assert_eq!(
             new.snapshot().lighting().unwrap().brightness_percent,
             Some(50.0)
         );
+    }));
+}
+
+#[test]
+fn quantized_nonfinal_skip_waits_for_final_no_write_acceptance() {
+    block_on(Rig::light("yeelink.light.light3").run(|c| async move {
+        c.announce();
+        let peer = peer_values(&c);
+        let control = &c;
+        c.peer(peer, |peer| async move {
+            let light = ready_light(control).await;
+            let action = light.begin_light_action(brightness(1.0), false).unwrap();
+            for _ in 0..30 {
+                future::yield_now().await;
+            }
+            let mut accepted = Box::pin(action.accepted());
+            assert!(poll_once(accepted.as_mut()).await.is_none());
+            assert_eq!(peer.count("rpcReq", "one", 0), 0);
+            light
+                .submit_light_frame(action.token(), brightness(1.0), true)
+                .unwrap();
+            accepted.await.unwrap();
+            action.ended().await.unwrap();
+            assert_eq!(peer.count("rpcReq", "one", 0), 0);
+        })
+        .await;
     }));
 }

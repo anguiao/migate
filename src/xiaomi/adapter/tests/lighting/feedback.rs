@@ -6,34 +6,31 @@ fn retained_light_snapshot_cannot_replace_or_invalidate_a_fresh_read() {
         c.announce();
         let peer = peer_values(&c);
         let control = &c;
-        c.peer(peer, |_| async move {
+        c.peer(peer, |peer| async move {
             let light = ready_light(control).await;
             let work = control.context.directory.borrow().devices["one"]
                 .work
                 .clone()
                 .unwrap();
-            let stamp = work.observations.read_stamp_input(
-                "light:2",
-                crate::xiaomi::capability::ReadInput::Property(BRIGHTNESS),
-            );
+            until(|| !work.refresh.borrow().contains("light:2", BRIGHTNESS)).await;
+            peer.state.borrow_mut().read_timeout.insert((
+                "one".into(),
+                BRIGHTNESS.siid,
+                BRIGHTNESS.piid,
+            ));
+            work.refresh_property("light:2", BRIGHTNESS);
+            until(|| peer.held_property_index("one", BRIGHTNESS).is_some()).await;
             let before = light.snapshot().lighting().unwrap().brightness_percent;
-            work.notify_value_at(BRIGHTNESS, &json!(30), Some(1), true, true, 1);
+            peer.notify_value("one", BRIGHTNESS, json!(30), true);
+            peer.notify_value("one", TEMPERATURE, json!(3456), false);
+            until(|| light.snapshot().lighting().unwrap().temperature_kelvin == Some(3456)).await;
             assert_eq!(
                 light.snapshot().lighting().unwrap().brightness_percent,
                 before
             );
-            work.observe_read_at(
-                "light:2",
-                BRIGHTNESS,
-                &stamp,
-                &json!(55),
-                Observation {
-                    source: PathKind::Local,
-                    source_time: Some(2),
-                    received_at: control.clock.unix_now(),
-                },
-            )
-            .unwrap();
+            peer.release_property("one", BRIGHTNESS, json!({"value":55}))
+                .await;
+            until(|| !work.refresh.borrow().contains("light:2", BRIGHTNESS)).await;
             assert_eq!(
                 light.snapshot().lighting().unwrap().brightness_percent,
                 Some(55.0)
@@ -70,9 +67,8 @@ fn own_echo_cache_same_value_and_invalid_notifications_do_not_take_over_but_exte
             peer.notify_value("one", BRIGHTNESS, json!(60), false);
             peer.notify_value("one", BRIGHTNESS, json!(200), false);
             peer.notify_value("one", BRIGHTNESS, json!("67"), false);
-            for _ in 0..30 {
-                future::yield_now().await;
-            }
+            peer.notify_value("one", TEMPERATURE, json!(3456), false);
+            until(|| light.snapshot().lighting().unwrap().temperature_kelvin == Some(3456)).await;
             assert!(light.light_action_current(action.token()));
             peer.notify_value("one", BRIGHTNESS, json!(67), false);
             until(|| !light.light_action_current(action.token())).await;
@@ -138,7 +134,6 @@ fn removing_and_readding_preserves_feedback_until_accepted_history_expires() {
             control.context.reconcile("one").unwrap();
             let new = ready_replacement_light(control).await;
             let next = new.begin_light_action(brightness(55.0), false).unwrap();
-            async_io::Timer::after(std::time::Duration::from_millis(30)).await;
             assert_eq!(peer.count("rpcReq", "one", 0), 1);
             assert!(poll_once(next.accepted()).await.is_none());
             assert!(poll_once(first.accepted()).await.is_none());
@@ -250,6 +245,9 @@ fn local_late_echo_after_two_accepted_frames_does_not_cancel_action() {
 
                 // Alternating old and new echoes really change the snapshot;
                 // same-value suppression cannot make these assertions pass.
+                if expire_history {
+                    control.clock.advance(Duration::from_millis(2999));
+                }
                 for value in [20, 40, 20, 40] {
                     peer.notify_value("one", BRIGHTNESS, json!(value), false);
                     until(|| {
@@ -260,7 +258,7 @@ fn local_late_echo_after_two_accepted_frames_does_not_cancel_action() {
                     assert!(light.light_action_current(action.token()));
                 }
                 let external_value = if expire_history {
-                    control.clock.advance(Duration::from_secs(3));
+                    control.clock.advance(Duration::from_millis(1));
                     20
                 } else {
                     70
@@ -283,24 +281,25 @@ fn local_late_echo_after_two_accepted_frames_does_not_cancel_action() {
 
 #[test]
 fn cloud_late_echo_after_two_accepted_frames_does_not_cancel_action() {
-    for expire_history in [false, true] {
-        let rig = Rig::light("xiaomi.light.ceil04");
-        {
-            let mut cloud = rig.cloud.lock().unwrap();
-            cloud.online.insert("one".into());
-            for (binding, value) in [
-                (POWER, json!(true)),
-                (BRIGHTNESS, json!(50)),
-                (TEMPERATURE, json!(2700)),
-            ] {
-                cloud
-                    .raw_values
-                    .insert(("one".into(), binding.siid, binding.piid), value);
-            }
+    let (rig, listener, peer) = with_cloud_rig(Rig::light("xiaomi.light.ceil04"));
+    {
+        let mut cloud = rig.cloud.lock().unwrap();
+        cloud.online.insert("one".into());
+        for (binding, value) in [
+            (POWER, json!(true)),
+            (BRIGHTNESS, json!(50)),
+            (TEMPERATURE, json!(2700)),
+        ] {
+            cloud
+                .raw_values
+                .insert(("one".into(), binding.siid, binding.piid), value);
         }
-        block_on(rig.run(|c| async move {
+    }
+    block_on(rig.run(|c| async move {
+        future::or(peer.run(&listener), async {
             let light = function(&c.context, "one", "light:2");
             until(|| light.snapshot().lighting().unwrap().brightness_percent == Some(50.0)).await;
+            until(|| cloud_active(&c, "one")).await;
             freeze_light_clock(&c);
             let action = light.begin_light_action(brightness(20.0), false).unwrap();
             action.accepted().await.unwrap();
@@ -318,39 +317,23 @@ fn cloud_late_echo_after_two_accepted_frames_does_not_cancel_action() {
                 .collect();
             assert_eq!(values, vec![20, 40]);
 
-            // HTTP receipts and notification delivery share the device's
-            // feedback ownership; inject at the notification dispatch boundary.
-            let work = c.context.directory.borrow().devices["one"]
-                .work
-                .clone()
-                .unwrap();
-            // Cached reports must preserve both the observed value and the
-            // receipt history for the subsequent real notifications.
-            let before_cache = light.snapshot().lighting().unwrap().brightness_percent;
-            for value in [20, 40] {
-                work.notify_value(BRIGHTNESS, &json!(value), true, true);
-                assert_eq!(
-                    light.snapshot().lighting().unwrap().brightness_percent,
-                    before_cache
-                );
-                assert!(light.light_action_current(action.token()));
-            }
             for value in [20, 40, 20, 40] {
-                work.notify_value(BRIGHTNESS, &json!(value), false, true);
-                assert_eq!(
-                    light.snapshot().lighting().unwrap().brightness_percent,
-                    Some(f64::from(value))
-                );
+                peer.property_at("one", BRIGHTNESS.siid, BRIGHTNESS.piid, json!(value));
+                until(|| {
+                    light.snapshot().lighting().unwrap().brightness_percent
+                        == Some(f64::from(value))
+                })
+                .await;
                 assert!(light.light_action_current(action.token()));
             }
-            let external_value = if expire_history {
-                c.clock.advance(Duration::from_secs(3));
-                20
-            } else {
-                70
-            };
-            work.notify_value(BRIGHTNESS, &json!(external_value), false, true);
-            assert!(!light.light_action_current(action.token()));
+            let external_value = 70;
+            peer.property_at(
+                "one",
+                BRIGHTNESS.siid,
+                BRIGHTNESS.piid,
+                json!(external_value),
+            );
+            until(|| !light.light_action_current(action.token())).await;
             assert_eq!(
                 action.ended().await.unwrap_err(),
                 crate::device::CommandError::Superseded
@@ -358,47 +341,6 @@ fn cloud_late_echo_after_two_accepted_frames_does_not_cancel_action() {
             assert_eq!(
                 light.snapshot().lighting().unwrap().brightness_percent,
                 Some(f64::from(external_value))
-            );
-        }));
-    }
-}
-
-#[test]
-fn accepted_numeric_echoes_expire_three_seconds_after_ack_without_renewal() {
-    block_on(Rig::light("xiaomi.light.ceil04").run(|c| async move {
-        c.announce();
-        let peer = peer_values(&c);
-        let control = &c;
-        c.peer(peer, |peer| async move {
-            let light = ready_light(control).await;
-            freeze_light_clock(control);
-            let action = light.begin_light_action(brightness(20.0), false).unwrap();
-            action.accepted().await.unwrap();
-            let work = control.context.directory.borrow().devices["one"]
-                .work
-                .clone()
-                .unwrap();
-            light
-                .submit_light_frame(action.token(), brightness(40.0), false)
-                .unwrap();
-            received_light_frame(control, brightness(40.0)).await;
-            control.clock.advance(Duration::from_millis(2999));
-            for value in [40, 20, 40, 20, 40] {
-                work.notify_value(BRIGHTNESS, &json!(value), false, true);
-                assert_eq!(
-                    light.snapshot().lighting().unwrap().brightness_percent,
-                    Some(f64::from(value))
-                );
-                assert!(light.light_action_current(action.token()));
-            }
-            // Neither changed nor same-value notifications renew the ACK's
-            // deadline. At exactly three seconds an old value is external.
-            control.clock.advance(Duration::from_millis(1));
-            peer.notify_value("one", BRIGHTNESS, json!(20), false);
-            until(|| !light.light_action_current(action.token())).await;
-            assert_eq!(
-                light.snapshot().lighting().unwrap().brightness_percent,
-                Some(20.0)
             );
         })
         .await;

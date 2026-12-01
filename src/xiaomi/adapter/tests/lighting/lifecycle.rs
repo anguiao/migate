@@ -172,7 +172,6 @@ fn binding_change_retires_old_feedback_authority() {
             );
             assert!(!old.light_action_current(action.token()));
             let next = new.begin_light_action(brightness(70.0), false).unwrap();
-            async_io::Timer::after(std::time::Duration::from_millis(30)).await;
             assert_eq!(peer.count("rpcReq", "one", 0), 1);
             assert!(poll_once(next.accepted()).await.is_none());
             assert!(poll_once(action.accepted()).await.is_none());

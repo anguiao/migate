@@ -187,6 +187,7 @@ fn on_off_and_dimmable_source_io_use_only_real_bindings() {
                     assert_eq!(params.len(), 1);
                     assert_eq!(params[0]["siid"], 2);
                     assert_eq!(params[0]["piid"], 2);
+                    assert_eq!(params[0]["value"], 70);
                 })
                 .await;
             },
@@ -321,32 +322,6 @@ fn malformed_light_read_retries_its_property_without_changing_snapshot() {
 }
 
 #[test]
-fn quantized_nonfinal_skip_waits_for_final_no_write_acceptance() {
-    block_on(Rig::light("yeelink.light.light3").run(|c| async move {
-        c.announce();
-        let peer = peer_values(&c);
-        let control = &c;
-        c.peer(peer, |peer| async move {
-            let light = ready_light(control).await;
-            let action = light.begin_light_action(brightness(1.0), false).unwrap();
-            for _ in 0..30 {
-                future::yield_now().await;
-            }
-            let mut accepted = Box::pin(action.accepted());
-            assert!(poll_once(accepted.as_mut()).await.is_none());
-            assert_eq!(peer.count("rpcReq", "one", 0), 0);
-            light
-                .submit_light_frame(action.token(), brightness(1.0), true)
-                .unwrap();
-            accepted.await.unwrap();
-            action.ended().await.unwrap();
-            assert_eq!(peer.count("rpcReq", "one", 0), 0);
-        })
-        .await;
-    }));
-}
-
-#[test]
 fn rgb_notification_source_requires_all_five_property_subscriptions() {
     block_on(Rig::light("devcea.light.ls2307").run(|c| async move {
         c.announce();
@@ -464,9 +439,9 @@ fn repeated_same_mode_coalesces_an_existing_missing_color_read() {
                 for _ in 0..3 {
                     peer.notify_value("one", MODE, json!(if rgb { 1 } else { 0 }), false);
                 }
-                for _ in 0..100 {
-                    future::yield_now().await;
-                }
+                peer.notify_value("one", BRIGHTNESS, json!(61), false);
+                until(|| light.snapshot().lighting().unwrap().brightness_percent == Some(61.0))
+                    .await;
                 assert!(
                     work.observations
                         .read_is_current(&work, "light:2", active, &stamp)
@@ -531,6 +506,8 @@ fn a_changed_mode_retires_an_old_read_of_its_missing_active_color() {
             );
             peer.release_property("one", COLOR, json!({"value":0x456789}))
                 .await;
+            until(|| peer.held_property_index("one", COLOR).is_some()).await;
+            assert_eq!(light.snapshot().lighting().unwrap().color, None);
             peer.release_property("one", COLOR, json!({"value":0xabcdef}))
                 .await;
             until(|| light.snapshot().lighting().unwrap().color == Rgb::from_packed(0xabcdef))
