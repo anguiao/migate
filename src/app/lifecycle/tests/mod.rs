@@ -1,4 +1,12 @@
+mod account;
+mod fabric;
 mod process;
+
+fn matter_address(port: u16) -> std::net::SocketAddr {
+    let mut address = rs_matter::transport::MATTER_SOCKET_BIND_ADDR;
+    address.set_port(port);
+    address
+}
 
 use super::{Advertisement, BridgeOptions, StartupGate, run_xiaomi_bridge};
 use crate::app::tests::support::{outlet, status};

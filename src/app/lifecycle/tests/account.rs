@@ -1,4 +1,4 @@
-use super::{advertisement::store_test_fabric, matter_address};
+use super::{fabric::store_test_fabric, matter_address};
 use crate::{
     app::{
         App, BridgeOptions, BridgeTerminal,
@@ -199,141 +199,172 @@ async fn account_changes(paired: bool) {
         assert_eq!(command(&mut terminal, &["pairing"]).await, waiting);
         assert_eq!(starts.get(), 0);
 
-        let scanner = start_login(directory.path()).await;
-        wait_for_test_signal(peers.token_started.clone()).await;
-        assert_eq!(
-            command(&mut terminal, &["auth", "logout"]).await,
-            (false, LOGIN_BUSY.into())
-        );
-        let (ok, report) = command(&mut terminal, &["status"]).await;
-        assert!(ok && report.starts_with(SIGNED_OUT), "{report}");
-        assert!(!report.contains("Scan this QR code"), "{report}");
-        drop(scanner);
-        let (ok, report) = check_after_login(&mut terminal).await;
-        assert!(
-            !ok && report.contains("Xiaomi account: not signed in"),
-            "{report}"
-        );
-        peers.token_release.send(()).unwrap();
-        assert!(xiaomi.load().unwrap().is_none());
+        let old_endpoint = if paired {
+            commit_login(&xiaomi, FIRST_UID, "restored-access");
+            account.credentials_changed();
+            assert_pairing(&mut terminal, &opens, true, 1).await;
+            let endpoint = store
+                .devices()
+                .load_configuration()
+                .unwrap()
+                .device(outlet().key())
+                .unwrap()
+                .endpoint;
+            assert_eq!(
+                command(&mut terminal, &["auth", "logout"]).await,
+                (true, LOGGED_OUT.into())
+            );
+            assert_eq!(shutdowns.get(), 1);
+            assert!(UdpSocket::bind(matter_address(port)).is_ok());
+            commit_login(&xiaomi, FIRST_UID, "renewed-access");
+            account.credentials_changed();
+            assert_pairing(&mut terminal, &opens, true, 2).await;
+            assert_eq!(store.matter().get(FABRIC_KEY).unwrap(), fabric);
+            assert_eq!(
+                command(&mut terminal, &["auth", "logout"]).await,
+                (true, LOGGED_OUT.into())
+            );
+            assert_eq!(shutdowns.get(), 2);
+            endpoint
+        } else {
+            let scanner = start_login(directory.path()).await;
+            wait_for_test_signal(peers.token_started.clone()).await;
+            assert_eq!(
+                command(&mut terminal, &["auth", "logout"]).await,
+                (false, LOGIN_BUSY.into())
+            );
+            let (ok, report) = command(&mut terminal, &["status"]).await;
+            assert!(ok && report.starts_with(SIGNED_OUT), "{report}");
+            assert!(!report.contains("Scan this QR code"), "{report}");
+            drop(scanner);
+            let (ok, report) = check_after_login(&mut terminal).await;
+            assert!(
+                !ok && report.contains("Xiaomi account: not signed in"),
+                "{report}"
+            );
+            peers.token_release.send(()).unwrap();
+            assert!(xiaomi.load().unwrap().is_none());
 
-        let scanner = start_login(directory.path()).await;
-        wait_for_test_signal(peers.certificate_started.clone()).await;
-        assert_eq!(xiaomi.load().unwrap().unwrap().uid, FIRST_UID);
-        assert_pairing(&mut terminal, &opens, paired, 1).await;
-        let old_endpoint = store
-            .devices()
-            .load_configuration()
-            .unwrap()
-            .device(outlet().key())
-            .unwrap()
-            .endpoint;
-        let (old_source, old_device, late_read) = active.borrow_mut().take().unwrap();
-        let old_app = Rc::new(App::open(old_source.clone(), store.clone()));
-        let old_device = old_device.unwrap();
-        drop(scanner);
-        assert_eq!(
-            command(&mut terminal, &["auth", "check"]).await,
-            (false, LOGIN_BUSY.into())
-        );
-        peers.certificate_release.send(()).unwrap();
-        while xiaomi
-            .current_snapshot()
-            .record
-            .unwrap()
-            .hub
-            .unwrap()
-            .certificate_pem
-            .is_none()
-        {
-            Timer::after(Duration::from_millis(1)).await;
-        }
-        let (ok, report) = check_after_login(&mut terminal).await;
-        assert!(ok, "{report}");
+            let scanner = start_login(directory.path()).await;
+            wait_for_test_signal(peers.certificate_started.clone()).await;
+            assert_eq!(xiaomi.load().unwrap().unwrap().uid, FIRST_UID);
+            assert_pairing(&mut terminal, &opens, paired, 1).await;
+            let old_endpoint = store
+                .devices()
+                .load_configuration()
+                .unwrap()
+                .device(outlet().key())
+                .unwrap()
+                .endpoint;
+            let (old_source, old_device, late_read) = active.borrow_mut().take().unwrap();
+            let old_app = Rc::new(App::open(old_source.clone(), store.clone()));
+            let old_device = old_device.unwrap();
+            drop(scanner);
+            assert_eq!(
+                command(&mut terminal, &["auth", "check"]).await,
+                (false, LOGIN_BUSY.into())
+            );
+            peers.certificate_release.send(()).unwrap();
+            while xiaomi
+                .current_snapshot()
+                .record
+                .unwrap()
+                .hub
+                .unwrap()
+                .certificate_pem
+                .is_none()
+            {
+                Timer::after(Duration::from_millis(1)).await;
+            }
+            let (ok, report) = check_after_login(&mut terminal).await;
+            assert!(ok, "{report}");
 
-        // A check and a committed same-account login both keep the live instance.
-        xiaomi.stop_ha_refresh().unwrap();
-        let (ok, report) = command(&mut terminal, &["auth", "check"]).await;
-        assert!(
-            !ok && report.contains("Xiaomi authentication check failed"),
-            "{report}"
-        );
-        assert!(matches!(
-            old_source.diagnostics().auth.ha,
-            crate::xiaomi::auth::AuthenticationState::SignInRequired(_)
-        ));
-        commit_login(&xiaomi, FIRST_UID, "updated-access");
-        account.credentials_changed();
-        assert!(matches!(
-            old_source.diagnostics().auth.ha,
-            crate::xiaomi::auth::AuthenticationState::Checking
-        ));
-        assert_pairing(&mut terminal, &opens, paired, 1).await;
-        assert_eq!(starts.get(), 1);
+            // A check and a committed same-account login both keep the live instance.
+            xiaomi.stop_ha_refresh().unwrap();
+            let (ok, report) = command(&mut terminal, &["auth", "check"]).await;
+            assert!(
+                !ok && report.contains("Xiaomi authentication check failed"),
+                "{report}"
+            );
+            assert!(matches!(
+                old_source.diagnostics().auth.ha,
+                crate::xiaomi::auth::AuthenticationState::SignInRequired(_)
+            ));
+            commit_login(&xiaomi, FIRST_UID, "updated-access");
+            account.credentials_changed();
+            assert!(matches!(
+                old_source.diagnostics().auth.ha,
+                crate::xiaomi::auth::AuthenticationState::Checking
+            ));
+            assert_pairing(&mut terminal, &opens, paired, 1).await;
+            assert_eq!(starts.get(), 1);
 
-        let mut controlling = Client::connect(directory.path()).await.unwrap().unwrap();
-        old_device.set_availability(Availability::Available);
-        let mut sent_control = pin!(command(&mut controlling, &["on", OLD_OUTLET, "outlet:2"]));
-        assert!(
-            future::or(
-                async { panic!("control ended early: {:?}", sent_control.as_mut().await) },
-                async { sent.recv().await.unwrap() }
+            let mut controlling = Client::connect(directory.path()).await.unwrap().unwrap();
+            old_device.set_availability(Availability::Available);
+            let mut sent_control = pin!(command(&mut controlling, &["on", OLD_OUTLET, "outlet:2"]));
+            assert!(
+                future::or(
+                    async { panic!("control ended early: {:?}", sent_control.as_mut().await) },
+                    async { sent.recv().await.unwrap() }
+                )
+                .await
+            );
+            let old_function = &old_device.functions()[0];
+            let mut queued = pin!(old_function.execute(Command::Off));
+            assert!(poll_once(queued.as_mut()).await.is_none());
+
+            let (ack, ()) = future::zip(
+                async {
+                    let ack = command(&mut terminal, &["auth", "logout"]).await;
+                    assert_eq!(shutdowns.get(), 1);
+                    assert!(UdpSocket::bind(matter_address(port)).is_ok());
+                    ack
+                },
+                async {
+                    while xiaomi.current_snapshot().record.is_some() {
+                        Timer::after(Duration::from_millis(1)).await;
+                    }
+                    assert!(!old_source.has_scope());
+                    assert!(
+                        old_app
+                            .configuration_access(&old_app.current())
+                            .unwrap()
+                            .descriptions
+                            .is_empty()
+                    );
+                    assert!(old_app.rename(outlet().key(), "Late old name").is_err());
+                    assert!(queued.await.is_err());
+                    assert!(matches!(
+                        old_function.execute(Command::On).await,
+                        Err(CommandError::Cancelled)
+                    ));
+                    late_read.unwrap()();
+                    assert_eq!(old_function.snapshot().power(), Some(Power::Off));
+                    respond.try_send(()).unwrap();
+                },
             )
-            .await
-        );
-        let old_function = &old_device.functions()[0];
-        let mut queued = pin!(old_function.execute(Command::Off));
-        assert!(poll_once(queued.as_mut()).await.is_none());
+            .await;
+            assert_eq!(ack, (true, LOGGED_OUT.into()));
+            assert!(!sent_control.await.0);
+            assert!(sent.try_recv().is_err());
+            assert_eq!(command(&mut terminal, &["pairing", "open"]).await, waiting);
+            assert_eq!(
+                command(&mut terminal, &["on", OLD_OUTLET, "outlet:2"]).await,
+                waiting
+            );
 
-        let (ack, ()) = future::zip(
-            async {
-                let ack = command(&mut terminal, &["auth", "logout"]).await;
-                assert_eq!(shutdowns.get(), 1);
-                assert!(UdpSocket::bind(matter_address(port)).is_ok());
-                ack
-            },
-            async {
-                while xiaomi.current_snapshot().record.is_some() {
-                    Timer::after(Duration::from_millis(1)).await;
-                }
-                assert!(!old_source.has_scope());
-                assert!(
-                    old_app
-                        .configuration_access(&old_app.current())
-                        .unwrap()
-                        .descriptions
-                        .is_empty()
-                );
-                assert!(old_app.rename(outlet().key(), "Late old name").is_err());
-                assert!(queued.await.is_err());
-                assert!(matches!(
-                    old_function.execute(Command::On).await,
-                    Err(CommandError::Cancelled)
-                ));
-                late_read.unwrap()();
-                assert_eq!(old_function.snapshot().power(), Some(Power::Off));
-                respond.try_send(()).unwrap();
-            },
-        )
-        .await;
-        assert_eq!(ack, (true, LOGGED_OUT.into()));
-        assert!(!sent_control.await.0);
-        assert!(sent.try_recv().is_err());
-        assert_eq!(command(&mut terminal, &["pairing", "open"]).await, waiting);
-        assert_eq!(
-            command(&mut terminal, &["on", OLD_OUTLET, "outlet:2"]).await,
-            waiting
-        );
+            let (ok, report) = command(&mut terminal, &["auth", "login"]).await;
+            assert!(ok, "{report}");
+            assert_pairing(&mut terminal, &opens, paired, 2).await;
+            assert!(command(&mut terminal, &["status", OLD_OUTLET]).await.0);
+            assert_eq!(
+                command(&mut terminal, &["auth", "logout"]).await,
+                (true, LOGGED_OUT.into())
+            );
+            assert_eq!(shutdowns.get(), 2);
 
-        let (ok, report) = command(&mut terminal, &["auth", "login"]).await;
-        assert!(ok, "{report}");
-        assert_pairing(&mut terminal, &opens, paired, 2).await;
-        assert!(command(&mut terminal, &["status", OLD_OUTLET]).await.0);
-        assert_eq!(
-            command(&mut terminal, &["auth", "logout"]).await,
-            (true, LOGGED_OUT.into())
-        );
-        assert_eq!(shutdowns.get(), 2);
+            old_endpoint
+        };
 
         commit_login(&xiaomi, SECOND_UID, "next-access");
         account.credentials_changed();

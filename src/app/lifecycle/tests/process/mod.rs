@@ -1,5 +1,5 @@
 //! Isolated processes exercise the ordinary application lifecycle and real Matter sockets.
-mod account;
+use super::{fabric::store_test_fabric, matter_address};
 mod advertisement;
 #[cfg(target_os = "linux")]
 mod avahi;
@@ -12,16 +12,9 @@ use crate::app::tests::support::outlet;
 use crate::xiaomi::adapter::tests::app_source::AppSource;
 use advertisement::{
     COMMISSIONABLE_SERVICE, OPERATIONAL_SERVICE, assert_resolves, commissionable_name,
-    store_test_fabric,
 };
 use process_support::{Stream, TestProcess};
-use std::{
-    fs,
-    net::{SocketAddr, UdpSocket},
-    path::Path,
-    process::Command,
-    time::Duration,
-};
+use std::{fs, net::UdpSocket, path::Path, process::Command, time::Duration};
 
 const MATTER_LISTENING: &str = "Matter UDP listening on port ";
 const MDNS_UPDATED: &str = "mDNS services updated";
@@ -93,12 +86,6 @@ impl TestProcess {
         );
         (port, started.to_owned())
     }
-}
-
-fn matter_address(port: u16) -> SocketAddr {
-    let mut address = rs_matter::transport::MATTER_SOCKET_BIND_ADDR;
-    address.set_port(port);
-    address
 }
 
 #[test]
