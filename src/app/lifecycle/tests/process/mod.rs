@@ -197,8 +197,8 @@ fn sigterm_stops_the_shared_runtime_and_releases_its_directory() {
 fn shared_runtime_eof_interrupt_and_restart_keep_identity_without_persisting_power() {
     let directory = tempfile::tempdir().unwrap();
     let mut identity = None;
-    for (close_input, initial) in [(false, false), (true, true)] {
-        let mut process = TestProcess::bridge(directory.path(), initial);
+    for close_input in [false, true] {
+        let mut process = TestProcess::bridge(directory.path(), false);
         process.send("status\non test-outlet outlet:2\nstatus\n");
         if close_input {
             process.close_input();
@@ -210,6 +210,7 @@ fn shared_runtime_eof_interrupt_and_restart_keep_identity_without_persisting_pow
                 "Terminal input ended; bridge is still running",
             );
         }
+        process.wait_for_output(Stream::Stdout, "outlet:2 (主电源): on");
         let (output, errors) = process.interrupt();
         assert!(
             output
@@ -217,14 +218,9 @@ fn shared_runtime_eof_interrupt_and_restart_keep_identity_without_persisting_pow
             "{output}"
         );
         assert!(output.contains("Manual pairing code: "), "{output}");
-        assert!(
-            output.contains(&format!(
-                "outlet:2 (主电源): {}",
-                if initial { "on" } else { "off" }
-            )),
-            "{output}"
-        );
-        assert!(output.contains("outlet:2 (主电源): on"), "{output}");
+        let (before, after) = output.split_once("test-outlet: command accepted").unwrap();
+        assert!(before.contains("outlet:2 (主电源): off"), "{output}");
+        assert!(after.contains("outlet:2 (主电源): on"), "{output}");
         assert!(errors.contains("Fake source stopped"), "{errors}");
         assert!(errors.contains(directory.path().to_str().unwrap()));
         let reopened = crate::storage::Store::open(directory.path()).unwrap();
