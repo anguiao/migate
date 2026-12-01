@@ -110,21 +110,41 @@ fn cloud_tls_deadline_covers_a_stalled_handshake() {
 
 #[test]
 fn cloud_tls_deadline_returns_while_blocking_resolution_is_still_running() {
-    let (release, blocked) = std::sync::mpsc::channel();
+    struct HeldResolution {
+        started: flume::Sender<()>,
+        blocked: flume::Receiver<()>,
+        finished: flume::Sender<()>,
+    }
+    impl ToSocketAddrs for HeldResolution {
+        type Iter = std::iter::Empty<SocketAddr>;
+
+        fn to_socket_addrs(&self) -> std::io::Result<Self::Iter> {
+            self.started.send(()).unwrap();
+            self.blocked
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(std::io::Error::other)?;
+            self.finished.send(()).unwrap();
+            Ok(std::iter::empty())
+        }
+    }
+
+    let (release, blocked) = flume::bounded(1);
     let (started, entered) = flume::bounded(1);
     let (finished, done) = flume::bounded(1);
-    let result = block_on(async {
-        let mut resolver = Box::pin(blocking::unblock(move || {
-            started.send(()).unwrap();
-            let _ = blocked.recv_timeout(Duration::from_secs(10));
-            finished.send(()).unwrap();
-            Ok::<(), NotificationError>(())
-        }));
-        assert!(future::poll_once(resolver.as_mut()).await.is_none());
+    block_on(async {
+        let mut connection = Box::pin(connect_endpoint(
+            ServerName::try_from(HOST).unwrap(),
+            HeldResolution {
+                started,
+                blocked,
+                finished,
+            },
+            Instant::now() + Duration::from_millis(200),
+        ));
+        assert!(future::poll_once(connection.as_mut()).await.is_none());
         entered.recv_async().await.unwrap();
-        with_deadline(resolver, Instant::now() + Duration::from_millis(50)).await
+        assert_eq!(connection.await.unwrap_err(), NotificationError::Timeout);
     });
-    assert_eq!(result, Err(NotificationError::Timeout));
     assert_eq!(done.try_recv(), Err(flume::TryRecvError::Empty));
     release.send(()).unwrap();
     done.recv_timeout(Duration::from_secs(10)).unwrap();

@@ -23,8 +23,19 @@ pub(super) async fn connect(
     if port == 0 {
         return Err(NotificationError::InvalidInput);
     }
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
-    let host = host.to_owned();
+    connect_endpoint(
+        name,
+        (host.to_owned(), port),
+        Instant::now() + CONNECT_TIMEOUT,
+    )
+    .await
+}
+
+async fn connect_endpoint(
+    name: ServerName<'static>,
+    endpoint: impl ToSocketAddrs + Send + 'static,
+    deadline: Instant,
+) -> Result<TlsStream<Async<TcpStream>>, NotificationError> {
     // Native trust evaluation and DNS resolution can block. Keep the caller's
     // deadline independent of those operations; no MQTT data is sent here.
     let connection = blocking::unblock(move || {
@@ -33,7 +44,7 @@ pub(super) async fn connect(
             let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
                 .map_err(|_| NotificationError::Tls)?;
             let config = client_config(provider, Arc::new(verifier))?;
-            let addresses = (host.as_str(), port)
+            let addresses = endpoint
                 .to_socket_addrs()
                 .map_err(|_| NotificationError::Io)?
                 .collect();
