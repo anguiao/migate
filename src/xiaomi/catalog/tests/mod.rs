@@ -1,8 +1,6 @@
 use super::{CatalogError, current_home, load_device, select_local_home};
-use crate::xiaomi::capability::NativeDescription;
 use crate::{
     configuration::Scope,
-    device::DeviceKey,
     storage::XiaomiRecord,
     xiaomi::{cloud::CloudClient, discovery::DiscoverySnapshot, mijia::OwnedHome},
 };
@@ -46,10 +44,6 @@ fn credentials() -> XiaomiRecord {
         hub: None,
         ..crate::storage::tests::xiaomi_credentials("account")
     }
-}
-
-fn key() -> DeviceKey {
-    DeviceKey::new("xiaomi", "target")
 }
 
 fn home(id: &str, dids: &[&str]) -> OwnedHome {
@@ -102,6 +96,11 @@ fn local_home_selection_is_stable_and_independent_of_device_membership() {
     );
     assert!(matches!(
         select_local_home(&discovery, &homes, "another-account"),
+        Err(CatalogError::NoLocalHome)
+    ));
+    discovery.gateways.clear();
+    assert!(matches!(
+        select_local_home(&discovery, &homes, "account"),
         Err(CatalogError::NoLocalHome)
     ));
 }
@@ -157,13 +156,6 @@ fn fixed_home_loads_all_members_with_independent_single_and_multi_channel_bindin
     let (base, requests) = mock_server(responses);
     let cloud = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();
     let mijia = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-    let selected = select_local_home(
-        &snapshot(),
-        &[home("remote", &["remote-only"]), selected],
-        "account",
-    )
-    .unwrap();
-    assert_eq!(selected.dids, ["first", "second", "multi"]);
     let records = block_on(async {
         let mut records = Vec::new();
         for did in &selected.dids {
@@ -208,12 +200,6 @@ fn fixed_home_loads_all_members_with_independent_single_and_multi_channel_bindin
             json!([did])
         );
     }
-    assert!(
-        current_home(&[home("local", &[]), home("remote", &["first"])], &scope())
-            .unwrap()
-            .dids
-            .is_empty()
-    );
 }
 
 #[test]
@@ -258,29 +244,18 @@ fn loads_only_local_member_detail_and_spec_using_processed_credentials() {
     ]);
     let cloud = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();
     let mijia = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-    let homes = [
-        home("remote", &["target", "remote-only"]),
-        home("local", &["target"]),
-        home("local-other", &["different"]),
-    ];
-    let (cached, name) = block_on(load_local(
-        &snapshot(),
-        &homes,
-        &credentials(),
-        &key(),
+    let description = block_on(load_device(
         &cloud,
         &mijia,
+        &credentials(),
+        &home("local", &["target"]),
+        "target",
     ))
     .unwrap();
-    assert_eq!(
-        select_local_home(&snapshot(), &homes, "account")
-            .unwrap()
-            .home_id,
-        "local"
-    );
+    let cached = description.native.unwrap();
     assert_eq!(cached.device().functions()[0].power().unwrap().siid, 2);
     assert_eq!(cached.device().functions()[0].power().unwrap().piid, 1);
-    assert_eq!(name.as_deref(), Some("Cloud outlet"));
+    assert_eq!(description.raw.name.as_deref(), Some("Cloud outlet"));
     let captured = requests.try_iter().collect::<Vec<_>>();
     assert_eq!(captured.len(), 3);
     for request in &captured[..2] {
@@ -311,57 +286,7 @@ fn loads_only_local_member_detail_and_spec_using_processed_credentials() {
 }
 
 #[test]
-fn no_local_home_remote_target_or_different_account_makes_no_request() {
-    let (base, requests) = mock_server(vec![MockResponse::json(500, "unused")]);
-    let cloud = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();
-    let mijia = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-    let credentials = credentials();
-    let homes = [home("remote", &["target"]), home("local", &["different"])];
-    let absent = DiscoverySnapshot {
-        gateways: vec![],
-        revision: 0,
-    };
-    assert!(matches!(
-        block_on(load_local(
-            &absent,
-            &homes,
-            &credentials,
-            &key(),
-            &cloud,
-            &mijia
-        )),
-        Err(CatalogError::NoLocalHome)
-    ));
-    assert!(matches!(
-        block_on(load_local(
-            &snapshot(),
-            &homes,
-            &credentials,
-            &key(),
-            &cloud,
-            &mijia
-        )),
-        Err(CatalogError::TargetMissing)
-    ));
-    let mut other_account = home("local", &["target"]);
-    other_account.uid = "another-account".into();
-    other_account.group_id = group_id("another-account", "local");
-    assert!(matches!(
-        block_on(load_local(
-            &snapshot(),
-            &[other_account],
-            &credentials,
-            &key(),
-            &cloud,
-            &mijia
-        )),
-        Err(CatalogError::NoLocalHome)
-    ));
-    assert_eq!(requests.try_iter().count(), 0);
-}
-
-#[test]
-fn missing_target_and_cloud_failure_are_returned_without_cache_fallback() {
+fn loading_reports_missing_devices_and_distinguishes_detail_and_spec_failures() {
     for (response, expected) in [
         (
             MockResponse::json(200, &json!({"code":0,"result":{"list":null}}).to_string()),
@@ -379,13 +304,12 @@ fn missing_target_and_cloud_failure_are_returned_without_cache_fallback() {
         let (base, requests) = mock_server(vec![response]);
         let cloud = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();
         let mijia = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-        let result = block_on(load_local(
-            &snapshot(),
-            &[home("local", &["target"])],
-            &credentials(),
-            &key(),
+        let result = block_on(load_device(
             &cloud,
             &mijia,
+            &credentials(),
+            &home("local", &["target"]),
+            "target",
         ));
         match (result, expected) {
             (Err(CatalogError::TargetMissing), None) => {}
@@ -396,6 +320,20 @@ fn missing_target_and_cloud_failure_are_returned_without_cache_fallback() {
         }
         assert_eq!(requests.try_iter().count(), 1);
     }
+    let (base, requests) = mock_server(vec![detail(&instance()), MockResponse::json(503, "{}")]);
+    let cloud = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();
+    let mijia = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
+    let result = block_on(load_device(
+        &cloud,
+        &mijia,
+        &credentials(),
+        &home("local", &["target"]),
+        "target",
+    ));
+    assert!(
+        matches!(result, Err(CatalogError::Description(error)) if *error.kind() == CloudErrorKind::HttpStatus(503))
+    );
+    assert_eq!(requests.try_iter().count(), 2);
 }
 
 #[test]
@@ -441,37 +379,18 @@ fn damaged_cloud_description_fails_before_requesting_an_instance() {
         )]);
         let cloud = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();
         let mijia = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-        let result = block_on(load_local(
-            &snapshot(),
-            &[home("local", &["target"])],
-            &credentials(),
-            &key(),
+        let result = block_on(load_device(
             &cloud,
             &mijia,
+            &credentials(),
+            &home("local", &["target"]),
+            "target",
         ));
         assert!(
             matches!(result, Err(CatalogError::Cloud(error)) if *error.kind() == CloudErrorKind::Protocol)
         );
         assert_eq!(requests.try_iter().count(), 1);
     }
-}
-
-async fn load_local(
-    snapshot: &DiscoverySnapshot,
-    homes: &[OwnedHome],
-    credentials: &XiaomiRecord,
-    key: &DeviceKey,
-    cloud: &CloudClient,
-    mijia: &crate::xiaomi::mijia::MijiaClient,
-) -> Result<(NativeDescription, Option<String>), CatalogError> {
-    let home = select_local_home(snapshot, homes, &credentials.uid)?;
-    let description = load_device(cloud, mijia, credentials, &home, &key.id).await?;
-    Ok((
-        description.native.ok_or(CatalogError::Capability(
-            crate::xiaomi::capability::CapabilityError::UnsupportedDevice,
-        ))?,
-        description.raw.name,
-    ))
 }
 
 #[test]
