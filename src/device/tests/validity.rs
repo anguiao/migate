@@ -46,6 +46,7 @@ fn temperature_intervals_require_positive_representable_bounds() {
 fn light_targets_are_non_empty_valid_and_decide_their_dimension() {
     assert!(LightTarget::brightness(None, f64::NAN).is_err());
     assert!(LightTarget::brightness(None, 0.0).is_err());
+    assert!(LightTarget::brightness(Some(false), 0.0).is_err());
     assert!(LightTarget::brightness(None, 100.5).is_err());
     assert!(LightTarget::temperature(None, 0.0).is_err());
 

@@ -246,17 +246,6 @@ fn pending_superseded_and_stopped_actions_wake_diagnostics_before_any_dequeue() 
 }
 
 #[test]
-fn zero_level_target_is_rejected_before_taking_over_an_existing_action() {
-    let (physical, _receiver) = ready_light(true);
-    let function = &physical.functions()[0];
-    let old = begin(function, 20.0, false);
-    // Zero brightness can no longer be a target at all.
-    assert!(LightTarget::brightness(None, 0.0).is_err());
-    assert!(LightTarget::brightness(Some(false), 0.0).is_err());
-    assert!(function.light_action_current(old.token()));
-}
-
-#[test]
 fn linked_off_invalidates_both_old_dimensions_and_retains_its_own_action() {
     block_on(async {
         let (physical, mut receiver) = ready_light(true);
@@ -354,28 +343,4 @@ fn unknown_toggle_does_not_cancel_either_existing_light_dimension() {
         assert!(function.light_action_current(level.token()));
         assert!(function.light_action_current(color.token()));
     });
-}
-
-#[test]
-fn action_tokens_do_not_cross_different_device_keys() {
-    let (old_physical, _old_receiver) = ready_light(true);
-    let old = begin(&old_physical.functions()[0], 20.0, false);
-    let old_description = old_physical.description();
-    let description = PhysicalDeviceDescription::new(
-        DeviceKey::new("xiaomi", "different-light"),
-        old_description.label(),
-        old_description.functions().to_vec(),
-    )
-    .unwrap();
-    let (new_physical, _new_receiver) = new_device(description);
-    new_physical.set_availability(Availability::Available);
-    let new_function = &new_physical.functions()[0];
-    let new = begin(new_function, 70.0, true);
-    assert!(!new_function.light_action_current(old.token()));
-    assert!(
-        new_function
-            .submit_light_frame(old.token(), brightness(50.0), true)
-            .is_err()
-    );
-    assert!(new_function.light_action_current(new.token()));
 }

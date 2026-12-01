@@ -228,11 +228,12 @@ fn receiver_shutdown_cancels_active_commands_without_accepting_stale_results() {
         futures_lite::pin!(command);
         poll_once(command.as_mut()).await;
         let request = receiver.next_power().await.unwrap();
+        let observed = device.snapshot();
         drop(receiver);
         assert_eq!(request.mark_sent(), Err(CommandError::Cancelled));
         assert_eq!(request.accept(), Err(CommandError::Cancelled));
         assert_eq!(command.await, Err(CommandError::Cancelled));
-        assert_eq!(device.snapshot().power(), Some(Power::Off));
+        assert_eq!(device.snapshot(), observed);
     });
 }
 
@@ -363,23 +364,6 @@ fn acceptance_settles_the_current_snapshot_and_never_infers_a_target() {
         device.observe(true);
         following.accept().unwrap();
         assert_eq!(next.await.unwrap().power(), Some(Power::On));
-    });
-}
-
-#[test]
-fn acceptance_does_not_restore_a_closed_function() {
-    block_on(async {
-        let (physical, mut receiver) = ready_device();
-        let device = &physical.functions()[0];
-        let mut command = Box::pin(device.execute(Command::On));
-        assert!(poll_once(command.as_mut()).await.is_none());
-        let request = receiver.next_power().await.unwrap();
-        device.observe(false);
-        let observed = device.snapshot();
-        drop(receiver);
-        assert_eq!(request.accept(), Err(CommandError::Cancelled));
-        assert_eq!(command.await, Err(CommandError::Cancelled));
-        assert_eq!(device.snapshot(), observed);
     });
 }
 
