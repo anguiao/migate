@@ -227,18 +227,15 @@ fn serving_interrupt_cancels_active_and_queued_commands_without_changing_power()
                 assert!(poll_once(queued.as_mut()).await.is_none());
                 let stop = event_listener::Event::new();
                 let listening = stop.listen();
-                let ready = event_listener::Event::new();
-                let ready_listening = ready.listen();
-                let ready_seen = Cell::new(false);
-                let ready_ref = &ready_seen;
+                let serving = event_listener::Event::new();
+                let serving_started = serving.listen();
                 let stop_ref = &stop;
                 let dropped = Rc::new(Cell::new(false));
                 let guard = Dropped(dropped.clone());
                 let source = async move {
                     let _guard = guard;
                     let _adapter = adapter;
-                    ready_listening.await;
-                    assert!(ready_ref.get());
+                    serving_started.await;
                     let _active = receiver.next_operation().await.unwrap();
                     stop_ref.notify(usize::MAX);
                     let _receiver = receiver;
@@ -251,11 +248,7 @@ fn serving_interrupt_cancels_active_and_queued_commands_without_changing_power()
                         status: &status,
                         port: 0,
                     },
-                    async {
-                        ready_seen.set(true);
-                        ready.notify(usize::MAX);
-                        Ok(handle)
-                    },
+                    async { Ok(handle) },
                     source,
                     Cursor::new([]),
                     Vec::new(),
@@ -263,7 +256,10 @@ fn serving_interrupt_cancels_active_and_queued_commands_without_changing_power()
                         listening.await;
                         Ok(())
                     },
-                    |_| Ok(()),
+                    |_| {
+                        serving.notify(usize::MAX);
+                        Ok(())
+                    },
                 )
                 .await
                 .unwrap();
@@ -295,12 +291,14 @@ fn serving_terminal_io_failure_drops_the_source() {
                     let store = Store::open(directory.path()).unwrap();
                     let identity = store.load_identity().unwrap();
                     let status = status(&store);
+                    let source = AppSource::new(&store, Some(outlet()));
+                    source.read_power(false);
                     let AppSource {
                         adapter,
                         handle,
                         physical,
                         mut receivers,
-                    } = AppSource::new(&store, Some(outlet()));
+                    } = source;
                     assert!(physical.is_some());
                     let receiver = receivers.remove(0);
                     let dropped = Rc::new(Cell::new(false));
@@ -311,11 +309,13 @@ fn serving_terminal_io_failure_drops_the_source() {
                         let _receiver = receiver;
                         future::pending().await
                     };
-                    let input: &[u8] = if output_failure {
+                    let bytes: &[u8] = if output_failure {
                         b"status\n"
                     } else {
                         b"\xff\n"
                     };
+                    let (input, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+                    let paired = Cell::new(false);
                     let error = run_xiaomi_bridge(
                         BridgeOptions {
                             store: &store,
@@ -325,13 +325,17 @@ fn serving_terminal_io_failure_drops_the_source() {
                         },
                         async { Ok(handle) },
                         source,
-                        Cursor::new(input),
+                        futures_lite::io::BufReader::new(async_io::Async::new(input).unwrap()),
                         Cursor::new(&mut [0u8; 0][..]),
                         future::pending(),
-                        |_| Ok(()),
+                        |_| {
+                            paired.set(true);
+                            std::io::Write::write_all(&mut &writer, bytes)
+                        },
                     )
                     .await
                     .unwrap_err();
+                    assert!(paired.get());
                     assert!(error.to_string().starts_with("Terminal I/O failed:"));
                     assert!(dropped.get());
                 }
@@ -560,7 +564,8 @@ fn terminal_mapping_restarts_the_running_matter_instance_once() {
                 replies.read_line(&mut response).await.unwrap();
                 assert!(response.contains("Mapping failed"), "{response}");
                 database.execute_batch("DROP TRIGGER fail_mapping").unwrap();
-                async_io::Timer::after(std::time::Duration::from_millis(1100)).await;
+                assert!(!app.pending());
+                assert!(app.plan().unwrap().is_none());
                 assert_eq!(starts.get(), 1);
                 PublishedRelayModel::new(&app, &store).check_relay_type(endpoint, false);
                 response.clear();
@@ -577,12 +582,15 @@ fn terminal_mapping_restarts_the_running_matter_instance_once() {
                 sender.write_all(b"map-type panel relay:2 light\n").await.unwrap();
                 replies.read_line(&mut response).await.unwrap();
                 assert!(response.contains("already mapped"), "{response}");
-                async_io::Timer::after(std::time::Duration::from_millis(100)).await;
+                assert!(!app.pending());
+                assert!(app.plan().unwrap().is_none());
                 assert_eq!(starts.get(), 2);
                 done.notify(usize::MAX);
             };
-            let (result, ()) = future::zip(bridge, controller).await;
-            result.unwrap();
+            future::or(async { future::zip(bridge, controller).await.0.unwrap(); }, async {
+                async_io::Timer::after(std::time::Duration::from_secs(20)).await;
+                panic!("timed out waiting for the terminal mapping or Matter restart");
+            }).await;
         })
     }).unwrap().join().unwrap();
 }
