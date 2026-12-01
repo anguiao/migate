@@ -89,7 +89,7 @@ fn replacement_source_rebuilds_baseline_and_rejects_retired_notifications() {
         replacement.value("one", TEMP, json!(26.0));
         replacement.value("one", SPEED, json!(1));
         let control = &c;
-        c.peer(replacement, |peer| async move {
+        c.peer(replacement, |_| async move {
             until(|| {
                 snapshot(control).mode.value == Some(Mode::Heat)
                     && snapshot(control).temperature.value == Some(26)
@@ -107,11 +107,16 @@ fn replacement_source_rebuilds_baseline_and_rejects_retired_notifications() {
                 false,
             );
             assert_eq!(snapshot(control), observed);
+            let observer = work(control).function_observer(ID).unwrap();
             work(control).retire();
-            peer.notify_value_at("one", TEMP, json!(30.0), Some(1000), false);
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
+            control.context.property_value_event(
+                &observer,
+                "one",
+                TEMP,
+                &json!(30.0),
+                Some(1000),
+                false,
+            );
             assert_eq!(snapshot(control), observed);
         })
         .await;
@@ -242,10 +247,15 @@ fn mcn04_old_read_and_retained_on_do_not_release_off_barrier() {
             .await;
             until(|| !work(control).refresh.borrow().contains(ID, MCN_STATE)).await;
             assert_eq!(snapshot(control).temperature.value, Some(24));
-            peer.notify_value_at("one", MCN_STATE, json!("P0_M0_T24_S1_D1"), Some(2), true);
-            for _ in 0..100 {
-                future::yield_now().await;
-            }
+            let observer = work(control).function_observer(ID).unwrap();
+            control.context.property_value_event(
+                &observer,
+                "one",
+                MCN_STATE,
+                &json!("P0_M0_T24_S1_D1"),
+                Some(2),
+                true,
+            );
             function
                 .begin_air_conditioner(Command::Speed(Speed::High))
                 .unwrap()

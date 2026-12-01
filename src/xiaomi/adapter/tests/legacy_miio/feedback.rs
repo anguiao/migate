@@ -111,6 +111,7 @@ fn invalid_legacy_feedback_isolated_per_property_and_newer_notification_wins() {
                     > count
             })
             .await;
+            control.clock.automatic.store(false, Ordering::Relaxed);
             let parsed = work
                 .native
                 .device()
@@ -147,7 +148,6 @@ fn invalid_legacy_feedback_isolated_per_property_and_newer_notification_wins() {
                 Some(PathKind::Cloud)
             );
             assert!(control.context.direct_candidate(did).is_ok());
-            control.clock.automatic.store(false, Ordering::Relaxed);
             peer.values.lock().unwrap()[1] = json!("heat");
             control.clock.advance(Duration::from_secs(4));
             until(|| {
@@ -218,7 +218,13 @@ fn mcn02_partial_acceptance_reads_once_after_all_sent_steps() {
                 .unwrap()
                 .accepted()
                 .await;
-            assert!(result.is_err());
+            assert_eq!(
+                result,
+                Err(crate::device::CommandError::Rejected(
+                    "device code -4004".into()
+                ))
+            );
+            assert_eq!(peer.values.lock().unwrap()[0], json!("on"));
             until(|| {
                 peer.requests
                     .lock()
@@ -263,7 +269,20 @@ fn mcn02_partial_acceptance_reads_once_after_all_sent_steps() {
                 ac.snapshot().air_conditioner().unwrap().power.value,
                 Some(true)
             );
+            assert!(control.context.direct_candidate(did).is_ok());
             let status = control.context.diagnostics();
+            assert_eq!(
+                status
+                    .devices
+                    .iter()
+                    .find(|device| device.did == did)
+                    .unwrap()
+                    .lan
+                    .as_ref()
+                    .unwrap()
+                    .protocol,
+                super::super::super::model::LanProtocol::LegacyMcn02
+            );
             let last = status
                 .devices
                 .iter()
@@ -284,6 +303,12 @@ fn mcn02_partial_acceptance_reads_once_after_all_sent_steps() {
                     .count(),
                 before + 1
             );
+            let invalid = ac.begin_air_conditioner(AirConditionerCommand::Temperature(15));
+            let rejection = match invalid {
+                Ok(action) => action.accepted().await,
+                Err(error) => Err(error),
+            };
+            assert_eq!(rejection, Err(crate::device::CommandError::Constraint));
         })
     }));
 }

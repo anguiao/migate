@@ -666,10 +666,8 @@ fn cloud_only_function_retries_at_deadline_while_air_conditioner_uses_direct() {
                 .unwrap();
             assert_eq!(pending.ready_at, Duration::from_secs(3));
             assert_eq!(read_count(), 1);
-            // Let the scheduler consume the failed read's completion before advancing time.
-            async_io::Timer::after(Duration::from_millis(40)).await;
+            until(|| clock.deadlines.lock().unwrap().contains(&pending.ready_at)).await;
             clock.advance(Duration::from_millis(2999));
-            async_io::Timer::after(Duration::from_millis(20)).await;
             assert_eq!(read_count(), 1);
             rig.cloud
                 .lock()

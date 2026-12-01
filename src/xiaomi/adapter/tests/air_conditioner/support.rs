@@ -65,23 +65,6 @@ pub(super) async fn accept(peer: &Peer, binding: PropertyBinding) {
     .await;
 }
 
-pub(super) fn restrictions(cool_temperatures: Vec<i16>) -> AirConditionerConstraints {
-    AirConditionerConstraints::new(
-        TemperatureGrid::new(16, 30, 1).unwrap(),
-        [
-            (
-                Mode::Cool,
-                cool_temperatures,
-                vec![Speed::Auto, Speed::Low, Speed::High],
-            ),
-            (Mode::Heat, vec![24, 26], vec![Speed::Low, Speed::High]),
-            (Mode::Auto, vec![], vec![Speed::Auto, Speed::Low]),
-            (Mode::Dry, vec![], vec![Speed::Low]),
-        ],
-    )
-    .unwrap()
-}
-
 pub(super) const MCN_STATE: PropertyBinding = PropertyBinding { siid: 8, piid: 7 };
 pub(super) const MCN_RANGE: PropertyBinding = PropertyBinding { siid: 8, piid: 6 };
 

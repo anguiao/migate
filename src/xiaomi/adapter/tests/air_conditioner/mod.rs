@@ -1,8 +1,7 @@
 use super::*;
 use crate::device::{
     AirConditionerCommand as Command, AirConditionerFanSpeed as Speed, AirConditionerMode as Mode,
-    AirConditionerSnapshot, AirConditionerTarget, CommandError, TemperatureGrid,
-    air_conditioner::AirConditionerConstraints,
+    AirConditionerSnapshot, AirConditionerTarget, CommandError,
 };
 use crate::xiaomi::capability::PropertyBinding;
 use futures_lite::future::poll_once;

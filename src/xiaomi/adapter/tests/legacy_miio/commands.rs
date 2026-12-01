@@ -84,72 +84,6 @@ fn mcn02_offline_direct_batches_feedback_and_uses_legacy_commands() {
 }
 
 #[test]
-fn mcn02_rejection_preserves_accepted_steps_and_never_sends_later_steps() {
-    use crate::device::CommandError;
-    let did = "308540429";
-    let (rig, peer) = setup(did);
-    block_on(rig.run(|control| {
-        Box::pin(async move {
-            let ac = function(&control.context, did, "air-conditioner:2");
-            until(|| ac.snapshot().air_conditioner().unwrap().power.value == Some(false)).await;
-            peer.rejected
-                .lock()
-                .unwrap()
-                .insert("set_mode".into(), -4004);
-            peer.hold_read.store(true, Ordering::Relaxed);
-            let result = ac
-                .begin_air_conditioner(AirConditionerCommand::Combined(AirConditionerTarget {
-                    mode: Some(AirConditionerMode::Heat),
-                    temperature: Some(27),
-                    speed: Some(AirConditionerFanSpeed::High),
-                    swing: Some(true),
-                }))
-                .unwrap()
-                .accepted()
-                .await;
-            assert_eq!(
-                result,
-                Err(CommandError::Rejected("device code -4004".into()))
-            );
-            let writes = peer
-                .requests
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|r| r["method"].as_str().unwrap().starts_with("set_"))
-                .map(|r| r["method"].clone())
-                .collect::<Vec<_>>();
-            assert_eq!(writes, vec![json!("set_power"), json!("set_mode")]);
-            assert_eq!(peer.values.lock().unwrap()[0], json!("on"));
-            assert_eq!(
-                ac.snapshot().air_conditioner().unwrap().power.value,
-                Some(false)
-            );
-            peer.hold_read.store(false, Ordering::Relaxed);
-            until(|| ac.snapshot().air_conditioner().unwrap().power.value == Some(true)).await;
-            assert!(control.context.direct_candidate(did).is_ok());
-            let before = peer.requests.lock().unwrap().len();
-            let result = ac.begin_air_conditioner(AirConditionerCommand::Temperature(15));
-            if let Ok(action) = result {
-                assert!(action.accepted().await.is_err());
-            }
-            assert_eq!(peer.requests.lock().unwrap().len(), before);
-            let status = control
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|status| status.did == did)
-                .unwrap();
-            assert_eq!(
-                status.lan.unwrap().protocol,
-                super::super::super::model::LanProtocol::LegacyMcn02
-            );
-        })
-    }));
-}
-
-#[test]
 fn two_mcn02_devices_share_mapping_and_sent_timeout_is_not_replayed() {
     use crate::device::CommandError;
     let dids = ["308540429", "584519248"];
@@ -372,7 +306,10 @@ fn invalid_legacy_ack_is_shown_as_uncertain_by_the_command_diagnostics() {
                 .unwrap()
                 .accepted()
                 .await;
-            assert!(result.is_err());
+            assert!(matches!(
+                result,
+                Err(crate::device::CommandError::SendFailed(_))
+            ));
             let status = control.context.diagnostics();
             let device = status
                 .devices

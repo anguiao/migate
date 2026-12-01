@@ -230,9 +230,52 @@ fn mcn04_combined_steps_recheck_new_feedback_after_mode_send() {
             peer.notify_value_at("one", MCN_STATE, json!("P0_M2_T24_S1_D1"), Some(60), false);
             until(|| snapshot(control).mode.value == Some(Mode::Auto)).await;
             accept(&peer, MODE).await;
-            assert_eq!(action.accepted().await, Err(CommandError::InvalidInState));
+            let result = future::or(action.accepted(), async {
+                until(|| writes(&peer).len() > 1).await;
+                panic!("sent an invalid combination step")
+            })
+            .await;
+            assert_eq!(result, Err(CommandError::InvalidInState));
             assert_eq!(writes(&peer).len(), 1);
         })
         .await;
     }));
+}
+
+#[test]
+fn sent_mcn04_temperature_settles_after_mode_or_range_feedback() {
+    for change_mode in [true, false] {
+        block_on(mcn04_rig().run(|c| async move {
+        c.announce();
+        let control = &c;
+        c.peer(mcn04_peer(), |peer| async move {
+            until(|| {
+                snapshot(control).mode.value == Some(Mode::Cool)
+                    && snapshot(control).temperature.value == Some(24)
+                    && function(&control.context, "one", ID).air_conditioner_constraints_ready()
+                    && work(control).function_observer(ID).is_some()
+            })
+            .await;
+            let function = function(&control.context, "one", ID);
+            peer.state.borrow_mut().hold_writes = true;
+            let action = function
+                .begin_air_conditioner(Command::Temperature(26))
+                .unwrap();
+            until(|| writes(&peer).len() == 1).await;
+            assert_eq!(writes(&peer)[0], (json!(3), json!(4), json!(26)));
+            if change_mode {
+                peer.notify_value_at("one", MCN_STATE, json!("P0_M2_T24_S1_D1"), Some(901), false);
+                until(|| snapshot(control).mode.value == Some(Mode::Auto)).await;
+            } else {
+                peer.notify_value_at("one", MCN_RANGE, json!(json!({"models":[{"mode":0,"temps":[24],"speeds":[0,1,2,3],"directs":[1]}]}).to_string()), Some(902), false);
+                until(|| function.air_conditioner_constraints().unwrap().temperatures(Mode::Cool) == Some([24].as_slice())).await;
+            }
+            accept(&peer, TEMP).await;
+            action.accepted().await.unwrap();
+            assert_eq!(snapshot(control).temperature.value, Some(24));
+            assert_eq!(writes(&peer).len(), 1);
+        })
+        .await;
+    }));
+    }
 }

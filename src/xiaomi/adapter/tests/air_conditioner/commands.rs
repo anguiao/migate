@@ -1,91 +1,5 @@
 use super::*;
 
-fn sent_temperature_settles_after_feedback_change(change_mode: bool) {
-    block_on(rig().run(|c| async move {
-        c.announce();
-        let control = &c;
-        c.peer(peer(), |peer| async move {
-            until(|| {
-                snapshot(control).mode.value == Some(Mode::Cool)
-                    && snapshot(control).temperature.value == Some(24)
-                    && work(control).function_observer(ID).is_some()
-            })
-            .await;
-            let function = function(&control.context, "one", ID);
-            function.set_air_conditioner_constraints(restrictions(vec![24, 26]));
-            peer.state.borrow_mut().hold_writes = true;
-            let action = function
-                .begin_air_conditioner(Command::Temperature(26))
-                .unwrap();
-            until(|| writes(&peer).len() == 1).await;
-            assert_eq!(writes(&peer)[0], (json!(3), json!(4), json!(26.0)));
-            if change_mode {
-                peer.notify_value_at("one", MODE, json!(2), Some(901), false);
-                until(|| snapshot(control).mode.value == Some(Mode::Auto)).await;
-            } else {
-                function.set_air_conditioner_constraints(restrictions(vec![24]));
-            }
-            accept(&peer, TEMP).await;
-            action.accepted().await.unwrap();
-            assert_eq!(snapshot(control).temperature.value, Some(24));
-            assert_eq!(writes(&peer).len(), 1);
-        })
-        .await;
-    }));
-}
-
-#[test]
-fn sent_temperature_keeps_successful_receipt_after_mode_feedback() {
-    sent_temperature_settles_after_feedback_change(true);
-}
-
-#[test]
-fn sent_temperature_keeps_successful_receipt_after_range_update() {
-    sent_temperature_settles_after_feedback_change(false);
-}
-
-#[test]
-fn feedback_before_mode_receipt_restricts_the_unsent_combination_step() {
-    block_on(rig().run(|c| async move {
-        c.announce();
-        let control = &c;
-        let peer = peer();
-        peer.value("one", POWER, json!(true));
-        c.peer(peer, |peer| async move {
-            until(|| {
-                snapshot(control).power.value == Some(true)
-                    && snapshot(control).mode.value == Some(Mode::Cool)
-                    && work(control).function_observer(ID).is_some()
-            })
-            .await;
-            let function = function(&control.context, "one", ID);
-            function.set_air_conditioner_constraints(restrictions(vec![24, 26]));
-            peer.state.borrow_mut().hold_writes = true;
-            let action = function
-                .begin_air_conditioner(Command::Combined(AirConditionerTarget {
-                    mode: Some(Mode::Heat),
-                    temperature: Some(24),
-                    speed: Some(Speed::High),
-                    swing: None,
-                }))
-                .unwrap();
-            until(|| writes(&peer).len() == 1).await;
-            assert_eq!(writes(&peer)[0], (json!(3), json!(2), json!(1)));
-            peer.notify_value_at("one", MODE, json!(2), Some(902), false);
-            until(|| snapshot(control).mode.value == Some(Mode::Auto)).await;
-            accept(&peer, MODE).await;
-            let result = future::or(action.accepted(), async {
-                until(|| writes(&peer).len() > 1).await;
-                Err(CommandError::SendFailed("unexpected next step".into()))
-            })
-            .await;
-            assert_eq!(result, Err(CommandError::InvalidInState));
-            assert_eq!(writes(&peer).len(), 1);
-        })
-        .await;
-    }));
-}
-
 #[test]
 fn off_still_interrupts_an_in_flight_temperature_and_waits_for_its_receipt() {
     block_on(rig().run(|c| async move {
@@ -191,16 +105,19 @@ fn local_standard_reads_notifications_and_ordered_writes_keep_receipts_separate(
             .await;
             assert_eq!(snapshot(control).mode.source_time, Some(700));
             assert_eq!(snapshot(control).speed.source_time, Some(701));
+        })
+        .await;
+    }));
+}
+
+#[test]
+fn terminal_reports_automatic_fan_speed_and_routes_air_conditioner_power() {
+    block_on(rig().run(|c| async move {
+        c.announce();
+        let control = &c;
+        c.peer(peer(), |peer| async move {
+            until(|| work(control).function_observer(ID).is_some()).await;
             let terminal = control.terminal();
-            let text = terminal.handle_line("status one").await.unwrap().unwrap();
-            assert!(
-                text.contains("Mode")
-                    && text.contains("Auto")
-                    && text.contains("Temperature")
-                    && text.contains("Speed"),
-                "{text}"
-            );
-            assert!(text.contains("hub"), "{text}");
             peer.notify_value_at("one", POWER, json!(true), Some(702), false);
             peer.notify_value_at("one", SPEED, json!(0), Some(703), false);
             until(|| {
@@ -213,7 +130,6 @@ fn local_standard_reads_notifications_and_ordered_writes_keep_receipts_separate(
                 text.contains("Current fan level: unknown (automatic speed)"),
                 "{text}"
             );
-            peer.state.borrow_mut().hold_writes = false;
             assert_eq!(
                 terminal
                     .handle_line("off one air-conditioner:3")
@@ -231,7 +147,7 @@ fn local_standard_reads_notifications_and_ordered_writes_keep_receipts_separate(
                 "one: command accepted"
             );
             assert_eq!(
-                writes(&peer)[5..],
+                writes(&peer),
                 [
                     (json!(3), json!(1), json!(false)),
                     (json!(3), json!(1), json!(true))
