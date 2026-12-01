@@ -302,4 +302,4 @@ pub(crate) fn default_device_label(model: &str, id: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

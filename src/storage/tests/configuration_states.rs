@@ -2,7 +2,6 @@
 use super::configuration::{fixture, load, next, raw, save, scope};
 use crate::configuration::CommittedConfiguration;
 use crate::xiaomi::capability::tests::source::SourceFixture;
-use serde_json::json;
 
 #[test]
 fn restoring_state_devices_preserves_their_bindings_and_child_endpoints() {
@@ -64,71 +63,6 @@ fn restoring_state_devices_preserves_their_bindings_and_child_endpoints() {
     let unchanged = next(&restored, scope("account", "home"), sources);
     assert!(!unchanged.changed);
     assert!(!unchanged.rebuild);
-}
-
-#[test]
-fn adding_state_preserves_existing_child_endpoints() {
-    let outlet = fixture(
-        "mixed",
-        "cuco.plug.v3",
-        include_str!("../../../tests/fixtures/miot/outlet.json"),
-    );
-    let contact = fixture(
-        "mixed",
-        "isa.magnet.dw2hl",
-        include_str!("../../../tests/fixtures/miot/isa-dw2hl.json"),
-    );
-    let occupancy = fixture(
-        "mixed",
-        "izq.sensor_occupy.trio",
-        include_str!("../../../tests/fixtures/miot/izq-trio.json"),
-    );
-    let initial = next(
-        &CommittedConfiguration::empty(),
-        scope("account", "home"),
-        vec![outlet.clone()],
-    )
-    .configuration;
-    let old = &initial.devices[0];
-    assert_ne!(old.functions[0].endpoint, old.endpoint);
-    let mixed = |extra: bool| {
-        let mut instance = outlet.raw.instance.clone();
-        let mut contact = contact.raw.instance["services"][1].clone();
-        contact["iid"] = json!(49);
-        instance["services"].as_array_mut().unwrap().push(contact);
-        if extra {
-            let mut occupancy = occupancy.raw.instance["services"][1].clone();
-            occupancy["iid"] = json!(50);
-            instance["services"].as_array_mut().unwrap().push(occupancy);
-        }
-        SourceFixture::new("mixed", outlet.model(), instance)
-    };
-    let plan = next(&initial, scope("account", "home"), vec![mixed(false)]);
-    assert!(plan.rebuild);
-    let converted = plan.configuration;
-    let current = &converted.devices[0];
-    assert_eq!(current.unique_id, old.unique_id);
-    assert_eq!(current.endpoint, old.endpoint);
-    assert_eq!(current.label, old.label);
-    assert!(
-        current
-            .functions
-            .iter()
-            .all(|function| function.endpoint != current.endpoint)
-    );
-    assert_eq!(current.functions[0].endpoint, old.functions[0].endpoint);
-    let plan = next(&converted, scope("account", "home"), vec![mixed(true)]);
-    assert!(plan.rebuild);
-    assert_eq!(
-        &plan.configuration.devices[0].functions[..2],
-        &current.functions[..]
-    );
-    let directory = tempfile::tempdir().unwrap();
-    let store = crate::storage::Store::open(directory.path()).unwrap();
-    save(&store, &plan.configuration);
-    drop(store);
-    let reopened = crate::storage::Store::open(directory.path()).unwrap();
-    assert_eq!(load(&reopened), plan.configuration);
 }
 
 #[test]

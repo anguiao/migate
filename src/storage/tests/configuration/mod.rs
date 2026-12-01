@@ -1,11 +1,10 @@
 //! Configuration persistence through the private codec and real transaction.
 //! Historical endpoint reservations are independent from current native facts.
 
+pub(super) use crate::configuration::tests::support::{fixture, native, next, scope};
 use crate::xiaomi::capability::tests::source::SourceFixture;
 use crate::{
-    configuration::{
-        self, CommittedConfiguration, Plan, PlanInput, Revocation, Scope, SourceDevice, SourceFacts,
-    },
+    configuration::{self, CommittedConfiguration, Revocation},
     device::{DeviceKey, FunctionKind, LightProfile},
     matter,
     storage::Store,
@@ -13,7 +12,6 @@ use crate::{
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 mod lighting;
 
@@ -86,67 +84,6 @@ fn rejects_missing_or_mismatched_raw_source_without_modifying_storage() {
     }
 }
 
-pub(super) fn scope(uid: &str, home: &str) -> Scope {
-    Scope {
-        uid: uid.into(),
-        home_id: home.into(),
-    }
-}
-
-pub(super) fn native(id: &str, model: &str, instance: Value) -> SourceFixture {
-    SourceFixture::new(id, model, instance)
-}
-
-pub(super) fn fixture(id: &str, model: &str, data: &str) -> SourceFixture {
-    native(id, model, serde_json::from_str(data).unwrap())
-}
-
-pub(super) fn next(
-    current: &CommittedConfiguration,
-    scope: Scope,
-    natives: Vec<SourceFixture>,
-) -> Plan {
-    let facts = SourceFacts {
-        relay_modes: Default::default(),
-        scope: Some(scope),
-        devices: natives
-            .into_iter()
-            .map(|mut native| {
-                native.raw.name = Some(native.model().to_owned());
-                SourceDevice {
-                    description: native.into(),
-                    fresh: true,
-                }
-            })
-            .collect(),
-        relations: Vec::new(),
-        split_devices: Vec::new(),
-    };
-    let current_derived = current.derive();
-    let new_identities = facts
-        .devices
-        .iter()
-        .filter(|device| current.device(&device.description.raw.key).is_none())
-        .map(|device| {
-            (
-                device.description.raw.key.clone(),
-                uuid::Uuid::new_v4().simple().to_string(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    configuration::plan(
-        PlanInput {
-            current,
-            current_derived: &current_derived,
-            facts,
-            revoked: Default::default(),
-            new_identities,
-        },
-        |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),
-    )
-    .unwrap()
-}
-
 pub(super) fn save(store: &Store, config: &CommittedConfiguration) {
     store.devices().commit_configuration(config, &[]).unwrap();
 }
@@ -188,7 +125,7 @@ pub(super) fn seed(store: &Store, devices: Vec<SourceFixture>) -> CommittedConfi
 }
 
 #[test]
-fn caches_are_account_scoped_and_identity_survives_restart_and_routing_changes() {
+fn a_device_present_in_two_scopes_keeps_its_saved_identity_and_excludes_runtime_facts() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let outlet = fixture("did", "cuco.plug.v3", OUTLET);
@@ -221,36 +158,11 @@ fn caches_are_account_scoped_and_identity_survives_restart_and_routing_changes()
     ] {
         assert!(native.get(dynamic).is_none(), "{dynamic}");
     }
-    assert_eq!(store.load_identity().unwrap().bridge_id.len(), 32);
-}
-
-#[test]
-fn damaged_cache_and_identity_fail_without_replacing_stored_data() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    seed(&store, vec![fixture("did", "cuco.plug.v3", OUTLET)]);
-    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
-    let bridge = store.load_identity().unwrap().bridge_id;
-    for (pointer, value) in [
-        ("/devices/0/native/functions/0/kind", json!("unknown")),
-        ("/devices/0/unique_id", json!("broken")),
-        ("/devices/0/configuration_version", json!(0)),
-        ("/devices/0/endpoint", json!(3)),
-        ("/devices/0/functions/0/endpoint", json!(2)),
-        ("/root_version", json!(0)),
-        ("/scope", Value::Null),
-    ] {
-        let mut changed = valid.clone();
-        *changed.pointer_mut(pointer).unwrap() = value;
-        corrupt(&store, &changed);
-        assert!(store.devices().load_configuration().is_err(), "{pointer}");
-        assert_eq!(raw(&store), changed.to_string());
-        assert_eq!(store.load_identity().unwrap().bridge_id, bridge);
-    }
 }
 
 #[test]
 fn late_write_failure_preserves_configuration_and_revocations() {
+    use std::error::Error as _;
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let original = seed(&store, vec![fixture("did", "cuco.plug.v3", OUTLET)]);
@@ -270,6 +182,15 @@ fn late_write_failure_preserves_configuration_and_revocations() {
         .devices()
         .commit_configuration(&changed, std::slice::from_ref(&revocation.key))
         .unwrap_err();
+    let source = error
+        .source()
+        .unwrap()
+        .downcast_ref::<rusqlite::Error>()
+        .unwrap();
+    let rusqlite::Error::SqliteFailure(code, _) = source else {
+        panic!("expected trigger failure: {source}");
+    };
+    assert_eq!(code.extended_code, rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER);
     assert!(!format!("{error:?} {error}").contains("private details"));
     assert_eq!(load(&store), original);
     assert_eq!(
@@ -324,7 +245,7 @@ fn stored_identity_names_and_endpoints_survive_withdrawal_and_republication() {
 }
 
 #[test]
-fn malformed_stored_functions_are_rejected_when_loading_a_publication() {
+fn invalid_stored_publications_preserve_the_original_bytes_and_bridge_identity() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     seed(&store, vec![fixture("multi", "cuco.plug.cp7pd", MULTI)]);
@@ -336,8 +257,11 @@ fn malformed_stored_functions_are_rejected_when_loading_a_publication() {
         ("/devices/0/functions/2/endpoint", json!(3)),
         ("/devices/0/functions/2/endpoint", json!(65535)),
         ("/devices/0/endpoint", json!(3)),
-        ("/devices/0/endpoint", json!(4)),
-        ("/devices/0/endpoint", json!(5)),
+        ("/devices/0/unique_id", json!("broken")),
+        ("/devices/0/configuration_version", json!(0)),
+        ("/devices/0/functions/0/endpoint", json!(2)),
+        ("/root_version", json!(0)),
+        ("/scope", Value::Null),
         ("/devices/0/native/functions/2/kind", json!("unknown")),
         ("/devices/0/label", json!("x".repeat(33))),
         ("/devices/0/functions", json!([])),
@@ -499,59 +423,6 @@ fn confirmed_relations_and_historical_reservations_commit_as_one_configuration()
 }
 
 #[test]
-fn late_transaction_failure_rolls_back_the_whole_first_publication() {
-    use std::error::Error as _;
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let empty = load(&store);
-    let planned = next(
-        &empty,
-        scope("account", "home"),
-        vec![fixture("new-light", "xiaomi.light.ceil04", CEILING)],
-    )
-    .configuration;
-    let key = planned.devices[0].key.clone();
-    let revocation = Revocation {
-        key: key.clone(),
-        reason: "old membership removed".into(),
-    };
-    store
-        .devices()
-        .record_revocations(std::slice::from_ref(&revocation))
-        .unwrap();
-    store.connection().execute_batch("CREATE TRIGGER injected_failure AFTER DELETE ON publication_revocation BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
-    let error = store
-        .devices()
-        .commit_configuration(&planned, std::slice::from_ref(&key))
-        .unwrap_err();
-    let source = error
-        .source()
-        .unwrap()
-        .downcast_ref::<rusqlite::Error>()
-        .unwrap();
-    let rusqlite::Error::SqliteFailure(code, _) = source else {
-        panic!("expected trigger failure: {source}");
-    };
-    assert_eq!(code.extended_code, rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER);
-    assert_eq!(load(&store), empty);
-    assert_eq!(store.devices().load_revocations().unwrap(), [revocation]);
-
-    store
-        .connection()
-        .execute_batch("DROP TRIGGER injected_failure;")
-        .unwrap();
-    store
-        .devices()
-        .commit_configuration(&planned, &[key])
-        .unwrap();
-    drop(store);
-    let restored = load(&Store::open(dir.path()).unwrap());
-    assert_eq!(restored, planned);
-    assert_eq!(restored.devices[0].endpoint, 2);
-    assert_eq!(restored.devices[0].functions[0].endpoint, 3);
-}
-
-#[test]
 fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_view() {
     use rs_matter::persist::{BASIC_INFO_KEY, PERSISTENT_SUBSCRIPTIONS_START};
 
@@ -576,32 +447,13 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
     let mut instance: Value = serde_json::from_str(CEILING).unwrap();
     let urn = "urn:miot-spec-v2:device:light:0000A001:xiaomi-ceil04:2:0000C802";
     instance["type"] = json!(urn);
-    let temperature = instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .flat_map(|service| {
-            service
-                .get_mut("properties")
-                .and_then(Value::as_array_mut)
-                .into_iter()
-                .flatten()
-        })
-        .find(|property| {
-            property["type"]
-                .as_str()
-                .is_some_and(|kind| kind.contains(":color-temperature:"))
-        })
-        .unwrap();
-    temperature["value-range"] = json!([2700, 6500, 1]);
     let key = before.devices[0].key.clone();
     let mut after = next(
         &before,
         scope("account", "home"),
-        vec![native("light", "xiaomi.light.ceil04", instance.clone())],
+        vec![native("light", "xiaomi.light.ceil04", instance)],
     )
     .configuration;
-    after.descriptions[0].instance = instance;
     after.groups = before.groups.clone();
     after.groups[0].members.push("other".into());
     assert_ne!(after.descriptions, before.descriptions);
@@ -677,4 +529,53 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
         restored.matter().get(BASIC_INFO_KEY).unwrap(),
         Some(unrelated.to_vec())
     );
+}
+
+#[test]
+fn storage_rejects_invalid_relay_identity_mode_and_missing_fields() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let mut valid = seed(
+        &store,
+        vec![fixture(
+            "panel",
+            "zimi.switch.dhkg05",
+            include_str!("../../../../tests/fixtures/miot/zimi-dhkg05.json"),
+        )],
+    );
+    valid.relay_channels[0].mode = Some(crate::device::RelayMode::Wired);
+    save(&store, &valid);
+    let original: Value = serde_json::from_str(&raw(&store)).unwrap();
+    for corruption in 0..7 {
+        let mut value = original.clone();
+        match corruption {
+            0 => {
+                value.as_object_mut().unwrap().remove("relay_channels");
+            }
+            1 => {
+                value["relay_channels"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("mode");
+            }
+            2 => value["relay_channels"][0]["mode"] = serde_json::json!("unsupported"),
+            3 => value["relay_channels"][0]["unique_id"] = serde_json::json!("invalid"),
+            4 => value["relay_channels"][0]["label"] = serde_json::json!("x".repeat(33)),
+            5 => value["relay_channels"][0]["key"]["function_id"] = serde_json::json!("relay:99"),
+            6 => {
+                let duplicate = value["relay_channels"][0].clone();
+                value["relay_channels"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(duplicate);
+            }
+            _ => unreachable!(),
+        }
+        corrupt(&store, &value);
+        assert!(
+            store.devices().load_configuration().is_err(),
+            "corruption {corruption}"
+        );
+        assert_eq!(serde_json::from_str::<Value>(&raw(&store)).unwrap(), value);
+    }
 }

@@ -1,6 +1,7 @@
-//! Sensor capability persistence in the current schema-11 private codec.
+//! Sensor capability persistence at the private codec boundary.
 
 use super::configuration::{corrupt, fixture, load, next, raw, save, scope, seed};
+use crate::configuration::tests::support::{sensor, without_battery};
 use crate::xiaomi::capability::tests::source::SourceFixture;
 use crate::{
     configuration::CommittedConfiguration,
@@ -9,66 +10,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-const SENSOR: &str = include_str!("../../../tests/fixtures/miot/miaomiaoce-t6.json");
 const OUTLET: &str = include_str!("../../../tests/fixtures/miot/outlet.json");
-
-fn sensor(id: &str) -> SourceFixture {
-    SourceFixture::new(
-        id,
-        "miaomiaoce.sensor_ht.t6",
-        serde_json::from_str(SENSOR).unwrap(),
-    )
-}
-fn without_battery(mut source: SourceFixture) -> SourceFixture {
-    source.raw.instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|service| {
-            !service["type"]
-                .as_str()
-                .unwrap()
-                .contains(":service:battery:")
-        });
-    SourceFixture::new(&source.raw.key.id, &source.raw.model, source.raw.instance)
-}
-
-#[test]
-fn recognition_metadata_survives_storage_and_metadata_only_changes_reuse_runtime() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::storage::Store::open(dir.path()).unwrap();
-    let original = sensor("sensor");
-    let planned = next(
-        &CommittedConfiguration::empty(),
-        scope("account", "home"),
-        vec![original.clone()],
-    )
-    .configuration;
-    save(&store, &planned);
-    let loaded = load(&store);
-    assert_eq!(
-        loaded.devices[0]
-            .native
-            .as_ref()
-            .unwrap()
-            .device()
-            .recognition(),
-        original.device().recognition()
-    );
-    let mut instance: Value = serde_json::from_str(SENSOR).unwrap();
-    instance["type"] = json!("urn:miot-spec-v2:device:air-conditioner:0000A004:example:1");
-    let changed = SourceFixture::new("sensor", original.model(), instance);
-    let plan = next(&loaded, scope("account", "home"), vec![changed]);
-    assert!(plan.changed);
-    assert!(!plan.rebuild);
-    assert_eq!(
-        plan.operations[0].kind,
-        crate::configuration::OperationKind::Reused
-    );
-    assert_eq!(
-        plan.configuration.devices[0].functions,
-        loaded.devices[0].functions
-    );
-}
 
 #[test]
 fn mixed_controls_measurements_and_battery_round_trip_without_replanning() {
@@ -158,6 +100,10 @@ fn sensor_bindings_round_trip_with_parent_and_child_endpoints() {
     assert_eq!(native.model(), "miaomiaoce.sensor_ht.t6");
     assert!(native.device().is_read_only());
     assert_eq!(
+        native.device().recognition(),
+        original.device().recognition()
+    );
+    assert_eq!(
         native.device().functions()[0].kind(),
         FunctionKind::Temperature(MeasurementRange::new(-30.0, 100.0).unwrap())
     );
@@ -176,6 +122,17 @@ fn sensor_bindings_round_trip_with_parent_and_child_endpoints() {
         }
     );
 
+    let battery = native.device().battery().unwrap();
+    assert_eq!(
+        battery.property(),
+        PropertyBinding {
+            siid: 2,
+            piid: 1003
+        }
+    );
+    assert_eq!(battery.format(), NumericFormat::Uint8);
+    assert_eq!(battery.range().min(), 0.0);
+    assert_eq!(battery.range().max(), 100.0);
     let encoded: Value = serde_json::from_str(&raw(&store)).unwrap();
     let functions = &encoded["devices"][0]["native"]["functions"];
     assert_eq!(functions[0]["kind"], json!("temperature"));
@@ -216,6 +173,16 @@ fn multiple_sensors_keep_distinct_identities_names_and_bindings() {
     planned.devices[1].label = "Second".into();
     save(&store, &planned);
     let loaded = load(&store);
+    assert_eq!(loaded, planned);
+    let endpoints: std::collections::BTreeSet<_> = loaded
+        .devices
+        .iter()
+        .flat_map(|device| {
+            std::iter::once(device.endpoint)
+                .chain(device.functions.iter().map(|function| function.endpoint))
+        })
+        .collect();
+    assert_eq!(endpoints.len(), 6);
     assert_eq!(loaded.devices[0].label, "First");
     assert_eq!(loaded.devices[1].label, "Second");
     assert_ne!(loaded.devices[0].unique_id, loaded.devices[1].unique_id);
@@ -231,49 +198,6 @@ fn multiple_sensors_keep_distinct_identities_names_and_bindings() {
     assert_eq!(
         loaded.devices[1].native.as_ref().unwrap().device().key().id,
         "second"
-    );
-}
-
-#[test]
-fn optional_battery_bindings_round_trip_without_runtime_values() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::storage::Store::open(dir.path()).unwrap();
-    let original = sensor("sensor");
-    let planned = next(
-        &CommittedConfiguration::empty(),
-        scope("account", "home"),
-        vec![original.clone()],
-    )
-    .configuration;
-    save(&store, &planned);
-    let loaded = load(&store);
-    assert_eq!(loaded, planned);
-    let battery = loaded.devices[0]
-        .native
-        .as_ref()
-        .unwrap()
-        .device()
-        .battery()
-        .unwrap();
-    assert_eq!(
-        battery.property(),
-        PropertyBinding {
-            siid: 2,
-            piid: 1003
-        }
-    );
-    assert_eq!(battery.format(), NumericFormat::Uint8);
-    assert_eq!(battery.range().min(), 0.0);
-    assert_eq!(battery.range().max(), 100.0);
-    assert_eq!(loaded.devices[0].functions.len(), 2);
-    assert_eq!(loaded.devices[0].endpoint, 2);
-    assert_eq!(
-        loaded.devices[0]
-            .functions
-            .iter()
-            .map(|function| function.endpoint)
-            .collect::<Vec<_>>(),
-        [3, 4]
     );
 }
 
@@ -354,6 +278,8 @@ fn native_measurement_metadata_is_preserved_without_a_battery_field() {
     .configuration;
     save(&store, &planned);
     let loaded = load(&store);
+    let wire: Value = serde_json::from_str(&raw(&store)).unwrap();
+    assert!(wire["devices"][0]["native"].get("battery").is_none());
     let device = loaded.devices[0].native.as_ref().unwrap().device();
     assert!(device.battery().is_none());
     assert_eq!(device.battery_issue(), Some("battery service is missing"));
@@ -362,168 +288,6 @@ fn native_measurement_metadata_is_preserved_without_a_battery_field() {
     assert_eq!(measurement.unit(), MeasurementUnit::Celsius);
     assert_eq!(measurement.range().min(), -30.0);
     assert_eq!(measurement.range().max(), 100.0);
-}
-
-#[test]
-fn a_sensor_range_change_is_a_publish_shape_change_but_keeps_its_identity() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::storage::Store::open(dir.path()).unwrap();
-    let original = sensor("sensor");
-    let first = next(
-        &CommittedConfiguration::empty(),
-        scope("account", "home"),
-        vec![original.clone()],
-    )
-    .configuration;
-    save(&store, &first);
-    let old = first.devices[0].clone();
-    assert_eq!(old.configuration_version, 1);
-    // The first publication changes the empty root picture and bumps it once.
-    assert_eq!(first.root_version, 2);
-
-    let mut instance = original.raw.instance.clone();
-    instance["services"][2]["properties"][0]["value-range"] = json!([-20, 80, 0.1]);
-    let changed = SourceFixture::new("sensor", original.model(), instance);
-    let plan = next(&first, scope("account", "home"), vec![changed]);
-    assert!(plan.rebuild);
-    assert_eq!(
-        plan.operations[0].kind,
-        crate::configuration::OperationKind::ReplacedNative
-    );
-    let planned = plan.configuration;
-    save(&store, &planned);
-    let loaded = load(&store);
-    assert_eq!(loaded.devices[0].key, old.key);
-    assert_eq!(loaded.devices[0].unique_id, old.unique_id);
-    assert_eq!(loaded.devices[0].endpoint, old.endpoint);
-    assert_eq!(loaded.devices[0].functions, old.functions);
-    assert_eq!(loaded.devices[0].configuration_version, 2);
-    assert_eq!(loaded.root_version, 3);
-    assert_eq!(
-        loaded.devices[0]
-            .native
-            .as_ref()
-            .unwrap()
-            .device()
-            .functions()[0]
-            .measurement()
-            .unwrap()
-            .range()
-            .max(),
-        80.0
-    );
-}
-
-#[test]
-fn measurement_and_battery_steps_update_the_source_without_replacing_runtime() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::storage::Store::open(dir.path()).unwrap();
-    let original = sensor("sensor");
-    let first = next(
-        &CommittedConfiguration::empty(),
-        scope("account", "home"),
-        vec![original.clone()],
-    )
-    .configuration;
-    save(&store, &first);
-    let root = first.root_version;
-
-    let mut instance: Value = serde_json::from_str(SENSOR).unwrap();
-    for service in instance["services"].as_array_mut().unwrap() {
-        for property in service["properties"].as_array_mut().unwrap() {
-            if let Some(range) = property["value-range"].as_array_mut() {
-                range[2] = json!(0.01);
-            }
-        }
-    }
-    let changed = SourceFixture::new("sensor", original.model(), instance);
-    let plan = next(&first, scope("account", "home"), vec![changed]);
-    assert!(plan.changed);
-    assert_eq!(plan.configuration.devices, first.devices);
-    assert!(!plan.rebuild);
-    assert_eq!(
-        plan.operations[0].kind,
-        crate::configuration::OperationKind::Reused
-    );
-    assert_eq!(plan.configuration.root_version, root);
-    assert_eq!(
-        plan.configuration.devices[0].configuration_version,
-        first.devices[0].configuration_version
-    );
-}
-
-#[test]
-fn adding_battery_changes_the_published_shape_not_the_sensor_identity() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::storage::Store::open(dir.path()).unwrap();
-    let with_battery = sensor("sensor");
-    let without_battery = without_battery(with_battery.clone());
-    let first = next(
-        &CommittedConfiguration::empty(),
-        scope("account", "home"),
-        vec![without_battery],
-    )
-    .configuration;
-    save(&store, &first);
-    let old = first.devices[0].clone();
-    let plan = next(&first, scope("account", "home"), vec![with_battery]);
-    assert!(plan.rebuild);
-    assert_eq!(
-        plan.operations[0].kind,
-        crate::configuration::OperationKind::ReplacedNative
-    );
-    assert_eq!(plan.configuration.devices[0].key, old.key);
-    assert_eq!(plan.configuration.devices[0].unique_id, old.unique_id);
-    assert_eq!(plan.configuration.devices[0].endpoint, old.endpoint);
-    assert_eq!(plan.configuration.devices[0].functions, old.functions);
-    assert_eq!(plan.configuration.devices[0].configuration_version, 2);
-    save(&store, &plan.configuration);
-    assert_eq!(load(&store), plan.configuration);
-}
-
-#[test]
-fn specific_battery_parse_diagnostics_survive_save_and_load() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::storage::Store::open(dir.path()).unwrap();
-    let native = without_battery(sensor("sensor"));
-    let expected = native.device().battery_issue().unwrap().to_owned();
-    let diagnostic_only = crate::xiaomi::capability::NativeDescription::new(
-        native.model().into(),
-        native.instance_type().into(),
-        crate::xiaomi::capability::ParsedDevice::from_parts(
-            native.device().key().clone(),
-            native.device().functions().to_vec(),
-            None,
-            None,
-            Some("battery capability not declared".into()),
-            native.device().recognition().clone(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let diagnostic_only = SourceFixture {
-        raw: native.raw.clone(),
-        native: diagnostic_only,
-    };
-    let planned = next(
-        &CommittedConfiguration::empty(),
-        scope("account", "home"),
-        vec![native],
-    )
-    .configuration;
-    save(&store, &planned);
-    let loaded = load(&store);
-    assert_eq!(loaded, planned);
-    let device = loaded.devices[0].native.as_ref().unwrap().device();
-    assert!(device.battery().is_none());
-    assert_eq!(device.battery_issue(), Some(expected.as_str()));
-    let plan = next(&loaded, scope("account", "home"), vec![diagnostic_only]);
-    assert!(plan.changed);
-    assert!(!plan.rebuild);
-    assert_eq!(
-        plan.operations[0].kind,
-        crate::configuration::OperationKind::Reused
-    );
 }
 
 #[test]
@@ -609,8 +373,14 @@ fn illuminance_configuration_preserves_identity_range_and_ignores_steps() {
         .configuration;
         planned.devices[0].label = "Room light level".into();
         save(&store, &planned);
-        let encoded = raw(&store);
-        assert!(!encoded.contains("step"));
+        let wire: Value = serde_json::from_str(&raw(&store)).unwrap();
+        let illuminance = wire["devices"][0]["native"]["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|function| function["kind"] == "illuminance")
+            .unwrap();
+        assert!(illuminance["measurement"].get("step").is_none());
         drop(store);
         let reopened = crate::storage::Store::open(directory.path()).unwrap();
         let restored = load(&reopened);

@@ -1,7 +1,6 @@
 use super::super::*;
 use crate::{
     device::{DeviceKey, FunctionKey, RelayMode},
-    storage::Store,
     xiaomi::capability::tests::source::SourceFixture,
 };
 use std::collections::BTreeMap;
@@ -73,7 +72,7 @@ fn make_plan(
 }
 
 #[test]
-fn labels_identity_and_confirmed_modes_survive_storage_refresh_and_home_changes() {
+fn labels_identity_and_confirmed_modes_survive_refresh_and_home_changes() {
     let name = "很长的客厅墙壁开关名称继续延长";
     let multi = fixture("panel", false, name);
     let splits = vec![SplitDevice {
@@ -127,14 +126,11 @@ fn labels_identity_and_confirmed_modes_survive_storage_refresh_and_home_changes(
     );
     assert_eq!(second.derived.published_relays.len(), 3);
     assert!(second.rebuild);
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    store
-        .devices()
-        .commit_configuration(&second.configuration, &[])
-        .unwrap();
-    let stored = store.devices().load_configuration().unwrap();
-    assert_eq!(stored, second.configuration);
+    assert_eq!(
+        second.configuration.root_version,
+        first.configuration.root_version + 1
+    );
+    let stored = second.configuration;
     let refresh = make_plan(
         &stored,
         fixture("panel", false, "New panel name"),
@@ -187,14 +183,14 @@ fn labels_identity_and_confirmed_modes_survive_storage_refresh_and_home_changes(
         .unwrap();
     assert_ne!(b.endpoint, middle.endpoint);
     assert_ne!(b.unique_id, middle.unique_id);
-    store
-        .devices()
-        .commit_configuration(&home_b.configuration, &[])
-        .unwrap();
-    let loaded = store.devices().load_configuration().unwrap();
-    let back = make_plan(&loaded, multi, "home-a", &[], splits);
+    let back = make_plan(&home_b.configuration, multi, "home-a", &[], splits);
     assert_eq!(get(&back.configuration, 3).endpoint, middle.endpoint);
     assert_eq!(get(&back.configuration, 3).unique_id, middle.unique_id);
+    assert_eq!(
+        back.derived.published_relays,
+        restored.derived.published_relays
+    );
+    assert!(get(&restored.configuration, 3).configuration_version > middle.configuration_version);
 }
 
 #[test]
@@ -259,65 +255,4 @@ fn multi_key_panel_with_only_one_valid_relay_keeps_split_or_numbered_name() {
         vec![],
     );
     assert_eq!(unnamed.configuration.relay_channels[0].label, "Panel (2)");
-}
-
-#[test]
-fn storage_rejects_invalid_relay_identity_mode_and_missing_fields() {
-    let plan = make_plan(
-        &CommittedConfiguration::empty(),
-        fixture("panel", false, "Panel"),
-        "home-a",
-        &[(2, RelayMode::Wired)],
-        vec![],
-    );
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    store
-        .devices()
-        .commit_configuration(&plan.configuration, &[])
-        .unwrap();
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    let raw: String = db
-        .query_row(
-            "SELECT json FROM bridge_configuration WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let original: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    for corruption in 0..7 {
-        let mut value = original.clone();
-        match corruption {
-            0 => {
-                value.as_object_mut().unwrap().remove("relay_channels");
-            }
-            1 => {
-                value["relay_channels"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("mode");
-            }
-            2 => value["relay_channels"][0]["mode"] = serde_json::json!("unsupported"),
-            3 => value["relay_channels"][0]["unique_id"] = serde_json::json!("invalid"),
-            4 => value["relay_channels"][0]["label"] = serde_json::json!("x".repeat(33)),
-            5 => value["relay_channels"][0]["key"]["function_id"] = serde_json::json!("relay:99"),
-            6 => {
-                let duplicate = value["relay_channels"][0].clone();
-                value["relay_channels"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(duplicate);
-            }
-            _ => unreachable!(),
-        }
-        db.execute(
-            "UPDATE bridge_configuration SET json=?1 WHERE id=1",
-            [value.to_string()],
-        )
-        .unwrap();
-        assert!(
-            store.devices().load_configuration().is_err(),
-            "corruption {corruption}"
-        );
-    }
 }

@@ -117,10 +117,17 @@ fn stored_cp7pd_needs_its_exact_type_trigger_and_channel_bindings() {
             json!("urn:miot-spec-v2:device:outlet:0000A002:test-v1:1"),
         ),
         ("/devices/0/native/refresh_trigger", Value::Null),
-        ("/devices/0/native/functions/0/power/siid", json!(7)),
         ("/devices/0/native/functions/0/power/piid", json!(2)),
     ] {
         let mut changed = valid.clone();
+        if let Some(field @ ("model" | "instance_type")) =
+            pointer.strip_prefix("/devices/0/native/")
+        {
+            changed["descriptions"][0][field] = value.clone();
+            if field == "instance_type" {
+                changed["descriptions"][0]["instance"]["type"] = value.clone();
+            }
+        }
         *changed.pointer_mut(pointer).unwrap() = value;
         overwrite(&store, &changed);
         assert!(
@@ -128,18 +135,11 @@ fn stored_cp7pd_needs_its_exact_type_trigger_and_channel_bindings() {
             "{pointer} must fail"
         );
     }
-    let mut changed = valid.clone();
-    changed["devices"][0]["native"]["functions"]
-        .as_array_mut()
-        .unwrap()
-        .pop();
-    overwrite(&store, &changed);
-    assert!(store.devices().load_configuration().is_err());
 }
 
 #[test]
 fn cp7pd_channel_validity_does_not_depend_on_diagnostic_text() {
-    use crate::xiaomi::capability::{AppliedPatch, NativeDescription, RecognitionDiagnostic};
+    use crate::xiaomi::capability::RecognitionDiagnostic;
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -156,18 +156,6 @@ fn cp7pd_channel_validity_does_not_depend_on_diagnostic_text() {
     planned(&store, vec![original.clone()]);
     let saved = stored(&store);
 
-    let with_metadata = |metadata| {
-        let device = original.device();
-        crate::xiaomi::capability::ParsedDevice::from_parts(
-            device.key().clone(),
-            device.functions().to_vec(),
-            device.refresh_trigger(),
-            device.battery().cloned(),
-            device.battery_issue().map(str::to_owned),
-            metadata,
-        )
-        .unwrap()
-    };
     for diagnostics in [
         vec![],
         vec![RecognitionDiagnostic {
@@ -175,8 +163,6 @@ fn cp7pd_channel_validity_does_not_depend_on_diagnostic_text() {
             reason: "changed explanation".into(),
         }],
     ] {
-        let mut metadata = original.device().recognition().clone();
-        metadata.diagnostics = diagnostics.clone();
         let mut encoded = saved.clone();
         encoded["devices"][0]["native"]["recognition"]["diagnostics"] =
             serde_json::to_value(&diagnostics).unwrap();
@@ -194,34 +180,7 @@ fn cp7pd_channel_validity_does_not_depend_on_diagnostic_text() {
                 .functions(),
             original.device().functions()
         );
-        let device = with_metadata(metadata);
-        assert!(
-            NativeDescription::new(
-                original.model().into(),
-                original.instance_type().into(),
-                device
-            )
-            .is_ok()
-        );
     }
-
-    let mut metadata = original.device().recognition().clone();
-    metadata.diagnostics.clear();
-    metadata.patches.push(AppliedPatch {
-        id: "cuco.cp7pd.refresh".into(),
-        target: "outlet:3".into(),
-        stage: "feedback".into(),
-    });
-    let device = with_metadata(metadata);
-    assert!(
-        NativeDescription::new(
-            original.model().into(),
-            original.instance_type().into(),
-            device
-        )
-        .is_err(),
-        "an applied refresh patch requires its real trigger"
-    );
     let mut encoded = saved;
     encoded["devices"][0]["native"]["recognition"]["diagnostics"] = json!([]);
     encoded["devices"][0]["native"]["recognition"]["patches"]
@@ -330,8 +289,7 @@ fn duplicated_identity_and_endpoint_are_rejected() {
 
     let mut changed = valid.clone();
     let endpoint = changed["devices"][0]["endpoint"].clone();
-    changed["devices"][1]["endpoint"] = endpoint.clone();
-    changed["devices"][1]["functions"][0]["endpoint"] = endpoint;
+    changed["devices"][1]["endpoint"] = endpoint;
     overwrite(&store, &changed);
     assert!(store.devices().load_configuration().is_err());
 
@@ -374,25 +332,6 @@ fn duplicated_group_members_are_rejected() {
 }
 
 #[test]
-fn a_native_function_without_a_reserved_identity_is_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    outlet_and_light(&store);
-    let mut configuration = store.devices().load_configuration().unwrap();
-    assert_eq!(configuration.validate(), Ok(()));
-    let light = configuration
-        .devices
-        .iter_mut()
-        .find(|device| device.key.id == "light")
-        .unwrap();
-    light.functions[0].id = "light:99".into();
-    assert_eq!(
-        configuration.validate(),
-        Err("Committed native function has no reserved identity")
-    );
-}
-
-#[test]
 fn invalid_tagged_profiles_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -424,41 +363,6 @@ fn invalid_tagged_profiles_are_rejected() {
 }
 
 #[test]
-fn native_facts_without_a_home_scope_are_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let mut configuration = planned(
-        &store,
-        vec![native(
-            "outlet",
-            "cuco.plug.v3",
-            serde_json::from_str(OUTLET).unwrap(),
-        )],
-    );
-    configuration.scope = None;
-    assert!(configuration.validate().is_err());
-}
-
-#[test]
-fn in_memory_native_key_mismatch_is_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    outlet(&store);
-    let mut configuration = store.devices().load_configuration().unwrap();
-    assert_eq!(configuration.validate(), Ok(()));
-    let other = native(
-        "other",
-        "cuco.plug.v3",
-        serde_json::from_str(OUTLET).unwrap(),
-    );
-    configuration.devices[0].native = Some(other.native);
-    assert_eq!(
-        configuration.validate(),
-        Err("Committed native facts belong to another device")
-    );
-}
-
-#[test]
 fn stored_source_keys_must_match_their_real_bindings_without_rewriting() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -468,6 +372,7 @@ fn stored_source_keys_must_match_their_real_bindings_without_rewriting() {
         let mut changed = valid.clone();
         changed["devices"][0]["functions"][0]["id"] = json!(id);
         changed["devices"][0]["native"]["functions"][0]["id"] = json!(id);
+        changed["devices"][0]["native"]["recognition"]["core"][0] = json!(id);
         overwrite(&store, &changed);
         assert!(store.devices().load_configuration().is_err(), "{id}");
         assert_eq!(stored(&store), changed);

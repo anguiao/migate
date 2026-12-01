@@ -85,67 +85,6 @@ fn corrupted_ls2307_binding_or_mode_conversion_cannot_be_restored() {
 }
 
 #[test]
-fn generic_light_cannot_restore_an_unrelated_service_as_brightness() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    seed(
-        &store,
-        vec![fixture("light", "xiaomi.light.ceil04", CEILING)],
-    );
-    let mut encoded: Value = serde_json::from_str(&raw(&store)).unwrap();
-    encoded["devices"][0]["native"]["functions"][0]["lighting"]["brightness"]["property"]["siid"] =
-        json!(40);
-    corrupt(&store, &encoded);
-    assert!(store.devices().load_configuration().is_err());
-}
-
-#[test]
-fn new_description_and_version_keep_identity_names_and_endpoints() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let mut original = seed(
-        &store,
-        vec![fixture("light", "xiaomi.light.ceil04", CEILING)],
-    );
-    original.devices[0].label = "Saved light".into();
-    save(&store, &original);
-    let mut instance: Value = serde_json::from_str(CEILING).unwrap();
-    instance["type"] = json!("urn:miot-spec-v2:device:light:0000A001:xiaomi-ceil04:2");
-    for property in instance["services"][1]["properties"]
-        .as_array_mut()
-        .unwrap()
-    {
-        if property["type"]
-            .as_str()
-            .unwrap()
-            .contains(":color-temperature:")
-        {
-            property["value-range"][1] = json!(5600);
-        }
-    }
-    let plan = next(
-        &original,
-        scope("account", "home"),
-        vec![native("light", "xiaomi.light.ceil04", instance)],
-    );
-    assert!(plan.rebuild);
-    assert_eq!(
-        plan.configuration.devices[0].configuration_version,
-        original.devices[0].configuration_version + 1
-    );
-    assert_eq!(plan.configuration.root_version, original.root_version + 1);
-    save(&store, &plan.configuration);
-    drop(store);
-    let restored = load(&Store::open(dir.path()).unwrap());
-    assert_eq!(restored, plan.configuration);
-    let (before, after) = (&original.devices[0], &restored.devices[0]);
-    assert_eq!(after.unique_id, before.unique_id);
-    assert_eq!(after.label, before.label);
-    assert_eq!(after.endpoint, before.endpoint);
-    assert_eq!(after.functions, before.functions);
-}
-
-#[test]
 fn ls2307_identity_does_not_discard_an_independent_outlet() {
     let instance: Value = serde_json::from_str(OUTLET).unwrap();
     let parsed = parse_device_for_model(
@@ -174,11 +113,14 @@ fn ls2307_identity_does_not_discard_an_independent_outlet() {
     encoded["devices"][0]["native"]["model"] = json!("devcea.light.ls2307");
     encoded["descriptions"][0]["model"] = json!("devcea.light.ls2307");
     corrupt(&store, &encoded);
-    assert!(store.devices().load_configuration().is_ok());
+    let restored = load(&store);
+    let native = restored.devices[0].native.as_ref().unwrap();
+    assert_eq!(native.device().functions()[0].id(), "outlet:2");
+    assert_eq!(native.device().functions()[0].power().unwrap().siid, 2);
 }
 
 #[test]
-fn stored_lighting_rejects_unrepresentable_mired_ranges() {
+fn stored_lighting_rejects_invalid_bindings_and_unrepresentable_mired_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     seed(
@@ -186,6 +128,11 @@ fn stored_lighting_rejects_unrepresentable_mired_ranges() {
         vec![fixture("light", "xiaomi.light.ceil04", CEILING)],
     );
     let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
+    let mut invalid = valid.clone();
+    invalid["devices"][0]["native"]["functions"][0]["lighting"]["brightness"]["property"]["siid"] =
+        json!(40);
+    corrupt(&store, &invalid);
+    assert!(store.devices().load_configuration().is_err());
     for range in [[4500, 4501, 1], [10, 6500, 1]] {
         let mut encoded = valid.clone();
         let temperature =
