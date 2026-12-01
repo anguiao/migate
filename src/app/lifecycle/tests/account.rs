@@ -30,7 +30,7 @@ use futures_lite::{
 };
 use std::{
     cell::{Cell, RefCell},
-    net::UdpSocket,
+    net::{Ipv6Addr, TcpListener, UdpSocket},
     os::unix::net::UnixStream,
     path::Path,
     pin::pin,
@@ -66,6 +66,22 @@ fn exercise_account_changes(paired: bool) {
         .unwrap();
 }
 
+fn reserve_matter_port() -> TcpListener {
+    // Keep concurrent account tests off this port across logout. Using the
+    // registered range also keeps unrelated ephemeral UDP binds off it.
+    for port in 20_000..21_000 {
+        let address = matter_address(port);
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, port))
+            .and_then(|lease| UdpSocket::bind(address).map(|_| lease))
+        {
+            Ok(lease) => return lease,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(error) => panic!("cannot reserve {address} for the Matter test: {error}"),
+        }
+    }
+    panic!("no available Matter test port in 20000..21000");
+}
+
 async fn account_changes(paired: bool) {
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     let instance = InstanceLock::acquire(directory.path()).unwrap();
@@ -78,11 +94,8 @@ async fn account_changes(paired: bool) {
         store_test_fabric(&store);
     }
     let fabric = store.matter().get(FABRIC_KEY).unwrap();
-    let port = UdpSocket::bind(matter_address(0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port_lease = reserve_matter_port();
+    let port = port_lease.local_addr().unwrap().port();
     let options = BridgeOptions {
         store: &store,
         identity: &identity,
@@ -215,7 +228,8 @@ async fn account_changes(paired: bool) {
                 (true, LOGGED_OUT.into())
             );
             assert_eq!(shutdowns.get(), 1);
-            assert!(UdpSocket::bind(matter_address(port)).is_ok());
+            UdpSocket::bind(matter_address(port))
+                .expect("Matter must release its port before acknowledging logout");
             commit_login(&xiaomi, FIRST_UID, "renewed-access");
             account.credentials_changed();
             assert_pairing(&mut terminal, &opens, true, 2).await;
@@ -317,7 +331,8 @@ async fn account_changes(paired: bool) {
                 async {
                     let ack = command(&mut terminal, &["auth", "logout"]).await;
                     assert_eq!(shutdowns.get(), 1);
-                    assert!(UdpSocket::bind(matter_address(port)).is_ok());
+                    UdpSocket::bind(matter_address(port))
+                        .expect("Matter must release its port before acknowledging logout");
                     ack
                 },
                 async {
