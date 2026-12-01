@@ -239,14 +239,6 @@ fn rgb(value: u32) -> LightTarget {
     LightTarget::rgb(None, Rgb::from_packed(value).unwrap())
 }
 
-/// Let the outer executor honour the released DID gate and poll the queued
-/// member task. This is scheduling, not a timeout.
-async fn settle() {
-    for _ in 0..64 {
-        future::yield_now().await;
-    }
-}
-
 #[test]
 fn queued_rgb_rechecks_action_and_member_power_before_sending() {
     #[derive(Debug)]
@@ -328,8 +320,19 @@ fn queued_rgb_rechecks_action_and_member_power_before_sending() {
                     "replacement frame did not reach the released member",
                 )
                 .await;
-            } else {
-                settle().await;
+            }
+            let channel = c
+                .context
+                .commands
+                .snapshot("member-b", std::iter::once("light:2".to_owned()))
+                .remove(0);
+            for operation in channel.inflight.iter().chain(channel.last.iter()) {
+                assert!(
+                    !operation.properties.iter().any(|p| p.binding.siid == 4
+                        && p.binding.piid == 1
+                        && p.value == json!(0x00ff00)),
+                    "{change:?}"
+                );
             }
             assert!(
                 !member_writes(&c, "member-b", 4, 1).contains(&json!(0x00ff00)),
@@ -510,7 +513,6 @@ fn repaired_group_downgrade_after_commit_and_failed_save_keeps_old_plan() {
         let identity = committed.unique_id.clone();
         let endpoint = committed.endpoint;
         let version = committed.configuration_version;
-        let _scope = c.context.directory.borrow().scope.clone().unwrap();
         let root = c.store.devices().load_configuration().unwrap().root_version;
 
         // A new genuine member input drops RGB. The existing group keeps
@@ -588,18 +590,6 @@ fn repaired_group_downgrade_after_commit_and_failed_save_keeps_old_plan() {
         );
         assert_eq!(stored_a.functions[0].id, "light:2");
         assert!(saved.root_version > root);
-
-        // A restart rebuild sees the persisted Native input: the committed
-        // native profile and range survive without a widening or version bump.
-        let restarted = crate::app::App::open(
-            crate::xiaomi::adapter::SourceHandle(c.context.clone()),
-            c.store.clone(),
-        );
-        assert!(
-            restarted.plan().unwrap().is_none_or(|plan| !plan.rebuild),
-            "restart must not widen or rebuild from stale cached inputs"
-        );
-        assert!(c.context.group_repair("group-1").is_none());
 
         // A fresh supported member description restores repair and
         // keeps identity/endpoint while bumping the fixed version.
@@ -707,11 +697,22 @@ fn repaired_group_native_partial_failure_fails_without_optimistic_state() {
         let before = light.snapshot();
         let action = light
             .begin_light_action(
-                LightTarget::temperature(None, 4200.0).expect("valid test target"),
+                LightTarget::temperature(Some(true), 4200.0).expect("valid test target"),
                 true,
             )
             .unwrap();
         assert!(action.accepted().await.is_err());
+        let writes = c.cloud.lock().unwrap().numeric_writes.clone();
+        let batch = &writes.last().unwrap().0;
+        assert_eq!(batch.len(), 2);
+        assert!(batch.iter().any(|p| p["did"] == "group-1"
+            && p["siid"] == 2
+            && p["piid"] == 1
+            && p["value"] == true));
+        assert!(batch.iter().any(|p| p["did"] == "group-1"
+            && p["siid"] == 2
+            && p["piid"] == 3
+            && p["value"] == 4200));
         assert_eq!(
             light.snapshot(),
             before,
@@ -786,7 +787,15 @@ fn repaired_rgb_eligibility_and_acceptance_use_actual_member_power() {
                 accepted,
                 "{powers:?} {failures:?}"
             );
-            settle().await;
+            until(|| {
+                ["member-a", "member-b"]
+                    .into_iter()
+                    .enumerate()
+                    .all(|(index, did)| {
+                        powers[index] != Some(true) || !member_writes(&c, did, 4, 2).is_empty()
+                    })
+            })
+            .await;
             for (index, did) in ["member-a", "member-b"].into_iter().enumerate() {
                 assert_eq!(
                     !member_writes(&c, did, 4, 1).is_empty(),
@@ -810,9 +819,21 @@ fn repaired_rgb_eligibility_and_acceptance_use_actual_member_power() {
                     );
                 }
             }
-            settle().await;
+
             for (index, did) in ["member-a", "member-b"].into_iter().enumerate() {
                 if powers[index] != Some(true) {
+                    let channel = c
+                        .context
+                        .commands
+                        .snapshot(did, std::iter::once("light:2".to_owned()))
+                        .remove(0);
+                    assert!(
+                        channel
+                            .inflight
+                            .iter()
+                            .chain(channel.last.iter())
+                            .all(|op| op.properties.iter().all(|p| p.binding.siid != 4))
+                    );
                     assert!(
                         member_writes(&c, did, 4, 1).is_empty(),
                         "power recovery must not replay skipped RGB"

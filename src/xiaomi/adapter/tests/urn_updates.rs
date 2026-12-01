@@ -117,6 +117,7 @@ fn a_failed_description_update_preserves_cloud_online_notifications() {
             c.clock
                 .automatic
                 .store(false, std::sync::atomic::Ordering::Relaxed);
+            let runtime = c.context.directory.borrow().devices["one"].work.clone().unwrap();
             let committed = c.store.devices().load_configuration().unwrap();
             let urn = "urn:miot-spec-v2:device:outlet:0000A002:urn-update:2";
             {
@@ -157,6 +158,10 @@ fn a_failed_description_update_preserves_cloud_online_notifications() {
             until(|| one.snapshot().availability == Availability::Available).await;
             one.execute(Command::On).await.unwrap();
             assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 1);
+            assert!(Rc::ptr_eq(&runtime, c.context.directory.borrow().devices["one"].work.as_ref().unwrap()));
+            assert_eq!(peer.count("device/one/state/#"), 1);
+            assert_eq!(peer.state.borrow().connects.len(), 1);
+            assert!(!peer.state.borrow().seen.iter().any(|packet| matches!(packet, Packet::Unsubscribe(unsub) if unsub.filters.iter().any(|path| path == "device/one/state/#"))));
             assert_eq!(c.store.devices().load_configuration().unwrap(), committed);
         })
         .await;
@@ -355,8 +360,20 @@ fn model_change_alone_fetches_and_commits_the_matching_description_once() {
         assert!(physical.same_instance(&c.context.physical(&key).unwrap()));
         assert_eq!(c.cloud.lock().unwrap().instance_reads[&urn], 1);
         let catalogs = c.cloud.lock().unwrap().catalogs;
+        let mut changed = c.context.configuration_changed.listen();
         c.context.request_sync();
-        until(|| c.cloud.lock().unwrap().catalogs > catalogs).await;
+        loop {
+            changed.await;
+            if c.cloud.lock().unwrap().catalogs > catalogs {
+                break;
+            }
+            changed = c.context.configuration_changed.listen();
+        }
+        assert!(
+            c.context.directory.borrow().devices["one"]
+                .loading
+                .is_none()
+        );
         assert_eq!(c.cloud.lock().unwrap().instance_reads[&urn], 1);
     }));
 }
@@ -715,6 +732,11 @@ fn metadata_only_type_change_reuses_the_instance_without_refetching() {
             }
             synced = c.context.configuration_changed.listen();
         }
+        assert!(
+            c.context.directory.borrow().devices["one"]
+                .loading
+                .is_none()
+        );
         assert_eq!(
             c.cloud.lock().unwrap().instance_reads[new_urn],
             reads,
@@ -770,6 +792,7 @@ fn a_new_directory_urn_supersedes_a_held_description_load() {
                 .is_some_and(|native| native.instance_type() == new_urn)
         })
         .await;
+        assert_eq!(c.cloud.lock().unwrap().instance_reads[old_urn], 1);
         release.send(()).unwrap();
         let catalogs = c.cloud.lock().unwrap().catalogs;
         let mut synced = c.context.configuration_changed.listen();
@@ -781,6 +804,11 @@ fn a_new_directory_urn_supersedes_a_held_description_load() {
             }
             synced = c.context.configuration_changed.listen();
         }
+        assert!(
+            c.context.directory.borrow().devices["one"]
+                .loading
+                .is_none()
+        );
         let current = c.publication.current();
         let device = current.configuration.device(&key).unwrap();
         assert_eq!(device.native.as_ref().unwrap().instance_type(), new_urn);

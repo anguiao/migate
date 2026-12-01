@@ -163,7 +163,7 @@ fn member_notifications_update_feedback_without_stopping_group_actions() {
             assert_eq!(
                 group.snapshot().lighting().unwrap().brightness_percent,
                 Some(50.0),
-                "native group state is not aggregated from members"
+                "only powered members contribute brightness to a virtual group"
             );
         })
         .await;

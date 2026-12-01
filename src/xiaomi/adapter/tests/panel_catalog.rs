@@ -224,7 +224,11 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
             cloud.catalog_overrides.get_mut("left-alias").unwrap()["name"] = json!("Renamed load");
         }
         c.context.request_sync();
-        until(|| c.cloud.lock().unwrap().catalogs > reads).await;
+        until(|| {
+            c.cloud.lock().unwrap().catalogs > reads
+                && c.context.diagnostics().catalog_problem.is_some()
+        })
+        .await;
         assert!(
             stored_json(&c.store)["split_devices"]
                 .as_array()
