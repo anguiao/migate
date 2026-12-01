@@ -125,8 +125,20 @@ fn slow_legacy_poll_does_not_accumulate_or_block_user_control() {
         peer.hold_read.store(true, Ordering::Relaxed);
         control.clock.advance(Duration::from_secs(61));
         until(|| reads() == before + 1).await;
-        control.clock.advance(Duration::from_secs(180));
-        async_io::Timer::after(Duration::from_millis(30)).await;
+        for _ in 0..3 {
+            let next = control.clock.now() + Duration::from_secs(60);
+            advance_to(&control.clock, next).await;
+            until(|| {
+                control
+                    .clock
+                    .deadlines
+                    .lock()
+                    .unwrap()
+                    .contains(&(next + Duration::from_secs(60)))
+            })
+            .await;
+            assert!(work.refresh.borrow().snapshot().pending.is_empty());
+        }
         assert_eq!(reads(), before + 1);
 
         ac.begin_air_conditioner(AirConditionerCommand::Temperature(26))
@@ -139,5 +151,16 @@ fn slow_legacy_poll_does_not_accumulate_or_block_user_control() {
             request["method"] == "set_tar_temp" && request["params"] == json!([26])
         }));
         peer.hold_read.store(false, Ordering::Relaxed);
+        run_read_rounds_until(&control.clock, || {
+            ac.snapshot().air_conditioner().unwrap().temperature.value == Some(26)
+                && bindings.iter().all(|binding| {
+                    !work
+                        .refresh
+                        .borrow()
+                        .contains("air-conditioner:2", *binding)
+                })
+        })
+        .await;
+        assert_eq!(reads(), before + 2);
     }));
 }

@@ -402,21 +402,17 @@ fn post_command_read_failure_retries_without_changing_acceptance() {
                 .borrow_mut()
                 .read_fail
                 .insert(("one".into(), 2, 3));
-            let before = peer.count("get", "one", 0);
+            let before = peer.state.borrow().seen.len();
             let action = function(&control.context, "one", "curtain:2")
                 .begin_curtain(CurtainCommand::Target(90.0))
                 .unwrap();
             action.accepted().await.unwrap();
-            until(|| {
-                let failed = work(control)
+            run_read_rounds_until(&control.clock, || {
+                work(control)
                     .refresh
                     .borrow()
                     .property_problem("curtain:2", CURRENT)
-                    .is_some();
-                if !failed {
-                    control.clock.advance(Duration::from_millis(200));
-                }
-                failed
+                    .is_some()
             })
             .await;
             let last = control.context.diagnostics().devices[0].commands[0]
@@ -429,21 +425,38 @@ fn post_command_read_failure_retries_without_changing_acceptance() {
                 .borrow_mut()
                 .read_fail
                 .remove(&("one".into(), 2, 3));
-            control.clock.advance(Duration::from_secs(3));
-            until(|| {
-                let finished = [STATUS, CURRENT, TARGET].iter().all(|binding| {
+            peer.value("one", CURRENT, json!(72));
+            let deadline = work(control)
+                .refresh
+                .borrow()
+                .property_ready_at("curtain:2", CURRENT)
+                .unwrap();
+            control.clock.advance(deadline - control.clock.now());
+            run_read_rounds_until(&control.clock, || {
+                [STATUS, CURRENT, TARGET].iter().all(|binding| {
                     !work(control)
                         .refresh
                         .borrow()
                         .contains("curtain:2", *binding)
-                });
-                if !finished {
-                    control.clock.advance(Duration::from_millis(200));
-                }
-                finished
+                })
             })
             .await;
-            assert!(peer.count("get", "one", 0) >= before + 4);
+            let received = peer.state.borrow();
+            let reads = &received.seen[before..];
+            for binding in [STATUS, CURRENT, TARGET] {
+                let count = reads
+                    .iter()
+                    .filter(|(op, data)| {
+                        op == "get" && data["siid"] == binding.siid && data["piid"] == binding.piid
+                    })
+                    .count();
+                if binding == CURRENT {
+                    assert_eq!(count, 2);
+                } else {
+                    assert!(count >= 1);
+                }
+            }
+            assert_eq!(curtain(control).current_position.value, Some(72));
             assert!(
                 work(control)
                     .refresh
