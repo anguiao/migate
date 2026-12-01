@@ -117,10 +117,12 @@ fn candidate_unauthorized_requests_coalesce_into_one_mijia_recovery_and_resume_p
     let rig = Rig::new(true, &["one"]);
     rig.enable_recovery();
     let (release, gate) = flume::bounded(1);
+    let (release_details, detail_gate) = flume::bounded(2);
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.members = vec!["one".into(), "multi".into(), "two".into()];
         cloud.detail_status = 401;
+        cloud.detail_gate = Some(detail_gate);
         cloud.restore_gate = Some(gate);
     }
     block_on(rig.run(|c| async move {
@@ -128,7 +130,14 @@ fn candidate_unauthorized_requests_coalesce_into_one_mijia_recovery_and_resume_p
         let peer = Rc::new(Peer::default());
         let control = &c;
         c.peer(peer, |peer| async move {
-            until(|| control.cloud.lock().unwrap().restores == 1).await;
+            until(|| control.cloud.lock().unwrap().details >= 2).await;
+            release_details.send(()).unwrap();
+            release_details.send(()).unwrap();
+            until(|| {
+                let cloud = control.cloud.lock().unwrap();
+                cloud.detail_done == 2 && cloud.restores == 1
+            })
+            .await;
             control.cloud.lock().unwrap().detail_status = 200;
             release.send(()).unwrap();
             initialized(control, &peer, &["one", "multi", "two"]).await;
@@ -272,14 +281,19 @@ fn coalesced_candidate_401s_preserve_the_temporary_recovery_backoff() {
                 .clock
                 .automatic
                 .store(false, std::sync::atomic::Ordering::Relaxed);
+            let (release_details, detail_gate) = flume::bounded(2);
+            let details = control.cloud.lock().unwrap().details;
             let retry_deadline = control.clock.now() + Duration::from_secs(1);
             {
                 let mut cloud = control.cloud.lock().unwrap();
                 cloud.members = vec!["one".into(), "multi".into(), "two".into()];
                 cloud.detail_status = 401;
+                cloud.detail_gate = Some(detail_gate);
                 cloud.restore_status = 503;
             }
             control.context.request_sync();
+            until(|| control.cloud.lock().unwrap().details >= details + 2).await;
+            release_details.send(()).unwrap();
             until(|| {
                 control.cloud.lock().unwrap().restores == 1
                     && matches!(
@@ -293,18 +307,16 @@ fn coalesced_candidate_401s_preserve_the_temporary_recovery_backoff() {
                 cloud.restore_status = 200;
                 cloud.detail_status = 200;
             }
-            for _ in 0..10 {
-                future::yield_now().await;
-            }
+            release_details.send(()).unwrap();
+            until(|| control.cloud.lock().unwrap().detail_done == 2).await;
             assert_eq!(control.cloud.lock().unwrap().restores, 1);
             function(&control.context, "one", "outlet:2")
                 .execute(Command::On)
                 .await
                 .unwrap();
+            control.context.credentials_changed.notify(usize::MAX);
             control.clock.advance(Duration::from_millis(999));
-            for _ in 0..10 {
-                future::yield_now().await;
-            }
+            assert_eq!(peer.count("rpcReq", "one", 2), 1);
             assert_eq!(control.cloud.lock().unwrap().restores, 1);
             advance_to(&control.clock, retry_deadline).await;
             until(|| control.cloud.lock().unwrap().restores == 2).await;
@@ -315,6 +327,17 @@ fn coalesced_candidate_401s_preserve_the_temporary_recovery_backoff() {
             initialized(control, &peer, &["one", "multi", "two"]).await;
             assert_eq!(control.cloud.lock().unwrap().restores, 2);
             assert_eq!(control.cloud.lock().unwrap().tokens, 0);
+            assert!(
+                control
+                    .store
+                    .xiaomi()
+                    .load()
+                    .unwrap()
+                    .unwrap()
+                    .recovery
+                    .stop
+                    .is_none()
+            );
         })
         .await;
     }));

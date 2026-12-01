@@ -102,45 +102,20 @@ fn late_unauthorized_from_identical_old_session_cannot_stop_new_generation() {
             .update_recovery(&record.recovery.credentials, &record.mijia)
             .unwrap();
         c.context.adopt_credentials(record);
-        c.cloud.lock().unwrap().property_status = 200;
+        {
+            let mut cloud = c.cloud.lock().unwrap();
+            cloud.property_status = 200;
+            cloud.property_gate = None;
+        }
         release.send(()).unwrap();
         assert!(command.await.is_err());
-        async_io::Timer::after(Duration::from_millis(20)).await;
+        until(|| c.context.cloud_candidate("one", true).is_ok()).await;
+        one.execute(Command::On).await.unwrap();
+        assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 2);
         assert!(c.context.credentials.borrow().mijia_rejected().is_none());
         assert_eq!(c.cloud.lock().unwrap().restores, 0);
         assert_eq!(c.cloud.lock().unwrap().tokens, 0);
         assert!(c.context.cloud_candidate("one", true).is_ok());
-    }));
-}
-
-#[test]
-fn replaced_session_cannot_send_the_next_old_directory_page() {
-    let rig = Rig::new(true, &["one"]);
-    rig.enable_recovery();
-    let (release, gate) = flume::bounded(1);
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.home_more = true;
-        cloud.home_gate = Some(gate);
-    }
-    block_on(rig.run(|c| async move {
-        until(|| c.cloud.lock().unwrap().homes == 1).await;
-        let record = c.store.xiaomi().load().unwrap().unwrap();
-        c.store
-            .xiaomi()
-            .update_recovery(&record.recovery.credentials, &record.mijia)
-            .unwrap();
-        c.context.reload_credentials();
-        {
-            let mut cloud = c.cloud.lock().unwrap();
-            cloud.home_more = false;
-            cloud.home_gate = None;
-        }
-        release.send(()).unwrap();
-        until(|| c.cloud.lock().unwrap().homes >= 2).await;
-        async_io::Timer::after(Duration::from_millis(20)).await;
-        assert_eq!(c.cloud.lock().unwrap().member_pages, 0);
-        assert_eq!(c.cloud.lock().unwrap().restores, 0);
     }));
 }
 
@@ -176,6 +151,7 @@ fn replaced_session_restarts_an_interrupted_manual_directory_round_without_waiti
         release.send(()).unwrap();
         until(|| c.cloud.lock().unwrap().homes == before + 2).await;
         assert_eq!(c.cloud.lock().unwrap().member_pages, 0);
+        assert_eq!(c.cloud.lock().unwrap().restores, 0);
     }));
 }
 
@@ -196,7 +172,14 @@ fn stopped_recovery_survives_restart_without_disabling_a_valid_session() {
         block_on(future::or(adapter.run(|_| {}), async {
             until_with_timeout(Duration::from_secs(5), || {
                 if rejected {
-                    context.credentials.borrow().mijia_rejected().is_some()
+                    matches!(
+                        context.diagnostics().auth.mijia,
+                        AuthenticationState::SignInRequired(
+                            crate::xiaomi::auth::FailureReason::RecoveryStopped(
+                                RecoveryStop::Rejected
+                            )
+                        )
+                    )
                 } else {
                     context.cloud_candidate("one", true).is_ok()
                 }
@@ -216,47 +199,6 @@ fn stopped_recovery_survives_restart_without_disabling_a_valid_session() {
 }
 
 #[test]
-fn temporary_recovery_failure_backs_off_without_stopping_credentials() {
-    let rig = Rig::new(true, &["one"]);
-    rig.enable_recovery();
-    set_rejected(&rig, None);
-    rig.clock
-        .automatic
-        .store(false, std::sync::atomic::Ordering::Relaxed);
-    rig.cloud.lock().unwrap().restore_status = 503;
-    block_on(rig.run(|c| async move {
-        until(|| {
-            c.cloud.lock().unwrap().restores == 1
-                && matches!(
-                    c.context.diagnostics().auth.mijia,
-                    AuthenticationState::Unavailable(_)
-                )
-        })
-        .await;
-        until(|| {
-            c.clock
-                .deadlines
-                .lock()
-                .unwrap()
-                .contains(&Duration::from_secs(1))
-        })
-        .await;
-        c.context.credentials_changed.notify(usize::MAX);
-        async_io::Timer::after(Duration::from_millis(20)).await;
-        assert_eq!(c.cloud.lock().unwrap().restores, 1);
-        c.clock.advance(Duration::from_millis(999));
-        async_io::Timer::after(Duration::from_millis(10)).await;
-        assert_eq!(c.cloud.lock().unwrap().restores, 1);
-        c.clock.advance(Duration::from_millis(1));
-        until(|| c.cloud.lock().unwrap().restores == 2).await;
-        assert_eq!(
-            c.store.xiaomi().load().unwrap().unwrap().recovery.stop,
-            None
-        );
-    }));
-}
-
-#[test]
 fn signature_failure_does_not_attempt_account_recovery() {
     let rig = Rig::new(true, &["one"]);
     rig.enable_recovery();
@@ -270,7 +212,7 @@ fn signature_failure_does_not_attempt_account_recovery() {
         })
         .await;
         c.clock.advance(Duration::from_secs(3));
-        async_io::Timer::after(Duration::from_millis(20)).await;
+        assert!(c.context.credentials.borrow().mijia_rejected().is_none());
         let cloud = c.cloud.lock().unwrap();
         assert_eq!(cloud.restores, 0);
         assert_eq!(cloud.tokens, 0);
@@ -304,7 +246,15 @@ fn miot_description_service_unauthorized_does_not_recover_mijia_session() {
                 > 0
         })
         .await;
-        async_io::Timer::after(Duration::from_millis(20)).await;
+        until(|| {
+            let directory = c.context.directory.borrow();
+            let slot = &directory.devices["one"];
+            slot.loading.is_none()
+                && slot
+                    .description_problem()
+                    .is_some_and(|message| message.contains("authorization was rejected"))
+        })
+        .await;
         assert_eq!(c.cloud.lock().unwrap().restores, 0);
         assert_eq!(c.cloud.lock().unwrap().tokens, 0);
         assert!(c.context.credentials.borrow().mijia_rejected().is_none());

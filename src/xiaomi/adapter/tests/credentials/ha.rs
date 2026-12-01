@@ -270,7 +270,8 @@ fn mijia_http_control_remains_available_through_ha_token_expiry_and_refresh_with
 }
 
 #[test]
-fn expiry_wakes_availability_and_closes_mqtt_while_refresh_hangs() {
+fn expiry_closes_mqtt_and_keeps_mijia_control_while_refresh_hangs() {
+    use crate::xiaomi::auth::{AuthenticationState, FailureReason};
     let (rig, listener, peer) = with_cloud_peer(&["one"]);
     rig.clock
         .automatic
@@ -285,8 +286,8 @@ fn expiry_wakes_availability_and_closes_mqtt_while_refresh_hangs() {
             c.clock.advance(Duration::from_secs(5));
             until(|| c.cloud.lock().unwrap().tokens == 1).await;
             assert_eq!(
-                format!("{:?}", c.context.diagnostics().auth.ha),
-                "Refreshing"
+                c.context.diagnostics().auth.ha,
+                AuthenticationState::Refreshing
             );
             assert_eq!(one.snapshot().availability, Availability::Available);
             one.execute(Command::On).await.unwrap();
@@ -294,6 +295,10 @@ fn expiry_wakes_availability_and_closes_mqtt_while_refresh_hangs() {
             until(|| c.context.notifications.borrow().is_none()).await;
             assert_eq!(one.snapshot().availability, Availability::Available);
             assert!(!c.context.token_usable());
+            assert_eq!(
+                c.context.diagnostics().auth.ha,
+                AuthenticationState::Unavailable(FailureReason::AccessTokenExpired)
+            );
             one.execute(Command::Off).await.unwrap();
             assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 2);
             assert_eq!(peer.state.borrow().connects.len(), 1);
@@ -338,8 +343,11 @@ fn temporary_refresh_failure_keeps_valid_old_token_but_expiry_keeps_local_contro
             .await;
             assert!(control.context.cloud_candidate("one", true).is_ok());
             assert!(!control.context.credentials.borrow().http_paused());
+            assert!(control.context.token_usable());
+            assert!(control.context.cloud_candidate("one", false).is_ok());
             control.clock.advance(Duration::from_secs(5));
             until(|| !control.context.token_usable()).await;
+            assert!(control.context.cloud_candidate("one", false).is_err());
             assert!(matches!(
                 control.context.control_path("one"),
                 Some(super::super::routing::ControlPath::Local(_))
@@ -372,7 +380,10 @@ fn explicit_signin_failure_pauses_cloud_but_preserves_cached_local_commands() {
                 )
             })
             .await;
-            let before = control.cloud.lock().unwrap().homes;
+            let before = {
+                let cloud = control.cloud.lock().unwrap();
+                (cloud.homes, cloud.tokens, cloud.certs)
+            };
             control.cloud.lock().unwrap().status = 200;
             control.clock.advance(Duration::from_secs(600));
             peer.list_changed(&["one"]);
@@ -380,10 +391,14 @@ fn explicit_signin_failure_pauses_cloud_but_preserves_cached_local_commands() {
                 .execute(Command::On)
                 .await
                 .unwrap();
-            for _ in 0..10 {
-                future::yield_now().await;
-            }
-            assert_eq!(control.cloud.lock().unwrap().homes, before);
+            assert_eq!(peer.count("rpcReq", "one", 2), 1);
+            let cloud = control.cloud.lock().unwrap();
+            assert_eq!((cloud.homes, cloud.tokens, cloud.certs), before);
+            assert!(cloud.property_writes.is_empty());
+            assert!(matches!(
+                control.context.diagnostics().auth.mijia,
+                crate::xiaomi::auth::AuthenticationState::SignInRequired(_)
+            ));
             assert!(matches!(
                 control.context.diagnostics().auth.ha,
                 crate::xiaomi::auth::AuthenticationState::SignInRequired(_)
@@ -558,36 +573,6 @@ fn successful_certificate_does_not_hide_failed_or_inflight_token_refresh() {
             }
         }));
     }
-}
-
-#[test]
-fn new_ha_generation_does_not_wait_for_old_certificate_response() {
-    let rig = Rig::new(true, &["one"]);
-    rig.clock
-        .automatic
-        .store(false, std::sync::atomic::Ordering::Relaxed);
-    let (release, gate) = flume::bounded(1);
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.cert_status = 503;
-        cloud.cert_gate = Some(gate);
-    }
-    block_on(rig.run(|c| async move {
-        until(|| c.cloud.lock().unwrap().certs == 1).await;
-        let record = c.store.xiaomi().load().unwrap().unwrap();
-        c.store
-            .xiaomi()
-            .fixture_update_tokens(&record.ha_authorization().unwrap().tokens)
-            .unwrap();
-        c.context.reload_credentials();
-        {
-            let mut cloud = c.cloud.lock().unwrap();
-            cloud.cert_gate = None;
-            cloud.cert_status = 200;
-        }
-        until(|| c.cloud.lock().unwrap().certs == 2).await;
-        release.send(()).unwrap();
-    }));
 }
 
 #[test]

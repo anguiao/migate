@@ -28,6 +28,7 @@ pub(in super::super) struct CloudState {
     pub(in super::super) cert_gate: Option<flume::Receiver<()>>,
     pub(in super::super) cert_pem: Option<String>,
     pub(in super::super) certs: usize,
+    pub(in super::super) certificate_headers: Vec<String>,
     pub(in super::super) token_status: u16,
     pub(in super::super) token_access: Option<String>,
     pub(in super::super) token_delay: Duration,
@@ -551,6 +552,7 @@ impl Rig {
                 json!({"code":0,"result":{"access_token":state.token_access.as_deref().unwrap_or("fresh-access"),"refresh_token":"fresh-refresh","expires_in":state.token_lifetime}})
             } else if request.target.ends_with("/get_central_crt") {
                 state.certs += 1;
+                state.certificate_headers.push(request.headers.clone());
                 if state.cert_status != 200 {
                     let mut response = MockResponse::json(state.cert_status, "{}");
                     if let Some(gate) = state.cert_gate.clone() {

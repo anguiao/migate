@@ -57,7 +57,7 @@ fn expired_local_certificate_revokes_only_the_local_candidate() {
 }
 
 #[test]
-fn late_old_certificate_401_keeps_fresh_auth_and_retries_with_current_credentials() {
+fn replacing_ha_credentials_retires_the_old_certificate_request_and_uses_the_new_token() {
     let rig = Rig::new(true, &["one"]);
     rig.cloud.lock().unwrap().online.insert("one".into());
     let (release, gate) = flume::bounded(1);
@@ -102,8 +102,13 @@ fn late_old_certificate_401_keeps_fresh_auth_and_retries_with_current_credential
                 == "fresh-access"
         })
         .await;
-        release.send(()).unwrap();
         until(|| c.cloud.lock().unwrap().certs == 2).await;
+        assert!(
+            c.cloud.lock().unwrap().certificate_headers[1]
+                .to_ascii_lowercase()
+                .contains("authorization: bearerfresh-access")
+        );
+        release.send(()).unwrap();
         until(|| {
             matches!(
                 c.context.diagnostics().auth.certificate_update,
@@ -290,6 +295,7 @@ fn late_certificate_rejection_cannot_stop_identical_replacement_generation() {
             cloud.cert_status = 200;
             cloud.cert_gate = None;
         }
+        until(|| c.cloud.lock().unwrap().certs == 2).await;
         release.send(()).unwrap();
         until(|| {
             c.cloud.lock().unwrap().certs == 2
