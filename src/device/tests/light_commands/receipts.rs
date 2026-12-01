@@ -70,10 +70,12 @@ fn later_frame_failure_ends_an_already_accepted_action_and_clears_its_final_fram
         let (physical, mut receiver) = ready_light(true);
         let function = &physical.functions()[0];
         let action = begin(function, 20.0, false);
+        assert!(!action.accepted_while_current());
         let first = frame(&mut receiver).await;
         first.mark_sent().unwrap();
         first.accept().unwrap();
         assert!(action.accepted().await.is_ok());
+        assert!(action.accepted_while_current());
         function
             .submit_light_frame(action.token(), brightness(40.0), false)
             .unwrap();
@@ -84,6 +86,7 @@ fn later_frame_failure_ends_an_already_accepted_action_and_clears_its_final_fram
             .unwrap();
         next.reject(CommandError::Timeout);
         assert_eq!(action.ended().await, Err(CommandError::Timeout));
+        assert!(action.accepted_while_current());
         assert!(!function.light_action_current(action.token()));
         assert!(poll_once(receiver.next_operation()).await.is_none());
     });
@@ -112,6 +115,11 @@ fn unchanged_final_frames_accept_but_transitions_wait_for_a_write() {
             } else {
                 assert!(poll_once(action.accepted()).await.is_none());
                 assert!(poll_once(action.ended()).await.is_none());
+                let diagnostics = function.light_action_diagnostics().unwrap();
+                assert_eq!(diagnostics.brightness, Some(action.token()));
+                assert!(diagnostics.color.is_none());
+                assert!(diagnostics.awaiting_startup.is_none());
+                assert!(diagnostics.last.is_none());
                 function
                     .submit_light_frame(action.token(), brightness(30.0), false)
                     .unwrap();
@@ -235,30 +243,6 @@ fn accepted_startup_is_reported_while_a_nonfinal_action_remains_current() {
         let result = diagnostics.last.unwrap();
         assert_eq!(result.token, action.token());
         assert_eq!(result.result, Ok(()));
-    });
-}
-
-#[test]
-fn startup_acceptance_ownership_survives_a_later_frame_failure() {
-    block_on(async {
-        let (physical, mut receiver) = ready_light(true);
-        let function = &physical.functions()[0];
-        let action = begin(function, 20.0, false);
-        assert!(!action.accepted_while_current());
-        let first = frame(&mut receiver).await;
-        first.mark_sent().unwrap();
-        first.accept().unwrap();
-        action.accepted().await.unwrap();
-        assert!(action.accepted_while_current());
-        function
-            .submit_light_frame(action.token(), brightness(30.0), false)
-            .unwrap();
-        let later = frame(&mut receiver).await;
-        later.mark_sent().unwrap();
-        later.reject(CommandError::Timeout);
-        assert_eq!(action.ended().await, Err(CommandError::Timeout));
-        assert!(action.accepted_while_current());
-        assert!(!function.light_action_current(action.token()));
     });
 }
 

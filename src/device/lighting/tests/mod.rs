@@ -6,7 +6,7 @@ use super::{
 mod lifecycle;
 
 #[test]
-fn short_level_transition_uses_deadline_and_move_does_not_follow_slow_ack() {
+fn level_trajectories_sample_elapsed_time_and_finish_at_their_deadlines() {
     let task = Task::MoveTo {
         start: 1,
         target: 254,
@@ -23,6 +23,21 @@ fn short_level_transition_uses_deadline_and_move_does_not_follow_slow_ack() {
     };
     assert_eq!(task.frame(1000).0, 110);
     assert_eq!(task.frame(2000).0, 120);
+    assert_eq!(task.frame(15_400), (254, true));
+    let down = Task::Move {
+        start: 105,
+        target: 100,
+        rate: 3,
+    };
+    assert_eq!(down.duration(), 1667);
+    assert_eq!(down.frame(1666), (101, false));
+    assert_eq!(down.frame(1667), (100, true));
+    let instant = Task::MoveTo {
+        start: 10,
+        target: 1,
+        transition_ms: 0,
+    };
+    assert_eq!(instant.frame(0), (1, true));
 }
 
 #[test]
@@ -35,7 +50,17 @@ fn long_color_move_saturates_at_the_xy_boundary() {
         maximum: 65279,
     };
     assert_eq!(task.duration(), 65279000);
-    assert_eq!(task.frame(65279000), (color::Target::Xy(65279, 0), true));
+    assert_eq!(task.frame(65_278_000), (color::Target::Xy(65278, 0), false));
+    assert_eq!(task.frame(70_000_000), (color::Target::Xy(65279, 0), true));
+    let diagonal = ColorTask::XyMove {
+        start_x: 3,
+        start_y: 7,
+        rate_x: -2,
+        rate_y: -1,
+        maximum: 65_279,
+    };
+    assert_eq!(diagonal.frame(3000), (color::Target::Xy(0, 4), false));
+    assert_eq!(diagonal.frame(8000), (color::Target::Xy(0, 0), true));
 }
 
 #[test]

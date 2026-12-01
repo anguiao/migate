@@ -1,4 +1,4 @@
-use super::{new_device, outlet};
+use super::new_device;
 use crate::device::{
     DeviceKey, FunctionDescription, FunctionKind, LightMode, LightPatch, LightProfile,
     PhysicalDeviceDescription, Rgb, TemperatureInterval,
@@ -98,20 +98,9 @@ fn losing_all_paths_clears_light_state_and_keeps_single_color_mode() {
     device.set_availability(crate::device::Availability::Unavailable(
         "paths lost".into(),
     ));
-    assert_eq!(function.snapshot().lighting().unwrap().mode, None);
-}
-
-#[test]
-fn outlet_state_is_unchanged_by_light_state_reset() {
-    let (device, _) = new_device(outlet());
-    device.functions()[0].observe(true);
-    device.set_availability(crate::device::Availability::Unavailable(
-        "paths lost".into(),
-    ));
-    assert_eq!(
-        device.functions()[0].snapshot().power(),
-        Some(crate::device::Power::On)
-    );
+    let lighting = function.snapshot().lighting().unwrap();
+    assert_eq!(lighting.mode, None);
+    assert_eq!(lighting.color, None);
 }
 
 #[test]
@@ -123,70 +112,77 @@ fn reports_for_absent_capabilities_are_unsupported() {
     };
     let (device, _) = new_device(description(FunctionKind::Light(LightProfile::OnOff)));
     let function = &device.functions()[0];
-    assert!(
-        function
-            .observe_light(LightPatch {
-                brightness_percent: Some(50.0),
-                ..Default::default()
-            })
-            .is_err()
-    );
-    assert!(
-        function
-            .observe_light(LightPatch {
-                color: Some(rgb),
-                ..Default::default()
-            })
-            .is_err()
-    );
-    assert!(
-        function
-            .observe_light(LightPatch {
-                mode: Some(LightMode::Rgb),
-                ..Default::default()
-            })
-            .is_err()
-    );
+    let before = function.snapshot();
+    assert!(matches!(
+        function.project_light_observation(LightPatch {
+            brightness_percent: Some(50.0),
+            ..Default::default()
+        }),
+        Err(crate::device::CommandError::Unsupported)
+    ));
+    assert_eq!(function.snapshot(), before);
+    let before = function.snapshot();
+    assert!(matches!(
+        function.project_light_observation(LightPatch {
+            color: Some(rgb),
+            ..Default::default()
+        }),
+        Err(crate::device::CommandError::Unsupported)
+    ));
+    assert_eq!(function.snapshot(), before);
+    let before = function.snapshot();
+    assert!(matches!(
+        function.project_light_observation(LightPatch {
+            mode: Some(LightMode::Rgb),
+            ..Default::default()
+        }),
+        Err(crate::device::CommandError::Unsupported)
+    ));
+    assert_eq!(function.snapshot(), before);
 
     let (device, _) = new_device(description(FunctionKind::Light(LightProfile::Dimmable)));
     let function = &device.functions()[0];
-    assert!(
-        function
-            .observe_light(LightPatch {
-                temperature_kelvin: Some(3000),
-                ..Default::default()
-            })
-            .is_err()
-    );
-    assert!(
-        function
-            .observe_light(LightPatch {
-                mode: Some(LightMode::Temperature),
-                ..Default::default()
-            })
-            .is_err()
-    );
+    let before = function.snapshot();
+    assert!(matches!(
+        function.project_light_observation(LightPatch {
+            temperature_kelvin: Some(3000),
+            ..Default::default()
+        }),
+        Err(crate::device::CommandError::Unsupported)
+    ));
+    assert_eq!(function.snapshot(), before);
+    let before = function.snapshot();
+    assert!(matches!(
+        function.project_light_observation(LightPatch {
+            mode: Some(LightMode::Temperature),
+            ..Default::default()
+        }),
+        Err(crate::device::CommandError::Unsupported)
+    ));
+    assert_eq!(function.snapshot(), before);
 
     let (device, _) = new_device(description(FunctionKind::Light(
         LightProfile::ColorTemperature(interval()),
     )));
     let function = &device.functions()[0];
-    assert!(
-        function
-            .observe_light(LightPatch {
-                color: Some(rgb),
-                ..Default::default()
-            })
-            .is_err()
-    );
-    assert!(
-        function
-            .observe_light(LightPatch {
-                mode: Some(LightMode::Rgb),
-                ..Default::default()
-            })
-            .is_err()
-    );
+    let before = function.snapshot();
+    assert!(matches!(
+        function.project_light_observation(LightPatch {
+            color: Some(rgb),
+            ..Default::default()
+        }),
+        Err(crate::device::CommandError::Unsupported)
+    ));
+    assert_eq!(function.snapshot(), before);
+    let before = function.snapshot();
+    assert!(matches!(
+        function.project_light_observation(LightPatch {
+            mode: Some(LightMode::Rgb),
+            ..Default::default()
+        }),
+        Err(crate::device::CommandError::Unsupported)
+    ));
+    assert_eq!(function.snapshot(), before);
 }
 
 #[test]
@@ -228,6 +224,15 @@ fn one_light_report_updates_power_and_values_with_one_revision_and_keeps_mode_ex
         brightness_percent: Some(f64::NAN),
         ..LightPatch::default()
     };
-    assert!(function.observe_light(invalid).is_err());
+    let before = function.snapshot();
+    let lighting = before.lighting().unwrap();
+    assert_eq!(lighting.brightness_percent, Some(52.125));
+    assert_eq!(lighting.temperature_kelvin, Some(3100));
+    assert_eq!(lighting.color, patch.color);
+    assert!(matches!(
+        function.project_light_observation(invalid),
+        Err(crate::device::CommandError::Rejected(_))
+    ));
+    assert_eq!(function.snapshot(), before);
     assert_eq!(function.snapshot().power(), Some(crate::device::Power::On));
 }

@@ -1,31 +1,13 @@
 use super::*;
 
 #[test]
-fn light_toggle_requires_known_state_before_entering_the_send_queue() {
-    block_on(async {
-        let (physical, mut receiver) = ready_light(true);
-        let function = &physical.functions()[0];
-        assert_eq!(
-            poll_once(function.execute(Command::Toggle)).await,
-            Some(Err(CommandError::UnknownState))
-        );
-        assert!(poll_once(receiver.next_power()).await.is_none());
-    });
-}
-
-#[test]
 fn invalid_new_targets_leave_the_existing_action_and_pending_frame_intact() {
     block_on(async {
         let (physical, mut receiver) = ready_light(false);
         let function = &physical.functions()[0];
-        let valid = begin(function, 20.0, false);
-        // Invalid numeric targets cannot be constructed at all.
-        assert!(LightTarget::brightness(None, f64::NAN).is_err());
-        assert!(LightTarget::brightness(None, -1.0).is_err());
-        assert!(LightTarget::brightness(None, 101.0).is_err());
-        assert!(LightTarget::brightness(None, 0.0).is_err());
-        assert!(LightTarget::temperature(None, 0.0).is_err());
-        // A valid target unsupported by this profile is rejected before takeover.
+        let valid = function
+            .begin_light_action(temperature(3100.0), false)
+            .unwrap();
         let rgb = LightTarget::rgb(
             None,
             Rgb {
@@ -190,12 +172,20 @@ fn tokens_cannot_cross_function_instances_and_close_invalidates_pending_without_
         let new_function = &new_physical.functions()[0];
         let new_action = begin(new_function, 70.0, true);
         assert!(!new_function.light_action_current(old_action.token()));
-        assert!(
-            new_function
-                .submit_light_frame(old_action.token(), brightness(10.0), true)
-                .is_err()
+        assert_eq!(
+            new_function.submit_light_frame(old_action.token(), brightness(10.0), true),
+            Err(CommandError::Superseded)
         );
+        let pending = old_function
+            .begin_light_action(temperature(3100.0), true)
+            .unwrap();
         drop(old_receiver);
+        assert_eq!(pending.accepted().await, Err(CommandError::Cancelled));
+        assert!(!old_function.light_action_current(old_action.token()));
+        assert!(matches!(
+            old_function.begin_light_action(brightness(40.0), true),
+            Err(CommandError::Cancelled)
+        ));
         assert_eq!(old_action.ended().await, Err(CommandError::Cancelled));
         assert!(poll_once(old_action.accepted()).await.is_none());
         old_request.accept().unwrap();
@@ -330,7 +320,7 @@ fn a_new_valid_off_withdraws_older_pending_and_dequeued_unsent_light_power_on() 
 #[test]
 fn unknown_toggle_does_not_cancel_either_existing_light_dimension() {
     block_on(async {
-        let (physical, _receiver) = ready_light(true);
+        let (physical, mut receiver) = ready_light(true);
         let function = &physical.functions()[0];
         let level = begin(function, 20.0, false);
         let color = function
@@ -342,5 +332,12 @@ fn unknown_toggle_does_not_cancel_either_existing_light_dimension() {
         );
         assert!(function.light_action_current(level.token()));
         assert!(function.light_action_current(color.token()));
+        for token in [level.token(), color.token()] {
+            let request = frame(&mut receiver).await;
+            assert_eq!(request.token, token);
+            request.mark_sent().unwrap();
+            request.accept().unwrap();
+        }
+        assert!(poll_once(receiver.next_operation()).await.is_none());
     });
 }

@@ -67,10 +67,14 @@ fn independent_dimensions_progress_fairly_and_temperature_rgb_share_a_slot() {
         );
         let color = function.begin_light_action(red, true).unwrap();
         assert_eq!(white.accepted().await, Err(CommandError::Superseded));
+        function
+            .submit_light_frame(level.token(), brightness(45.0), false)
+            .unwrap();
         first.accept().unwrap();
         let next = frame(&mut receiver).await;
         // The earlier retained frame progresses even while the other dimension keeps ticking.
         assert_eq!(next.token, level.token());
+        assert_eq!(next.target, brightness(45.0));
         next.mark_sent().unwrap();
         next.accept().unwrap();
         let next = frame(&mut receiver).await;
@@ -110,47 +114,34 @@ fn final_submission_cannot_be_overwritten_by_late_ticks_and_ends_only_after_acce
 
 #[test]
 fn merging_unsent_ticks_retains_startup_power_until_a_frame_is_submitted() {
-    block_on(async {
-        let (physical, mut receiver) = ready_light(true);
-        let function = &physical.functions()[0];
-        let action = function
-            .begin_light_action(brightness(20.0).with_power(Some(true)), false)
-            .unwrap();
-        function
-            .submit_light_frame(action.token(), brightness(30.0), false)
-            .unwrap();
-        function
-            .submit_light_frame(action.token(), brightness(70.0), true)
-            .unwrap();
-        let request = frame(&mut receiver).await;
-        assert_eq!(request.target, brightness(70.0).with_power(Some(true)));
-        request.mark_sent().unwrap();
-        request.accept().unwrap();
-        assert!(action.accepted().await.is_ok());
-    });
+    for (override_power, expected) in [(None, true), (Some(false), false)] {
+        block_on(async {
+            let (physical, mut receiver) = ready_light(true);
+            let function = &physical.functions()[0];
+            let action = function
+                .begin_light_action(brightness(20.0).with_power(Some(true)), false)
+                .unwrap();
+            function
+                .submit_light_frame(action.token(), brightness(30.0), false)
+                .unwrap();
+            function
+                .submit_light_frame(
+                    action.token(),
+                    brightness(70.0).with_power(override_power),
+                    true,
+                )
+                .unwrap();
+            let request = frame(&mut receiver).await;
+            assert_eq!(request.target, brightness(70.0).with_power(Some(expected)));
+            request.mark_sent().unwrap();
+            request.accept().unwrap();
+            assert!(action.accepted().await.is_ok());
+        });
+    }
 }
 
 #[test]
-fn a_new_explicit_linked_power_value_overrides_the_pending_startup_value() {
-    block_on(async {
-        let (physical, mut receiver) = ready_light(true);
-        let function = &physical.functions()[0];
-        let action = function
-            .begin_light_action(brightness(20.0).with_power(Some(true)), false)
-            .unwrap();
-        function
-            .submit_light_frame(
-                action.token(),
-                brightness(1.0).with_power(Some(false)),
-                true,
-            )
-            .unwrap();
-        assert_eq!(frame(&mut receiver).await.target.power(), Some(false));
-    });
-}
-
-#[test]
-fn dequeued_startup_power_is_not_repeated_in_later_controller_ticks() {
+fn sent_startup_power_is_not_repeated_in_later_controller_ticks() {
     block_on(async {
         let (physical, mut receiver) = ready_light(true);
         let function = &physical.functions()[0];
@@ -164,7 +155,12 @@ fn dequeued_startup_power_is_not_repeated_in_later_controller_ticks() {
             .submit_light_frame(action.token(), brightness(70.0), true)
             .unwrap();
         first.accept().unwrap();
-        assert_eq!(frame(&mut receiver).await.target.power(), None);
+        let last = frame(&mut receiver).await;
+        assert_eq!(last.target, brightness(70.0));
+        assert!(last.final_frame);
+        last.mark_sent().unwrap();
+        last.accept().unwrap();
+        action.ended().await.unwrap();
     });
 }
 

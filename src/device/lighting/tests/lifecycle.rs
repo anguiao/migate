@@ -106,7 +106,7 @@ fn action_plan() -> ActionPlan {
 }
 
 #[test]
-fn canceled_token_suppresses_frames_and_delayed_receipt_keeps_the_original_deadline() {
+fn delayed_receipt_keeps_the_original_deadline() {
     let (function, mut receiver) = light_device();
     let clock = Rc::new(TestClock::default());
     let scheduler = Scheduler::new(function.clone(), clock.clone());
@@ -135,15 +135,29 @@ fn canceled_token_suppresses_frames_and_delayed_receipt_keeps_the_original_deadl
         assert_eq!(
             scheduler
                 .observe(LightDimension::Brightness)
-                .map(|observation| observation.remaining_ms)
-                .unwrap_or(0),
-            0
+                .map(|observation| observation.remaining_ms),
+            Some(0)
         );
         final_frame.mark_sent().unwrap();
         final_frame.accept().unwrap();
         action.ended().await.unwrap();
         assert!(poll_once(receiver.next_operation()).await.is_none());
+    });
+}
 
+#[test]
+fn externally_cancelled_tokens_suppress_all_remaining_frames() {
+    let (function, mut receiver) = light_device();
+    let clock = Rc::new(TestClock::default());
+    let scheduler = Scheduler::new(function.clone(), clock.clone());
+    function
+        .observe_light(LightPatch {
+            power: Some(true),
+            brightness_percent: Some(1.0),
+            ..Default::default()
+        })
+        .unwrap();
+    block_on(async {
         // A canceled token must suppress every remaining frame, even after
         // its original deadline has passed.
         let action = scheduler.begin(action_plan()).unwrap();
@@ -154,21 +168,22 @@ fn canceled_token_suppresses_frames_and_delayed_receipt_keeps_the_original_deadl
         assert_eq!(
             scheduler
                 .observe(LightDimension::Brightness)
-                .map(|observation| observation.remaining_ms)
-                .unwrap_or(0),
-            100
+                .map(|observation| observation.remaining_ms),
+            Some(100)
         );
-        scheduler.stop(LightDimension::Brightness).unwrap();
-        assert!(action.ended().await.is_err());
+        function.stop_light(LightDimension::Brightness).unwrap();
+        assert_eq!(
+            action.ended().await,
+            Err(crate::device::CommandError::Stopped)
+        );
         clock.set(1000);
         scheduler.advance();
         assert!(poll_once(receiver.next_operation()).await.is_none());
         assert_eq!(
             scheduler
                 .observe(LightDimension::Brightness)
-                .map(|observation| observation.remaining_ms)
-                .unwrap_or(0),
-            0
+                .map(|observation| observation.remaining_ms),
+            None
         );
         assert!(!function.light_action_current(action.token()));
     });

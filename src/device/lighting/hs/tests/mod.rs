@@ -65,10 +65,13 @@ fn replacing_one_axis_preserves_the_others_original_deadline() {
         hue: HueAxis::move_to(20.0, 120.0, Direction::Up, 2000, 254.0),
         saturation: SaturationAxis::move_to(50.0, 250.0, 4000),
     };
-    let mut next = first.resume(1000);
+    let mut next = HsTask {
+        hue: HueAxis::move_to(70.0, 90.0, Direction::Up, 500, 254.0),
+        saturation: SaturationAxis::hold(0.0),
+    };
+    next.retain(first, 1000, super::AxisKind::Saturation);
     close(next.frame(0).0.hue, 70.0);
     close(next.frame(0).0.saturation, 100.0);
-    next.hue = HueAxis::move_to(70.0, 90.0, Direction::Up, 500, 254.0);
     assert_eq!(next.duration(), 3000);
     let (middle, ended) = next.frame(1000);
     assert!(!ended);
@@ -79,8 +82,11 @@ fn replacing_one_axis_preserves_the_others_original_deadline() {
     close(last.hue, 90.0);
     close(last.saturation, 250.0);
 
-    let mut saturation_command = first.resume(500).resume(500);
-    saturation_command.saturation = SaturationAxis::move_to(100.0, 0.0, 100);
+    let mut saturation_command = HsTask {
+        hue: HueAxis::hold(0.0),
+        saturation: SaturationAxis::move_to(100.0, 0.0, 100),
+    };
+    saturation_command.retain(first.resume(500), 500, super::AxisKind::Hue);
     assert_eq!(saturation_command.duration(), 1000);
     close(saturation_command.frame(500).0.hue, 95.0);
     close(saturation_command.frame(500).0.saturation, 0.0);
