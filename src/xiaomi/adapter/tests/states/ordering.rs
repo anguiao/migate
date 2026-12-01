@@ -50,6 +50,10 @@ fn native_motion_cloud_event_invalidates_an_older_local_read_and_allows_a_new_lo
             c.peer(peer, |peer| async move {
                 cloud_ready(control, "motion:2:1024").await;
                 until(|| {
+                    work(control).observation_source("motion:2:1024") == Some(PathKind::Local)
+                })
+                .await;
+                until(|| {
                     !work(control)
                         .refresh
                         .borrow()

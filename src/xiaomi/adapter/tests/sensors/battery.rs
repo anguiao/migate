@@ -227,6 +227,9 @@ fn invalid_battery_data_and_read_failures_preserve_last_value_and_measurements()
                         })
                 })
                 .await;
+                let observer = work(&control.context, "sensor")
+                    .function_observer("temperature:3:1001")
+                    .unwrap();
                 for invalid in [
                     json!("broken"),
                     json!(101),
@@ -234,10 +237,9 @@ fn invalid_battery_data_and_read_failures_preserve_last_value_and_measurements()
                     json!(true),
                     json!(null),
                 ] {
-                    peer.notify_value("sensor", BATTERY, invalid, false);
-                    for _ in 0..10 {
-                        future::yield_now().await;
-                    }
+                    control
+                        .context
+                        .property_value_event(&observer, "sensor", BATTERY, &invalid, None, false);
                     assert_eq!(
                         battery(&control.context, "sensor").and_then(|b| b.value),
                         Some(55.0)
@@ -363,29 +365,6 @@ fn battery_subscription_denial_or_timeout_does_not_block_measurement_notificatio
 }
 
 #[test]
-fn a_retired_source_cannot_update_battery_state() {
-    block_on(Rig::sensors(&["sensor"]).run(|c| async move {
-        c.announce();
-        let peer = sensor_peer(20.0, 40.0);
-        peer.value("sensor", BATTERY, json!(55));
-        let control = &c;
-        c.peer(peer, |peer| async move {
-            until(|| battery(&control.context, "sensor").and_then(|b| b.value) == Some(55.0)).await;
-            work(&control.context, "sensor").retire();
-            peer.notify_value_at("sensor", BATTERY, json!(1), Some(999), false);
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
-            assert_eq!(
-                battery(&control.context, "sensor").and_then(|b| b.value),
-                Some(55.0)
-            );
-        })
-        .await;
-    }));
-}
-
-#[test]
 fn a_working_battery_subscription_cannot_make_measurement_notifications_ready() {
     block_on(Rig::sensors(&["sensor"]).run(|c| async move {
         c.announce();
@@ -404,9 +383,13 @@ fn a_working_battery_subscription_cannot_make_measurement_notifications_ready() 
         c.peer(peer, |peer| async move {
             until(|| peer.count("subscribe", "sensor", BATTERY.siid) >= 1).await;
             until(|| battery(&control.context, "sensor").and_then(|b| b.value) == Some(55.0)).await;
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
+            until(|| {
+                work(&control.context, "sensor").test_local_subscribed_contains(BATTERY)
+                    && work(&control.context, "sensor")
+                        .function_subscription_problem("humidity:3:1008")
+                        .is_some()
+            })
+            .await;
             let status = battery_status(&control.context, "sensor");
             assert_eq!(status.notification_source, None);
             assert!(status.sync_limited_reason.is_some());
@@ -456,6 +439,9 @@ fn measurement_notifications_activate_while_battery_subscribe_is_pending() {
 #[test]
 fn cloud_battery_subscription_failure_keeps_active_measurements_and_retries_finitely() {
     let (rig, listener, cloud) = with_cloud_sensors(&["sensor"]);
+    rig.clock
+        .automatic
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     let battery_path = "device/sensor/up/properties_changed/2/1003";
     cloud
         .state
@@ -490,6 +476,10 @@ fn cloud_battery_subscription_failure_keeps_active_measurements_and_retries_fini
             cloud.property_at("sensor", 3, 1001, json!(22.5));
             until(|| measurement(&c.context, "sensor", "temperature:3:1001").value == Some(22.5))
                 .await;
+            for attempt in 2..=4 {
+                advance_to(&c.clock, c.clock.now() + Duration::from_secs(1)).await;
+                until(|| cloud.count(battery_path) == attempt).await;
+            }
             until(|| {
                 cloud.count(battery_path) == 4
                     && work(&c.context, "sensor").battery_problem().is_some()
@@ -508,6 +498,9 @@ fn cloud_battery_subscription_failure_keeps_active_measurements_and_retries_fini
                 measurement(&c.context, "sensor", "temperature:3:1001").value,
                 Some(22.5)
             );
+            c.clock
+                .automatic
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             c.announce();
             let control = &c;
             let local = sensor_peer(22.5, 45.0);

@@ -162,3 +162,56 @@ fn stale_shared_reads_queueing_and_waiting_for_feedback_are_independent() {
     work.refresh_related_inputs(RelatedScope::All);
     assert!(work.shared_feedback().pending);
 }
+
+#[test]
+fn a_retained_state_can_seed_unknown_without_satisfying_a_pending_baseline() {
+    use crate::device::StateInput;
+    let device = device(
+        "isa.magnet.dw2hl",
+        include_str!("../../../../../tests/fixtures/miot/isa-dw2hl.json"),
+    );
+    let binding = PropertyBinding { siid: 2, piid: 2 };
+    let function = device
+        .native
+        .device()
+        .functions()
+        .iter()
+        .find(|f| f.id() == "contact:2:2")
+        .unwrap();
+    let id = function.id();
+    assert!(!device.refresh.borrow().contains(id, binding));
+    device.refresh.borrow_mut().request_baseline(id, binding);
+    device.observe_state(
+        function,
+        Some(true),
+        StateInput::Property(json!(false)),
+        Observation {
+            source: PathKind::Local,
+            source_time: Some(80),
+            received_at: 81,
+        },
+        Origin::Cache,
+    );
+    let snapshot = device
+        .physical()
+        .function(id)
+        .unwrap()
+        .snapshot()
+        .state_sensor()
+        .unwrap();
+    assert_eq!(snapshot.active, Some(true));
+    assert_eq!(snapshot.source_time, Some(80));
+    assert!(device.refresh.borrow().contains(id, binding));
+    device.observe_state(
+        function,
+        Some(false),
+        StateInput::Property(json!(true)),
+        Observation {
+            source: PathKind::Local,
+            source_time: Some(82),
+            received_at: 83,
+        },
+        Origin::Notification,
+    );
+    assert!(!device.refresh.borrow().contains(id, binding));
+}

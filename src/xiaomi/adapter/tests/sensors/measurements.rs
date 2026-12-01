@@ -531,11 +531,18 @@ fn invalid_observations_and_read_failures_preserve_each_independent_value() {
                         == Some(45.0)
             })
             .await;
+            let device = work(&control.context, "sensor");
+            until(|| device.function_observer("temperature:3:1001").is_some()).await;
+            let observer = device.function_observer("temperature:3:1001").unwrap();
             for invalid in [json!("broken"), json!(150.0), json!(true), json!(null)] {
-                peer.notify_value("sensor", TEMPERATURE, invalid, false);
-                for _ in 0..10 {
-                    future::yield_now().await;
-                }
+                control.context.property_value_event(
+                    &observer,
+                    "sensor",
+                    TEMPERATURE,
+                    &invalid,
+                    None,
+                    false,
+                );
                 assert_eq!(
                     measurement(&control.context, "sensor", "temperature:3:1001").value,
                     Some(21.0)
@@ -550,9 +557,14 @@ fn invalid_observations_and_read_failures_preserve_each_independent_value() {
                 .read_fail
                 .insert(("sensor".into(), 3, 1008));
             work(&control.context, "sensor").refresh_property("humidity:3:1008", HUMIDITY);
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
+            until(|| {
+                device
+                    .refresh
+                    .borrow()
+                    .property_problem("humidity:3:1008", HUMIDITY)
+                    .is_some()
+            })
+            .await;
             assert_eq!(
                 measurement(&control.context, "sensor", "temperature:3:1001").value,
                 Some(21.0)

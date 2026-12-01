@@ -27,12 +27,33 @@ fn mixed_proxy_instance() -> Value {
 }
 
 #[test]
-fn mixed_proxy_measurements_do_not_require_an_eligible_control_path() {
-    let instance = mixed_proxy_instance();
+fn mixed_proxy_read_only_functions_do_not_require_an_eligible_control_path() {
+    let mut instance = mixed_proxy_instance();
+    let magnet: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/miot/isa-dw2hl.json"
+    ))
+    .unwrap();
+    let mut service = magnet["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|service| {
+            service["type"]
+                .as_str()
+                .unwrap()
+                .contains(":magnet-sensor:")
+        })
+        .unwrap()
+        .clone();
+    service["iid"] = json!(43);
+    instance["services"].as_array_mut().unwrap().push(service);
     let rig = Rig::custom_lights(&[("proxy.sensor", "xiaomi.light.ceil04", instance)]);
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.online.clear();
+        cloud
+            .raw_values
+            .insert(("proxy.sensor".into(), 43, 2), json!(false));
         cloud
             .raw_values
             .insert(("proxy.sensor".into(), 42, 1001), json!(21.0));
@@ -44,6 +65,12 @@ fn mixed_proxy_measurements_do_not_require_an_eligible_control_path() {
         until(|| {
             measurement(&c.context, "proxy.sensor", "temperature:42:1001").value == Some(21.0)
                 && measurement(&c.context, "proxy.sensor", "humidity:42:1008").value == Some(45.0)
+                && function(&c.context, "proxy.sensor", "contact:43:2")
+                    .snapshot()
+                    .state_sensor()
+                    .unwrap()
+                    .active
+                    == Some(true)
         })
         .await;
         let status = battery_status(&c.context, "proxy.sensor");
@@ -232,15 +259,13 @@ fn a_reliable_offline_sensor_does_not_read_or_become_available() {
     }
     block_on(rig.run(|c| async move {
         c.announce();
-        for _ in 0..500 {
-            let access_known = c.context.directory.borrow().devices["sensor"]
+        until(|| {
+            c.context.directory.borrow().devices["sensor"]
                 .cloud_access
-                .is_some();
-            if access_known {
-                break;
-            }
-            async_io::Timer::after(Duration::from_millis(10)).await;
-        }
+                .is_some()
+        })
+        .await;
+        assert!(c.cloud.lock().unwrap().property_reads.is_empty());
         let physical = c
             .context
             .physical(&DeviceKey::new("xiaomi", "sensor"))
@@ -276,8 +301,8 @@ fn prefixed_control_devices_keep_offline_blocking() {
     let dids = ["blt.outlet", "proxy.light"];
     let rig = Rig::new(true, &dids);
     block_on(rig.run(|c| async move {
-        for _ in 0..500 {
-            let known = dids.iter().all(|did| {
+        until(|| {
+            dids.iter().all(|did| {
                 c.context
                     .directory
                     .borrow()
@@ -289,12 +314,9 @@ fn prefixed_control_devices_keep_offline_blocking() {
                         .devices
                         .iter()
                         .any(|d| d.did == *did)
-            });
-            if known {
-                break;
-            }
-            async_io::Timer::after(Duration::from_millis(10)).await;
-        }
+            })
+        })
+        .await;
         c.context.update_routing("prefixed control offline probe");
         for did in dids {
             assert_eq!(

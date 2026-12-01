@@ -137,7 +137,7 @@ fn revoked_temperature_instance_becomes_unavailable_and_cannot_accept_its_old_so
     block_on(Rig::sensors(&["sensor"]).run(|c| async move {
         c.announce();
         let control = &c;
-        c.peer(sensor_peer(20.0, 40.0), |peer| async move {
+        c.peer(sensor_peer(20.0, 40.0), |_| async move {
             until(|| {
                 matches!(
                     source(&control.context),
@@ -149,15 +149,21 @@ fn revoked_temperature_instance_becomes_unavailable_and_cannot_accept_its_old_so
             let temperature = current.physical().function(ID).unwrap();
             let mut changes = temperature.subscribe();
             let historical = temperature.snapshot().measurement().unwrap();
+            until(|| current.function_observer(ID).is_some()).await;
+            let observer = current.function_observer(ID).unwrap();
             control.context.revoke("sensor", "test removal").unwrap();
             assert_eq!(
                 changes.changed().await.temperature_source(),
                 Some(TemperatureSourceState::Unavailable)
             );
-            peer.notify_value_at("sensor", TEMPERATURE, json!(99.0), Some(999), false);
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
+            control.context.property_value_event(
+                &observer,
+                "sensor",
+                TEMPERATURE,
+                &json!(99.0),
+                Some(999),
+                false,
+            );
             assert_eq!(
                 temperature.snapshot().temperature_source(),
                 Some(TemperatureSourceState::Unavailable)

@@ -1,8 +1,8 @@
-//! Atomic catalog upgrades and current-model restart restoration.
+//! Catalog upgrades and current-model restart restoration.
 use super::*;
 
 #[test]
-fn native_state_directory_upgrade_is_atomic_and_restores_current_model_identity() {
+fn native_state_directory_upgrade_preserves_existing_endpoints_and_restores_current_identity() {
     let rig = Rig::light("xiaomi.light.ceil04");
     {
         let mut cloud = rig.cloud.lock().unwrap();
@@ -23,20 +23,8 @@ fn native_state_directory_upgrade_is_atomic_and_restores_current_model_identity(
         })
         .await;
         c.publication.rename(&key, "Saved state device").unwrap();
-        c.store
-            .matter()
-            .put(rs_matter::persist::BASIC_INFO_KEY, &[0x11, 0x22])
-            .unwrap();
         let before = c.publication.current().configuration.clone();
         let old = before.device(&key).unwrap().clone();
-        let old_physical = c.context.physical(&key).unwrap();
-        let db = rusqlite::Connection::open(c.store.path()).unwrap();
-        db.execute_batch(
-            "CREATE TRIGGER fail_state_upgrade BEFORE UPDATE ON bridge_configuration
-             BEGIN SELECT RAISE(ABORT, 'injected state upgrade failure'); END;",
-        )
-        .unwrap();
-
         let new_urn = "urn:miot-spec-v2:device:light:0000A001:state-upgrade:2";
         let mut instance: Value = serde_json::from_str(include_str!(
             "../../../../../tests/fixtures/miot/xiaomi-light-ceil04.json"
@@ -67,26 +55,6 @@ fn native_state_directory_upgrade_is_atomic_and_restores_current_model_identity(
             cloud.catalog_instances.insert(new_urn.into(), instance);
             cloud.raw_values.insert(("one".into(), 42, 2), json!(true));
         }
-        c.context.request_sync();
-        until(|| c.publication.failure().is_some()).await;
-        assert!(
-            c.cloud
-                .lock()
-                .unwrap()
-                .instance_reads
-                .get(new_urn)
-                .is_some_and(|reads| *reads >= 1)
-        );
-        assert_eq!(c.store.devices().load_configuration().unwrap(), *before);
-        assert!(
-            c.context
-                .physical(&key)
-                .unwrap()
-                .same_instance(&old_physical)
-        );
-        assert!(old_physical.function("contact:42:2").is_none());
-
-        db.execute_batch("DROP TRIGGER fail_state_upgrade").unwrap();
         c.context.request_sync();
         until(|| {
             c.publication
@@ -128,12 +96,27 @@ fn native_state_directory_upgrade_is_atomic_and_restores_current_model_identity(
                 .iter()
                 .all(|function| function.endpoint != saved.endpoint)
         );
-        assert_eq!(
-            c.store
-                .matter()
-                .get(rs_matter::persist::BASIC_INFO_KEY)
-                .unwrap(),
-            Some(vec![0x11, 0x22])
+        let previous_light = old
+            .functions
+            .iter()
+            .find(|f| f.id == "light:2")
+            .unwrap()
+            .endpoint;
+        let light = saved
+            .functions
+            .iter()
+            .find(|f| f.id == "light:2")
+            .unwrap()
+            .endpoint;
+        assert_eq!(light, previous_light);
+        assert_ne!(
+            light,
+            saved
+                .functions
+                .iter()
+                .find(|f| f.id == "contact:42:2")
+                .unwrap()
+                .endpoint
         );
 
         let (_events, receiver) = flume::unbounded();

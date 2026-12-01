@@ -40,6 +40,65 @@ fn native_state_initial_reads_and_local_notifications_are_read_only() {
 }
 
 #[test]
+fn invalid_state_values_preserve_the_last_observation_and_report_failed_reads() {
+    for (make_rig, id, binding, valid, invalid) in [
+        (
+            contact_rig as fn() -> Rig,
+            "contact:2:2",
+            CONTACT,
+            json!(false),
+            json!(42),
+        ),
+        (motion_rig, "motion:2:1024", DURATION, json!(0), json!(-1)),
+        (
+            occupancy_rig,
+            "occupancy:2:1",
+            OCCUPANCY,
+            json!(1),
+            json!(100),
+        ),
+    ] {
+        block_on(make_rig().run(|c| async move {
+            c.announce();
+            let peer = Rc::new(Peer::default());
+            peer.value("one", binding, valid.clone());
+            let control = &c;
+            c.peer(peer, |peer| async move {
+                settled(control, id, binding).await;
+                peer.notify_value_at("one", binding, valid, Some(200), false);
+                until(|| state(control, id).source_time == Some(200)).await;
+                let known = state(control, id);
+                assert_eq!(known.active, Some(true), "{id}");
+                let device = work(control);
+                let observer = device.function_observer(id).unwrap();
+                control.context.property_value_event(
+                    &observer,
+                    "one",
+                    binding,
+                    &invalid,
+                    Some(201),
+                    false,
+                );
+                assert_eq!(state(control, id), known, "{id}");
+
+                peer.value("one", binding, invalid);
+                device.refresh_property(id, binding);
+                until(|| {
+                    device
+                        .refresh
+                        .borrow()
+                        .property_problem(id, binding)
+                        .is_some()
+                })
+                .await;
+                assert_eq!(state(control, id), known, "{id}");
+            })
+            .await;
+        }));
+    }
+}
+
+#[test]
 fn native_motion_events_and_polled_duration_share_state_without_event_illuminance() {
     block_on(motion_rig().run(|c| async move {
         c.announce();
@@ -81,6 +140,8 @@ fn native_motion_events_and_polled_duration_share_state_without_event_illuminanc
                 .await;
                 assert_eq!(state(control, "motion:2:1024").active, Some(false));
             }
+            event(&peer, false, Some(53));
+            until(|| state(control, "motion:2:1024").active == Some(true)).await;
             let before = reads(&peer, DURATION);
             control.clock.advance(Duration::from_secs(61));
             until(|| reads(&peer, DURATION) > before).await;
@@ -167,17 +228,13 @@ fn native_state_first_read_failure_stays_unknown_without_blocking_notification_r
             .await;
             assert_eq!(state(control, "contact:2:2").active, None);
             assert_eq!(state(control, "contact:2:2").input, None);
+            assert_eq!(state(control, "contact:2:2").source_time, None);
+            assert_eq!(state(control, "contact:2:2").received_at, None);
             peer.notify_value("one", CONTACT, json!(false), false);
             until(|| state(control, "contact:2:2").active == Some(true)).await;
             let known = state(control, "contact:2:2");
             work(control).refresh_property("contact:2:2", CONTACT);
-            until(|| {
-                !work(control)
-                    .refresh
-                    .borrow()
-                    .contains("contact:2:2", CONTACT)
-            })
-            .await;
+            exhaust_read_retries(&control.clock, &work(control), "contact:2:2", CONTACT).await;
             assert_eq!(state(control, "contact:2:2"), known);
         })
         .await;

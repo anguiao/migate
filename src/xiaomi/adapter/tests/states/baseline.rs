@@ -129,9 +129,12 @@ fn native_state_notification_in_the_suback_batch_establishes_the_baseline_withou
             peer.notify_value_at("one", CONTACT, json!(false), Some(101), false);
             until(|| state(control, "contact:2:2").source_time == Some(101)).await;
             ready(control, "contact:2:2").await;
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
+            assert!(
+                !work(control)
+                    .refresh
+                    .borrow()
+                    .contains("contact:2:2", CONTACT)
+            );
             assert_eq!(reads(&peer, CONTACT), before);
             assert_eq!(state(control, "contact:2:2").active, Some(true));
         })
@@ -225,9 +228,12 @@ fn native_cloud_unknown_notification_in_the_suback_batch_is_a_complete_baseline(
             until(|| state(&c, "occupancy:2:1").input == Some(StateInput::Property(json!(2))))
                 .await;
             cloud_ready(&c, "occupancy:2:1").await;
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
+            assert!(
+                !work(&c)
+                    .refresh
+                    .borrow()
+                    .contains("occupancy:2:1", OCCUPANCY)
+            );
             assert_eq!(state(&c, "occupancy:2:1").active, None);
             assert_eq!(cloud_reads(&c, OCCUPANCY), before);
         })

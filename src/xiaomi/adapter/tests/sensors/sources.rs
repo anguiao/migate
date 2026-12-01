@@ -13,10 +13,15 @@ fn one_failed_measurement_subscription_keeps_other_measurements_live() {
             .insert(("sensor".into(), HUMIDITY.siid, HUMIDITY.piid));
         let control = &c;
         c.peer(peer, |peer| async move {
-            until(|| peer.count("subscribe", "sensor", 3) >= 2).await;
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
+            let device = work(&control.context, "sensor");
+            until(|| {
+                device.function_observer("temperature:3:1001").is_some()
+                    && device
+                        .function_subscription_problem("humidity:3:1008")
+                        .is_some()
+            })
+            .await;
+            assert!(device.function_observer("humidity:3:1008").is_none());
             assert_eq!(
                 battery_status(&control.context, "sensor").notification_source,
                 Some(PathKind::Local)
@@ -70,6 +75,9 @@ fn measurement_notification_sources_switch_and_recover_independently() {
                         && work(&control.context, "sensor").test_local_exhausted()
                 })
                 .await;
+                let old_cloud = work(&control.context, "sensor")
+                    .function_observer("humidity:3:1008")
+                    .unwrap();
                 assert_cloud_subscription_fallback(control, "sensor", "humidity:3:1008", HUMIDITY)
                     .await;
                 peer.value("sensor", TEMPERATURE, json!(22.0));
@@ -105,15 +113,19 @@ fn measurement_notification_sources_switch_and_recover_independently() {
                 })
                 .await;
                 peer.value("sensor", HUMIDITY, json!(47.0));
-                cloud.property_at("sensor", 3, 1008, json!(90.0));
                 peer.notify_value_at("sensor", HUMIDITY, json!(47.0), Some(101), false);
                 until(|| {
                     measurement(&control.context, "sensor", "humidity:3:1008").value == Some(47.0)
                 })
                 .await;
-                for _ in 0..30 {
-                    future::yield_now().await;
-                }
+                control.context.property_value_event(
+                    &old_cloud,
+                    "sensor",
+                    HUMIDITY,
+                    &json!(90.0),
+                    Some(102),
+                    false,
+                );
                 assert_eq!(
                     measurement(&control.context, "sensor", "humidity:3:1008").value,
                     Some(47.0)
@@ -298,24 +310,42 @@ fn losing_the_notification_path_retains_readings_and_recovers() {
 }
 
 #[test]
-fn a_retired_or_old_source_cannot_update_sensor_state() {
+fn a_retired_source_cannot_update_measurements_or_battery() {
     block_on(Rig::sensors(&["sensor"]).run(|c| async move {
         c.announce();
         let peer = sensor_peer(20.0, 40.0);
+        peer.value("sensor", BATTERY, json!(55));
         let control = &c;
-        c.peer(peer, |peer| async move {
+        c.peer(peer, |_| async move {
             until(|| {
                 measurement(&control.context, "sensor", "temperature:3:1001").value == Some(20.0)
                     && measurement(&control.context, "sensor", "humidity:3:1008").value
                         == Some(40.0)
             })
             .await;
-            work(&control.context, "sensor").retire();
-            peer.notify_value_at("sensor", TEMPERATURE, json!(99.0), Some(999), false);
-            peer.notify_value_at("sensor", HUMIDITY, json!(99.0), Some(999), false);
-            for _ in 0..50 {
-                future::yield_now().await;
+            let device = work(&control.context, "sensor");
+            until(|| {
+                device.test_local_subscribed_contains(BATTERY)
+                    && device.function_observer("humidity:3:1008").is_some()
+                    && battery(&control.context, "sensor").and_then(|b| b.value) == Some(55.0)
+            })
+            .await;
+            let observer = device.function_observer("humidity:3:1008").unwrap();
+            device.retire();
+            for binding in [TEMPERATURE, HUMIDITY, BATTERY] {
+                control.context.property_value_event(
+                    &observer,
+                    "sensor",
+                    binding,
+                    &json!(99),
+                    Some(999),
+                    false,
+                );
             }
+            assert_eq!(
+                battery(&control.context, "sensor").and_then(|b| b.value),
+                Some(55.0)
+            );
             assert_eq!(
                 measurement(&control.context, "sensor", "temperature:3:1001").value,
                 Some(20.0)
