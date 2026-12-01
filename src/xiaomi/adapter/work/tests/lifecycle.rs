@@ -215,3 +215,22 @@ fn a_retained_state_can_seed_unknown_without_satisfying_a_pending_baseline() {
     );
     assert!(!device.refresh.borrow().contains(id, binding));
 }
+
+#[test]
+fn numeric_outlet_refresh_trigger_is_ignored() {
+    let work = device(
+        "cuco.plug.cp7pd",
+        include_str!("../../../../../tests/fixtures/miot/cuco-cp7pd.json"),
+    );
+    let trigger = work.native.device().refresh_trigger().unwrap();
+    work.notify_value_at(trigger, &json!(42), None, false, false, 1);
+    assert!(work.refresh.borrow().snapshot().pending.is_empty());
+    work.notify_value_at(trigger, &json!(true), None, false, false, 2);
+    for item in work.native.device().functions() {
+        assert!(
+            work.refresh
+                .borrow()
+                .contains(item.id(), item.power().unwrap())
+        );
+    }
+}

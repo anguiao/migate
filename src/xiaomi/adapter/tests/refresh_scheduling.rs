@@ -169,30 +169,6 @@ fn periodic_hub_reads_are_bounded_fair_and_yield_to_command_feedback() {
 }
 
 #[test]
-fn numeric_outlet_refresh_trigger_is_ignored() {
-    block_on(Rig::new(true, &["multi"]).run(|c| async move {
-        c.announce();
-        let control = &c;
-        c.peer(Rc::new(Peer::default()), |peer| async move {
-            initialized(control, &peer, &["multi"]).await;
-            let before = peer.count("get", "multi", 0);
-            peer.notify_value(
-                "multi",
-                crate::xiaomi::capability::PropertyBinding { siid: 2, piid: 1 },
-                json!(42),
-                false,
-            );
-            let outlet = function(&control.context, "multi", "outlet:4");
-            peer.notify("multi", 4, true);
-            until(|| outlet.snapshot().power() == Some(Power::On)).await;
-            async_io::Timer::after(Duration::from_millis(50)).await;
-            assert_eq!(peer.count("get", "multi", 0), before);
-        })
-        .await;
-    }));
-}
-
-#[test]
 fn refresh_rounds_wait_for_every_did_and_trigger_bursts_keep_the_pending_deadline() {
     block_on(manual_rig(&["one", "multi"]).run(|c| async move {
         c.announce();
@@ -450,6 +426,27 @@ fn removal_and_disconnect_cancel_pending_rounds_and_property_backoff() {
                 c.clock.advance(Duration::from_secs(3));
                 settle_wire().await;
                 assert!(c.context.hub.borrow().session().is_none());
+                let work = c.context.directory.borrow().devices["multi"]
+                    .work
+                    .clone()
+                    .unwrap();
+                assert!(work.refresh.borrow().snapshot().inflight.is_empty());
+                advance_to(&c.clock, Duration::from_millis(6200)).await;
+                let control = &c;
+                c.peer(Rc::new(Peer::default()), |peer| async move {
+                    control
+                        .clock
+                        .automatic
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    initialized(control, &peer, &["one", "multi"]).await;
+                    assert!(
+                        work.refresh
+                            .borrow()
+                            .property_problem("outlet:3", work.binding("outlet:3"))
+                            .is_none()
+                    );
+                })
+                .await;
                 assert_eq!(observing.count("get", "multi", 0), 1);
             }
         }));
