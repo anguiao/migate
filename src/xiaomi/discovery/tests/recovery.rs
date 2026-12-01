@@ -86,20 +86,24 @@ fn rediscovery_clears_long_lived_cache_after_address_expiry_and_keeps_driver_run
                 .recv_timeout(Duration::from_secs(1))
                 .unwrap()
         };
+        let mut running = std::pin::pin!(driver.run());
+        socket
+            .send_to(&announcement(8883), (Ipv4Addr::LOCALHOST, port))
+            .unwrap();
         future::or(
-            async { panic!("discovery stopped: {:?}", driver.run().await) },
+            async { panic!("discovery stopped: {:?}", running.as_mut().await) },
+            until("initial resolution", || {
+                !discovery.snapshot().gateways.is_empty()
+            }),
+        )
+        .await;
+        discovery.rediscover("0000000000000007");
+        assert!(future::poll_once(running.as_mut()).await.is_none());
+        assert_eq!(discovery.snapshot().gateways.len(), 1);
+        assert_eq!(read_metrics()["cached-ptr"], 1);
+        future::or(
+            async { panic!("discovery stopped: {:?}", running.as_mut().await) },
             async {
-                socket
-                    .send_to(&announcement(8883), (Ipv4Addr::LOCALHOST, port))
-                    .unwrap();
-                until("initial resolution", || {
-                    !discovery.snapshot().gateways.is_empty()
-                })
-                .await;
-                discovery.rediscover("0000000000000007");
-                Timer::after(Duration::from_millis(20)).await;
-                assert_eq!(discovery.snapshot().gateways.len(), 1);
-                assert_eq!(read_metrics()["cached-ptr"], 1);
                 until("address expiry", || {
                     discovery.snapshot().gateways.is_empty()
                 })
