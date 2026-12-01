@@ -11,6 +11,10 @@ fn curtain_local_commands_write_one_quantized_property_without_refresh() {
         let control = &c;
         c.peer(peer(), |peer| async move {
             settled(control).await;
+            control
+                .clock
+                .automatic
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             let function = function(&control.context, "one", "curtain:2");
             let before = function.snapshot();
             let reads = peer.count("get", "one", 0);
@@ -39,9 +43,11 @@ fn curtain_local_commands_write_one_quantized_property_without_refresh() {
                 .accepted()
                 .await
                 .unwrap();
-            for _ in 0..20 {
-                future::yield_now().await;
-            }
+            assert!(
+                [STATUS, CURRENT, TARGET]
+                    .iter()
+                    .all(|b| !work(control).refresh.borrow().contains("curtain:2", *b))
+            );
             let writes = peer
                 .state
                 .borrow()
@@ -106,6 +112,9 @@ fn curtain_cloud_commands_write_single_values_and_retain_the_request_in_diagnost
     block_on(rig.run(|c| async move {
         future::or(cloud.run(&listener), async {
             settled(&c).await;
+            c.clock
+                .automatic
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             let function = function(&c.context, "one", "curtain:2");
             let before = function.snapshot();
             assert_eq!(function.matter_curtain().1, Some(25));
@@ -116,9 +125,11 @@ fn curtain_cloud_commands_write_single_values_and_retain_the_request_in_diagnost
                 .accepted()
                 .await
                 .unwrap();
-            for _ in 0..20 {
-                future::yield_now().await;
-            }
+            assert!(
+                [STATUS, CURRENT, TARGET]
+                    .iter()
+                    .all(|b| !work(&c).refresh.borrow().contains("curtain:2", *b))
+            );
             let writes = c.cloud.lock().unwrap().numeric_writes.clone();
             assert_eq!(writes.len(), 1);
             assert_eq!(writes[0].0.len(), 1);
@@ -472,6 +483,10 @@ fn rejected_curtain_write_does_not_request_a_one_shot_read() {
                     })
             })
             .await;
+            control
+                .clock
+                .automatic
+                .store(false, std::sync::atomic::Ordering::Relaxed);
             peer.state.borrow_mut().hold_writes = true;
             let before = peer.count("get", "one", 0);
             let action = function(&control.context, "one", "curtain:2")
@@ -484,8 +499,15 @@ fn rejected_curtain_write_does_not_request_a_one_shot_read() {
                 json!({"result":[{"did":"one","siid":2,"piid":4,"code":-704}]}),
             )
             .await;
-            assert!(action.accepted().await.is_err());
-            async_io::Timer::after(Duration::from_millis(100)).await;
+            assert!(matches!(
+                action.accepted().await,
+                Err(crate::device::CommandError::Rejected(_))
+            ));
+            assert!(
+                [STATUS, CURRENT, TARGET]
+                    .iter()
+                    .all(|b| !work(control).refresh.borrow().contains("curtain:2", *b))
+            );
             assert_eq!(peer.count("get", "one", 0), before);
             let last = control.context.diagnostics().devices[0].commands[0]
                 .last

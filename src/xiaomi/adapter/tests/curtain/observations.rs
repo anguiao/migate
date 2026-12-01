@@ -151,15 +151,26 @@ fn local_curtain_reads_and_subscribes_only_the_three_reported_properties() {
                     siid: 2,
                     piid: 1
                 })));
-            let reads = peer
-                .state
-                .borrow()
-                .seen
-                .iter()
-                .filter(|(op, _)| op == "get")
-                .map(|(_, value)| value["piid"].as_u64().unwrap())
-                .collect::<Vec<_>>();
-            assert!(reads.iter().all(|piid| [2, 3, 4].contains(piid)));
+            for operation in ["get", "subscribe"] {
+                let properties = peer
+                    .state
+                    .borrow()
+                    .seen
+                    .iter()
+                    .filter(|(op, value)| op == operation && value["did"] == "one")
+                    .map(|(_, value)| {
+                        (
+                            value["siid"].as_u64().unwrap(),
+                            value["piid"].as_u64().unwrap(),
+                        )
+                    })
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(
+                    properties,
+                    BTreeSet::from([(2, 2), (2, 3), (2, 4)]),
+                    "{operation}"
+                );
+            }
             peer.notify_value_at("one", CURRENT, json!(38), Some(90), false);
             until(|| curtain(control).current_position.value == Some(38)).await;
             let snapshot = curtain(control);

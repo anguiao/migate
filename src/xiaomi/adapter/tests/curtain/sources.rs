@@ -137,7 +137,7 @@ fn curtain_disconnect_and_retirement_keep_observations_and_recovery_reads_all_pr
         replacement.value("one", CURRENT, json!(55));
         replacement.value("one", TARGET, json!(60));
         let control = &c;
-        c.peer(replacement, |peer| async move {
+        c.peer(replacement, |_| async move {
             until(|| {
                 curtain(control).current_position.value == Some(55)
                     && curtain(control).target_position.value == Some(60)
@@ -162,11 +162,16 @@ fn curtain_disconnect_and_retirement_keep_observations_and_recovery_reads_all_pr
             );
             assert_eq!(curtain(control), observed);
             let old = work(control);
+            let current = old.function_observer("curtain:2").unwrap();
             old.retire();
-            peer.notify_value_at("one", CURRENT, json!(99), Some(999), false);
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
+            control.context.property_value_event(
+                &current,
+                "one",
+                CURRENT,
+                &json!(99),
+                Some(999),
+                false,
+            );
             assert_eq!(curtain(control), observed);
         })
         .await;
@@ -219,7 +224,31 @@ fn curtain_notification_and_read_routes_switch_independently() {
                 until(|| curtain(control).current_position.value == Some(41)).await;
                 peer.release_property("one", CURRENT, json!({"value": 10}))
                     .await;
-                peer.notify_value_at("one", CURRENT, json!(99), Some(999), false);
+                until(|| {
+                    !work(control)
+                        .refresh
+                        .borrow()
+                        .contains("curtain:2", CURRENT)
+                })
+                .await;
+                let local = NotificationSource::Local(
+                    control
+                        .context
+                        .hub
+                        .borrow()
+                        .session()
+                        .unwrap()
+                        .handle
+                        .clone(),
+                );
+                control.context.property_value_event(
+                    &local,
+                    "one",
+                    CURRENT,
+                    &json!(99),
+                    Some(999),
+                    false,
+                );
                 cloud.property_at("one", 2, 2, json!(1));
                 until(|| curtain(control).status.value == Some(CurtainMotion::Closing)).await;
                 assert_eq!(curtain(control).current_position.value, Some(41));

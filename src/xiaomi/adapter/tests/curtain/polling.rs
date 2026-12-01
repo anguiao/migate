@@ -88,6 +88,16 @@ fn cloud_poll_rate_limit_backs_off_without_disabling_cloud_control() {
                 c.context.diagnostics().devices[0].selected_control,
                 Some(PathKind::Cloud)
             );
+            function(&c.context, "one", "curtain:2")
+                .begin_curtain(crate::device::CurtainCommand::Target(42.0))
+                .unwrap()
+                .accepted()
+                .await
+                .unwrap();
+            assert_eq!(
+                c.cloud.lock().unwrap().numeric_writes.last().unwrap().0[0]["value"],
+                json!(42)
+            );
             cloud.property_at("one", CURRENT.siid, CURRENT.piid, json!(48));
             until(|| curtain(&c).current_position.value == Some(48)).await;
             assert!(work(&c).function_observer("curtain:2").is_some());

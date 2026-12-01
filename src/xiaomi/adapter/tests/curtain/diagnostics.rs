@@ -17,17 +17,23 @@ fn terminal_lists_each_curtain_value_source_and_subscription() {
             until(|| curtain(control).current_position.source_time == Some(201)).await;
             for command in ["list", "status one"] {
                 let text = terminal(control, command).await;
-                for expected in [
-                    "Current position: 38%",
-                    "Target position: 80%",
-                    "Status: opening",
-                    "upstream time 201",
-                    "received at",
-                    "observation source hub",
-                    "property 2.3",
-                    "hub subscription ready",
+                for (label, property) in [
+                    ("Current position: 38%", "property 2.3"),
+                    ("Target position: 80%", "property 2.4"),
+                    ("Status: opening", "property 2.2"),
                 ] {
-                    assert!(text.contains(expected), "missing {expected}: {text}");
+                    let line = text.lines().find(|line| line.contains(label)).unwrap();
+                    for expected in [
+                        property,
+                        "received at",
+                        "observation source hub",
+                        "hub subscription ready",
+                    ] {
+                        assert!(line.contains(expected), "missing {expected}: {line}");
+                    }
+                    if property == "property 2.3" {
+                        assert!(line.contains("upstream time 201"), "{line}");
+                    }
                 }
             }
             for command in ["on one curtain:2", "off one curtain:2"] {

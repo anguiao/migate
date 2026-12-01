@@ -89,6 +89,9 @@ fn in_flight_baselines_keep_a_new_notification_and_other_readings() {
             })
             .await;
             assert_eq!(curtain(&c).current_position.value, Some(64));
+            let batches = &c.cloud.lock().unwrap().read_batches[before..];
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].len(), 3);
             assert_eq!(curtain(&c).current_position.source_time, Some(701));
         })
         .await;
@@ -139,6 +142,7 @@ fn invalid_batch_keeps_only_uniquely_matched_properties() {
         future::or(cloud.run(&listener), async {
             settled(&c).await;
             c.clock.automatic.store(false, Ordering::Relaxed);
+            let before = c.cloud.lock().unwrap().read_batches.len();
             c.cloud.lock().unwrap().read_results = Some(vec![
                 json!({"did":"one","siid":2,"piid":2,"code":0,"value":1}),
                 json!({"did":"one","siid":2,"piid":3,"code":0,"value":44}),
@@ -167,6 +171,9 @@ fn invalid_batch_keeps_only_uniquely_matched_properties() {
                         .is_some()
             })
             .await;
+            let batches = &c.cloud.lock().unwrap().read_batches[before..];
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].len(), 3);
             assert_eq!(curtain(&c).current_position.value, Some(25));
             assert_eq!(curtain(&c).target_position.value, Some(75));
             assert!(
