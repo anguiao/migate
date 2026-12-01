@@ -399,3 +399,41 @@ fn gray_rgb_hue_selection_survives_a_temperature_mode_round_trip() {
     });
     assert_eq!(clock.now(), 0);
 }
+
+#[test]
+fn an_external_rgb_change_versions_and_reports_the_hs_attributes() {
+    let (light, function, mut receiver, _) = light_fixture(true);
+    function
+        .observe_light(LightPatch {
+            power: Some(true),
+            color: Some(Rgb {
+                red: 255,
+                green: 0,
+                blue: 0,
+            }),
+            mode: Some(LightMode::Rgb),
+            ..Default::default()
+        })
+        .unwrap();
+    collect_reports(&light);
+    let version = light.report.color_version.get();
+    function
+        .observe_light(LightPatch {
+            color: Some(Rgb {
+                red: 127,
+                green: 255,
+                blue: 127,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    light.sync_versions();
+    assert_ne!(light.report.color_version.get(), version);
+    let mut changes = collect_reports(&light);
+    changes.sort_unstable();
+    assert_eq!(changes, [(0x300, 0), (0x300, 1), (0x300, 3), (0x300, 4)]);
+    let (hue, saturation) = light.refresh().encoded_hs().unwrap();
+    assert!(hue.abs_diff(85) <= 1);
+    assert!(saturation.abs_diff(127) <= 1);
+    assert!(block_on(poll_once(receiver.next_operation())).is_none());
+}

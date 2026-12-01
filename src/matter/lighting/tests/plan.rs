@@ -165,6 +165,7 @@ fn options_gate_ignored_commands_but_invalid_bits_fail_before_ignoring() {
         .unwrap(),
         Plan::Execute(_)
     ));
+    settings.level_options = 1;
     assert!(matches!(
         planner::move_to_level(
             60,
@@ -221,6 +222,7 @@ fn options_gate_ignored_commands_but_invalid_bits_fail_before_ignoring() {
         .unwrap(),
         Plan::Execute(_)
     ));
+    settings.color_options = 0;
     assert_eq!(
         planner::stop_move_step(options(2, 0), &input(profile, settings, state)).unwrap_err(),
         PlanError::Constraint
@@ -235,7 +237,7 @@ fn options_gate_ignored_commands_but_invalid_bits_fail_before_ignoring() {
 #[test]
 fn on_level_presets_and_repeated_power_keep_the_existing_level() {
     let settings = Settings {
-        on_level: Some(1),
+        on_level: Some(128),
         ..Settings::default()
     };
     let profile = profile(false);
@@ -252,7 +254,7 @@ fn on_level_presets_and_repeated_power_keep_the_existing_level() {
         panic!("expected an on-level preset")
     };
     assert_eq!(power.final_frame, Some(true));
-    assert_eq!(task.frame(0), (1, true), "the preset is constant");
+    assert_eq!(task.frame(0), (128, true), "the preset is constant");
     assert!(matches!(
         planner::power(
             crate::device::Command::On,
@@ -316,19 +318,14 @@ fn ct_targets_clamp_to_published_bounds_and_validate_required_ranges() {
         panic!("expected a temperature execution")
     };
     assert_eq!((start, target, transition_ms), (200, 154, 0));
-    assert_eq!(
-        planner::move_to_color_temperature(
-            100,
-            0,
-            options(0, 0),
-            &Input {
-                profile: LightProfile::Dimmable,
-                ..input
-            }
-        )
-        .unwrap_err(),
-        PlanError::InvalidState
-    );
+    let Plan::Execute(ActionPlan {
+        task: Task::Color(color::Task::TemperatureMoveTo { target, .. }),
+        ..
+    }) = planner::move_to_color_temperature(500, 0, options(0, 0), &input).unwrap()
+    else {
+        panic!("expected a temperature execution");
+    };
+    assert_eq!(target, 370);
     assert_eq!(
         planner::move_to_color_temperature(0xffff, 0, options(0, 0), &input).unwrap_err(),
         PlanError::Constraint

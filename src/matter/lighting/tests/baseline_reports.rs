@@ -62,9 +62,9 @@ fn observed_zero_is_known_minimum_without_changing_power_and_relative_start() {
 }
 
 #[test]
-fn color_quiet_reports_ignore_unrelated_unknown_caches_and_remaining_time_changes_version() {
-    for rgb in [false, true] {
-        let (light, function, mut receiver, clock) = light_fixture(rgb);
+fn color_quiet_reports_ignore_unrelated_unknown_caches() {
+    for (extended, rgb) in [(false, false), (true, false), (true, true)] {
+        let (light, function, mut receiver, clock) = light_fixture(extended);
         let patch = if rgb {
             LightPatch {
                 color: Some(Rgb {
@@ -139,36 +139,59 @@ fn color_quiet_reports_ignore_unrelated_unknown_caches_and_remaining_time_change
                 })
                 .collect();
             attributes.sort_unstable();
-            assert_eq!(attributes, if rgb { vec![0, 1, 3, 4] } else { vec![7] });
-        });
-        // A long CT trajectory whose first tick still rounds to the current
-        // value advances RemainingTime's DataVersion without a quiet report.
-        let action = light
-            .begin(action_plan(
-                LightingTask::Color(ColorTask::TemperatureMoveTo {
-                    start: 200,
-                    target: 201,
-                    transition_ms: 10000,
-                }),
-                None,
-            ))
-            .unwrap();
-        block_on(async {
-            accept(&function, frame(&mut receiver).await);
-            action.accepted().await.unwrap();
-            collect_reports(&light);
-            let old = light.report.color_version.get();
-            assert_eq!(light.remaining_time(LightDimension::Color), 100);
-
-            clock.set(1100);
-            light.advance();
-            assert!(poll_once(receiver.next_operation()).await.is_none());
-            assert_eq!(light.remaining_time(LightDimension::Color), 99);
-            light.sync_versions();
-            assert_ne!(light.report.color_version.get(), old);
-            assert!(collect_reports(&light).is_empty());
+            assert_eq!(
+                attributes,
+                if rgb {
+                    vec![0, 1, 3, 4]
+                } else if extended {
+                    vec![0, 1, 3, 4, 7]
+                } else {
+                    vec![7]
+                }
+            );
         });
     }
+}
+
+#[test]
+fn remaining_time_advances_the_version_without_a_color_frame_or_quiet_report() {
+    let (light, function, mut receiver, clock) = light_fixture(false);
+    function
+        .observe_light(LightPatch {
+            power: Some(true),
+            mode: Some(LightMode::Temperature),
+            temperature_kelvin: Some(5000),
+            ..Default::default()
+        })
+        .unwrap();
+    collect_reports(&light);
+    // A long CT trajectory whose first tick still rounds to the current
+    // value advances RemainingTime's DataVersion without a quiet report.
+    let action = light
+        .begin(action_plan(
+            LightingTask::Color(ColorTask::TemperatureMoveTo {
+                start: 200,
+                target: 201,
+                transition_ms: 10000,
+            }),
+            None,
+        ))
+        .unwrap();
+    block_on(async {
+        accept(&function, frame(&mut receiver).await);
+        action.accepted().await.unwrap();
+        collect_reports(&light);
+        let old = light.report.color_version.get();
+        assert_eq!(light.remaining_time(LightDimension::Color), 100);
+
+        clock.set(100);
+        light.advance();
+        assert!(poll_once(receiver.next_operation()).await.is_none());
+        assert_eq!(light.remaining_time(LightDimension::Color), 99);
+        light.sync_versions();
+        assert_ne!(light.report.color_version.get(), old);
+        assert!(collect_reports(&light).is_empty());
+    });
 }
 
 #[test]

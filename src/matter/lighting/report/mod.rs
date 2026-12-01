@@ -35,14 +35,14 @@ impl Projection {
 
 /// Quiet-report state adapted from rs-matter 0.4.1 Level/Color RemainingTime.
 #[derive(Default)]
-pub(super) struct RemainingTime {
-    pub(super) value: u16,
+struct RemainingTime {
+    value: u16,
     short_transition: bool,
 }
 impl RemainingTime {
     // Adapted from LevelControlState::write_remaining_time_quietly and
     // ColorControlState::write_remaining_time_quietly; saturation avoids wrap.
-    pub(super) fn write(&mut self, millis: u64, start: bool, maximum: u16) -> bool {
+    fn write(&mut self, millis: u64, start: bool, maximum: u16) -> bool {
         // Matter 1.6 Level §1.6.6.3 / Color §3.2.7.4 suppress RemainingTime
         // reports for an entire transition shorter than one second. A longer
         // transition keeps its end/Stop report even when the remainder is short.
@@ -409,3 +409,6 @@ impl Report {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

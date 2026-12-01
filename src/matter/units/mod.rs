@@ -128,3 +128,6 @@ pub(crate) fn illuminance_matter_bounds(range: MeasurementRange) -> Option<(u16,
     let max = illuminance_matter_value(range.max())?;
     (min >= 1 && min < max).then_some((min, max))
 }
+
+#[cfg(test)]
+mod tests;

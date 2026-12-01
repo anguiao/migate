@@ -162,8 +162,10 @@ fn ct_commands_preserve_mired_interpolation_clipping_and_boundary_rate() {
         );
         assert!(poll_once(invoke.as_mut()).await.is_none());
         let request = frame(&mut receiver).await;
+        assert!(!request.final_frame);
         accept(&function, request);
         invoke.await.unwrap();
+        assert_eq!(handler.remaining_time(&ctx).await.unwrap(), 50);
         clock.set(clock.now() + 5000);
         light.advance();
         let request = frame(&mut receiver).await;
@@ -221,13 +223,16 @@ fn ordinary_onoff_honors_on_level_and_repeated_off_cancels_without_reapplying_pr
             ..Default::default()
         })
         .unwrap();
-    light.on_level.set(Some(1));
+    light.on_level.set(Some(128));
     block_on(async {
         let mut on = pin!(light.power(Command::On));
         assert!(poll_once(on.as_mut()).await.is_none());
         let request = frame(&mut receiver).await;
         assert_eq!(request.target.power(), Some(true));
-        assert_eq!(request.target.brightness_percent(), Some(1.0));
+        assert_eq!(
+            request.target.brightness_percent(),
+            Some(crate::matter::units::brightness_from_level(128))
+        );
         accept(&function, request);
         on.await.unwrap();
         function
@@ -240,6 +245,7 @@ fn ordinary_onoff_honors_on_level_and_repeated_off_cancels_without_reapplying_pr
         assert!(poll_once(repeated.as_mut()).await.is_none());
         match receiver.next_operation().await.unwrap() {
             DeviceRequest::Power(request) => {
+                assert!(request.target);
                 request.accept().unwrap();
             }
             _ => panic!("repeated on reapplied preset"),
@@ -277,6 +283,7 @@ fn ordinary_onoff_honors_on_level_and_repeated_off_cancels_without_reapplying_pr
         assert!(!function.light_action_current(old.token()));
         match receiver.next_operation().await.unwrap() {
             DeviceRequest::Power(request) => {
+                assert!(!request.target);
                 request.accept().unwrap();
             }
             _ => panic!("repeated off reapplied preset"),
@@ -297,6 +304,7 @@ fn ordinary_onoff_honors_on_level_and_repeated_off_cancels_without_reapplying_pr
         assert!(poll_once(off.as_mut()).await.is_none());
         match receiver.next_operation().await.unwrap() {
             DeviceRequest::Power(request) => {
+                assert!(!request.target);
                 request.accept().unwrap();
             }
             _ => panic!("null on level changed brightness"),
@@ -496,18 +504,27 @@ fn ignored_ct_step_still_validates_required_bounds_before_success() {
         ))
         .unwrap();
     block_on(async {
-        for bytes in [
-            &[
-                0x15, 0x24, 0, 1, 0x25, 1, 1, 0, 0x25, 2, 0, 0, 0x24, 5, 0, 0x24, 6, 0, 0x18,
-            ][..],
-            &[
-                0x15, 0x24, 0, 1, 0x25, 1, 1, 0, 0x25, 2, 0, 0, 0x29, 3, 0x25, 4, 0, 0, 0x24, 5, 0,
-                0x24, 6, 0, 0x18,
-            ][..],
-            &[
-                0x15, 0x24, 0, 1, 0x25, 1, 1, 0, 0x25, 2, 0, 0, 0x25, 3, 0, 0, 0x25, 4, 0, 255,
-                0x24, 5, 0, 0x24, 6, 0, 0x18,
-            ][..],
+        for (bytes, expected) in [
+            (
+                &[
+                    0x15, 0x24, 0, 1, 0x25, 1, 1, 0, 0x25, 2, 0, 0, 0x24, 5, 0, 0x24, 6, 0, 0x18,
+                ][..],
+                None,
+            ),
+            (
+                &[
+                    0x15, 0x24, 0, 1, 0x25, 1, 1, 0, 0x25, 2, 0, 0, 0x29, 3, 0x25, 4, 0, 0, 0x24,
+                    5, 0, 0x24, 6, 0, 0x18,
+                ][..],
+                None,
+            ),
+            (
+                &[
+                    0x15, 0x24, 0, 1, 0x25, 1, 1, 0, 0x25, 2, 0, 0, 0x25, 3, 0, 0, 0x25, 4, 0, 255,
+                    0x24, 5, 0, 0x24, 6, 0, 0x18,
+                ][..],
+                Some(ErrorCode::ConstraintError),
+            ),
         ] {
             let result = ColorHandler::<false>(&light)
                 .handle_step_color_temperature(
@@ -515,7 +532,10 @@ fn ignored_ct_step_still_validates_required_bounds_before_success() {
                     c::StepColorTemperatureRequest::new(TLVElement::new(bytes)),
                 )
                 .await;
-            assert!(result.is_err());
+            let error = result.unwrap_err();
+            if let Some(expected) = expected {
+                assert_eq!(error.code(), expected);
+            }
             assert!(function.light_action_current(action.token()));
         }
         let bytes = [

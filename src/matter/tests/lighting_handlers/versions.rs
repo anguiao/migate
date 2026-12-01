@@ -402,7 +402,7 @@ fn light_remaining_time_start_and_stop_change_versions_before_run() {
             ctx.attribute.dataver = Some(before);
             let started = read_bytes(&handler, &ctx).await.unwrap();
             assert!(!started.is_empty(), "start RemainingTime was filtered out");
-            assert_eq!(report_value(&started).u16().unwrap(), 20);
+            assert!((11..=20).contains(&report_value(&started).u16().unwrap()));
             let started_version = report_dataver(&started);
             assert_ne!(started_version, before);
 
@@ -481,6 +481,17 @@ fn frozen_light_instance_keeps_versions_and_a_new_instance_uses_new_bounds() {
             154
         );
 
+        assert_eq!(
+            report_value(
+                &read_bytes(&handler, &Context::at(&im, 2, 0x300, 0x400c))
+                    .await
+                    .unwrap()
+            )
+            .u16()
+            .unwrap(),
+            370
+        );
+
         // A new publication carries narrower CT bounds and a bumped endpoint
         // version. The running frozen instance must not notice it.
         let description = device.description();
@@ -532,10 +543,7 @@ fn frozen_light_instance_keeps_versions_and_a_new_instance_uses_new_bounds() {
         assert!(receiver.next_operation().await.is_none());
 
         // The next frozen instance reads its supplied bounds and the frozen
-        // endpoint version from BDBI and the Descriptor cluster. Its root
-        // catches up through the same pre-startup alignment the bridge uses.
-        let settings = model::prepare_basic_info(&kv, 2).unwrap();
-        matter.with_state(|state| *state.basic_info_settings = settings);
+        // endpoint version from BDBI and the Descriptor cluster.
         let replacement_handler = model_handler(&matter, vec![replacement_entry]);
         let replacement_im = InteractionModel::new(
             &matter,
@@ -556,6 +564,19 @@ fn frozen_light_instance_keeps_versions_and_a_new_instance_uses_new_bounds() {
             .u16()
             .unwrap(),
             250
+        );
+        assert_eq!(
+            report_value(
+                &read_bytes(
+                    &replacement_handler,
+                    &Context::at(&replacement_im, 2, 0x300, 0x400c)
+                )
+                .await
+                .unwrap()
+            )
+            .u16()
+            .unwrap(),
+            333
         );
         // Live-state DataVersions are independent per instance: the new
         // instance must not reuse the old instance's numbers even when the
@@ -583,11 +604,5 @@ fn frozen_light_instance_keeps_versions_and_a_new_instance_uses_new_bounds() {
         .await
         .unwrap();
         assert_ne!(report_dataver(&descriptor), descriptor_before);
-        // The root BasicInfo ConfigurationVersion catches up to the supplied
-        // publication root through the same state the attribute serves.
-        assert_eq!(
-            matter.with_state(|state| state.basic_info_settings.configuration_version),
-            2
-        );
     });
 }

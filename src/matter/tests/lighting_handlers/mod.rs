@@ -1,13 +1,10 @@
 use super::support::{
-    Context, assert_constraint_after_data_version, assert_receipt_error,
-    assert_unpublished_surface, attr, model_handler, read_bytes, report_dataver, report_value,
+    Context, assert_receipt_error, assert_unpublished_surface, attr, model_handler, read_bytes,
+    report_dataver, report_value,
 };
 use crate::{
-    device::{Availability, DeviceRequest, LightDimension, LightPatch},
-    matter::{
-        model::{self, basic_info},
-        storage::StoreAdapter,
-    },
+    device::{Availability, DeviceRequest, LightPatch},
+    matter::{model::basic_info, storage::StoreAdapter},
     storage::Store,
 };
 use futures_lite::future::{block_on, poll_once};

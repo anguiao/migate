@@ -1,8 +1,4 @@
-use crate::device::TemperatureInterval;
-use crate::matter::units::{
-    brightness_from_level, kelvin_from_mireds, level_from_brightness, mired_bounds,
-    mireds_from_kelvin,
-};
+use super::*;
 
 #[test]
 fn brightness_conversion_preserves_precision_above_the_logical_minimum() {

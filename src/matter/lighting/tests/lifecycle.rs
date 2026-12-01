@@ -98,16 +98,19 @@ fn later_failure_takeover_and_new_relative_start_keep_observed_state() {
         light.advance();
         let request = frame(&mut receiver).await;
         request.mark_sent().unwrap();
-        request.reject(CommandError::Rejected("later failure".into()));
+        let before = function.snapshot();
+        let rejection = CommandError::Rejected("later failure".into());
+        request.reject(rejection.clone());
         clock.set(2000);
         light.advance();
         assert!(poll_once(receiver.next_operation()).await.is_none());
-        assert!(action.ended().await.is_err());
+        assert_eq!(action.ended().await, Err(rejection));
+        assert_eq!(function.snapshot(), before);
         assert_eq!(light.remaining_time(LightDimension::Brightness), 0);
-        let before = function.snapshot().lighting().unwrap().brightness_percent;
+        let brightness = before.lighting().unwrap().brightness_percent.unwrap();
         assert_eq!(
             light.refresh().level,
-            Some(crate::matter::units::level_from_brightness(before.unwrap()))
+            Some(crate::matter::units::level_from_brightness(brightness))
         );
         let action = light
             .begin(action_plan(
@@ -131,7 +134,8 @@ fn later_failure_takeover_and_new_relative_start_keep_observed_state() {
         light.advance();
         assert!(!function.light_action_current(action.token()));
         assert!(poll_once(receiver.next_operation()).await.is_none());
-        let projected = light.refresh().level.unwrap();
+        let projected = crate::matter::units::level_from_brightness(75.5);
+        assert_eq!(light.refresh().level, Some(projected));
         let input = light.plan_input();
         let lighting_plan::Plan::Execute(ActionPlan {
             task: LightingTask::Level(next),

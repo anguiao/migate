@@ -149,7 +149,7 @@ fn accepted_startup_keeps_its_mode_when_a_later_frame_fails_before_invoke_resume
 
 #[test]
 fn gray_hue_waits_for_older_red_receipt_and_rejects_failed_white_correction() {
-    setup!(true, function, receiver, light, clock, ctx);
+    let (light, function, mut receiver, clock) = light_fixture(true);
     white_state(&function);
     block_on(async {
         let mut old_invoke = pin!(execute_color(&light, red_target()));
@@ -181,19 +181,13 @@ fn gray_hue_waits_for_older_red_receipt_and_rejects_failed_white_correction() {
         light.advance();
         assert_eq!(function.snapshot().lighting().unwrap().color, Some(red));
         assert!(poll_once(receiver.next_operation()).await.is_none());
-        assert_eq!(
-            ColorHandler::<true>(&light)
-                .current_hue(&ctx)
-                .await
-                .unwrap(),
-            0
-        );
+        assert_eq!(light.refresh().encoded_hs().unwrap().0, 0);
     });
 }
 
 #[test]
 fn gray_hue_waits_for_its_source_receipt_even_when_an_older_write_failed() {
-    setup!(true, function, receiver, light, clock, ctx);
+    let (light, function, mut receiver, clock) = light_fixture(true);
     white_state(&function);
     block_on(async {
         let mut old_invoke = pin!(execute_color(&light, red_target()));
@@ -204,7 +198,7 @@ fn gray_hue_waits_for_its_source_receipt_even_when_an_older_write_failed() {
         assert!(poll_once(new_invoke.as_mut()).await.is_none());
 
         old.reject(CommandError::Rejected("old red write rejected".into()));
-        assert!(old_invoke.await.is_err());
+        assert_eq!(old_invoke.await.unwrap_err().code(), ErrorCode::Failure);
         clock.set(1000);
         light.advance();
         assert!(poll_once(new_invoke.as_mut()).await.is_none());
@@ -213,15 +207,9 @@ fn gray_hue_waits_for_its_source_receipt_even_when_an_older_write_failed() {
             unchanged.target.color_target(),
             Some(LightColorTarget::Rgb(Rgb::from_packed(0xffffff).unwrap()))
         );
-        accept(&function, unchanged);
+        unchanged.accept_unchanged().unwrap();
         new_invoke.await.unwrap();
-        assert_eq!(
-            ColorHandler::<true>(&light)
-                .current_hue(&ctx)
-                .await
-                .unwrap(),
-            20
-        );
+        assert_eq!(light.refresh().encoded_hs().unwrap().0, 20);
         assert!(poll_once(receiver.next_operation()).await.is_none());
     });
 }

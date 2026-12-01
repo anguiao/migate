@@ -183,8 +183,24 @@ fn gray_hue_source_rejection_does_not_accept_or_change_representation() {
             .unwrap();
         block_on(async {
             let handler = ColorHandler::<true>(&light);
+            let (x, y) = coordinates::rgb_to_xy(Rgb::from_packed(0xffffff).unwrap()).unwrap();
+            let mut xy = pin!(execute_color(
+                &light,
+                ColorTask::XyMoveTo {
+                    start_x: x,
+                    start_y: y,
+                    target_x: x,
+                    target_y: y,
+                    transition_ms: 0,
+                }
+            ));
+            assert!(poll_once(xy.as_mut()).await.is_none());
+            accept(&function, frame(&mut receiver).await);
+            xy.await.unwrap();
+            let mode = c::ColorModeEnum::CurrentXAndCurrentY;
+            assert_eq!(handler.color_mode(&ctx).await.unwrap(), mode);
+            assert_eq!(handler.current_saturation(&ctx).await.unwrap(), 0);
             let before = function.snapshot();
-            let mode = handler.color_mode(&ctx).await.unwrap();
             // ExecuteIfOff requires the source result even with a cached white RGB.
             let data = [0x15, 0x24, 0, 1, 0x24, 1, 60, 0x24, 2, 1, 0x24, 3, 1, 0x18];
             let mut invoke = pin!(
@@ -202,6 +218,10 @@ fn gray_hue_source_rejection_does_not_accept_or_change_representation() {
             light.advance();
             assert!(!function.light_action_current(token));
             assert_eq!(handler.color_mode(&ctx).await.unwrap(), mode);
+            assert_eq!(
+                handler.enhanced_color_mode(&ctx).await.unwrap() as u8,
+                mode as u8
+            );
             assert_eq!(handler.current_hue(&ctx).await.unwrap(), 0);
             assert_eq!(function.snapshot(), before);
             assert!(poll_once(receiver.next_operation()).await.is_none());
@@ -361,54 +381,4 @@ fn a_cancelled_hs_receipt_without_a_new_command_does_not_change_the_last_accepte
             assert!(poll_once(receiver.next_operation()).await.is_none());
         });
     }
-}
-
-#[test]
-fn an_external_rgb_change_versions_and_reports_the_hs_attributes() {
-    setup!(true, function, receiver, light, clock, ctx);
-    function
-        .observe_light(LightPatch {
-            power: Some(true),
-            color: Some(Rgb {
-                red: 255,
-                green: 0,
-                blue: 0,
-            }),
-            mode: Some(LightMode::Rgb),
-            ..Default::default()
-        })
-        .unwrap();
-    light.reports(&ctx);
-    ctx.changes.borrow_mut().clear();
-    let version = light.report.color_version.get();
-    function
-        .observe_light(LightPatch {
-            color: Some(Rgb {
-                red: 127,
-                green: 255,
-                blue: 127,
-            }),
-            ..Default::default()
-        })
-        .unwrap();
-    light.sync_versions();
-    assert_ne!(light.report.color_version.get(), version);
-    assert!(ctx.changes.borrow().is_empty());
-    light.reports(&ctx);
-    assert!(ctx.changes.borrow().contains(&(2, 0x300, 0)));
-    assert!(ctx.changes.borrow().contains(&(2, 0x300, 1)));
-    block_on(async {
-        let handler = ColorHandler::<true>(&light);
-        assert!(handler.current_hue(&ctx).await.unwrap().abs_diff(85) <= 1);
-        assert!(
-            handler
-                .current_saturation(&ctx)
-                .await
-                .unwrap()
-                .abs_diff(127)
-                <= 1
-        );
-        assert!(poll_once(receiver.next_operation()).await.is_none());
-    });
-    assert_eq!(clock.now(), 0);
 }

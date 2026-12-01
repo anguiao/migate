@@ -61,7 +61,7 @@ pub(in crate::matter::tests) async fn assert_unpublished_surface(
     }
 }
 
-pub(in crate::matter::tests) async fn assert_constraint_after_data_version(
+pub(in crate::matter) async fn assert_constraint_after_data_version(
     handler: &impl AsyncHandler,
     ctx: &mut Context<'_, impl HandlerContext>,
     version: u32,

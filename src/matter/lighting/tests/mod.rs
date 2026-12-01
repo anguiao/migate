@@ -63,13 +63,14 @@ fn action_plan(task: LightingTask, power: Option<bool>) -> ActionPlan {
 
 async fn execute_color(light: &Lighting, task: ColorTask) -> Result<(), rs_matter::error::Error> {
     light
-        .begin(action_plan(LightingTask::Color(task), None))
-        .map_err(|error| crate::matter::command_error(&light.function, task, error))?
-        .accepted()
+        .apply(
+            "color",
+            Ok(lighting_plan::Plan::Execute(action_plan(
+                LightingTask::Color(task),
+                None,
+            ))),
+        )
         .await
-        .map_err(|error| crate::matter::command_error(&light.function, task, error))?;
-    light.refresh();
-    Ok(())
 }
 
 /// Lightweight lighting fixture: a plain published Function and a controllable
@@ -204,6 +205,7 @@ fn accept(function: &Function, request: LightRequest) {
     request.accept().unwrap();
 }
 
+mod dispatch;
 mod hs_handlers;
 
 mod hs_lifecycle;
@@ -217,9 +219,6 @@ mod color_reports;
 mod plan;
 
 mod remaining;
-mod report;
-
-mod units;
 
 mod baseline_reports;
 mod commands;

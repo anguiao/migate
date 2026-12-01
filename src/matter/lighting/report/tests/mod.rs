@@ -1,4 +1,4 @@
-use super::super::report::RemainingTime;
+use super::RemainingTime;
 
 #[test]
 fn long_moves_saturate_at_the_cluster_maximum_without_wrapping() {

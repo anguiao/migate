@@ -229,13 +229,19 @@ fn invalid_and_ignored_hs_requests_preserve_the_existing_action() {
         accept(&function, frame(&mut receiver).await);
         action.accepted().await.unwrap();
         let handler = ColorHandler::<true>(&light);
-        for (hue, direction, duration) in [(255, 0, 0), (50, 4, 0), (50, 0, u16::MAX)] {
+        for (hue, direction, duration, expected) in [
+            (255, 0, 0, ErrorCode::ConstraintError),
+            (50, 4, 0, ErrorCode::Invalid),
+            (50, 0, u16::MAX, ErrorCode::ConstraintError),
+        ] {
             let data = hue_to(hue, direction, duration);
-            assert!(
+            assert_eq!(
                 handler
                     .handle_move_to_hue(&ctx, c::MoveToHueRequest::new(TLVElement::new(&data)))
                     .await
-                    .is_err()
+                    .unwrap_err()
+                    .code(),
+                expected
             );
             assert!(function.light_action_current(action.token()));
         }

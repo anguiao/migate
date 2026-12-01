@@ -13,6 +13,7 @@ fn real_model_run_drives_transition_acceptance_reports_and_dataver() {
         })
         .unwrap();
     block_on(async {
+        ctx.attribute = attr(8, 0);
         let before = report_dataver(&read_bytes(&handler, &ctx).await.unwrap());
         ctx.command.cluster_id = 8;
         ctx.command.cmd_id = 0;
@@ -30,10 +31,11 @@ fn real_model_run_drives_transition_acceptance_reports_and_dataver() {
         let DeviceRequest::Light(first) = receiver.next_operation().await.unwrap() else {
             panic!("missing light startup")
         };
+        assert!(!first.final_frame);
         first.accept_unchanged().unwrap();
         assert!(poll_once(invoke.as_mut()).await.is_none());
         let mut final_seen = false;
-        futures_lite::future::or(
+        let frames = futures_lite::future::or(
             async {
                 loop {
                     let DeviceRequest::Light(request) = receiver.next_operation().await.unwrap()
@@ -59,7 +61,11 @@ fn real_model_run_drives_transition_acceptance_reports_and_dataver() {
             async {
                 run.as_mut().await.unwrap();
             },
-        )
+        );
+        futures_lite::future::or(frames, async {
+            async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+            panic!("the Matter run loop failed to emit the final transition frame");
+        })
         .await;
         invoke.await.unwrap();
         assert!(final_seen);
@@ -76,8 +82,12 @@ fn real_model_run_drives_transition_acceptance_reports_and_dataver() {
         );
         assert!(ctx.changes.borrow().contains(&(2, 8, 0)));
         assert!(!ctx.changes.borrow().contains(&(2, 8, 1)));
-        function
-            .take_over_light(LightDimension::Brightness)
-            .unwrap();
+        assert!(
+            function
+                .light_action_diagnostics()
+                .unwrap()
+                .brightness
+                .is_none()
+        );
     });
 }

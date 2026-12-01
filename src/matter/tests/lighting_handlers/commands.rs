@@ -1,76 +1,6 @@
 use super::*;
 
 #[test]
-fn dispatch_keeps_missing_cluster_and_stale_write_statuses_for_each_light_profile() {
-    use crate::device::{LightProfile, TemperatureInterval};
-    use rs_matter::dm::{Dataver, ReadReplyInstance};
-
-    let interval = TemperatureInterval::new(2700, 6500).unwrap();
-    for (profile, clusters) in [
-        (LightProfile::OnOff, vec![6]),
-        (LightProfile::Dimmable, vec![6, 8]),
-        (LightProfile::ColorTemperature(interval), vec![6, 8, 0x300]),
-        (LightProfile::ExtendedColor(interval), vec![6, 8, 0x300]),
-    ] {
-        setup_light!(@source crate::matter::tests::support::light_with(profile), device, receiver, handler, ctx);
-        let light = crate::matter::lighting::Lighting::new(
-            device.functions()[0].clone(),
-            2,
-            Dataver::new(10),
-            Dataver::new(20),
-            Dataver::new(30),
-        )
-        .unwrap();
-        let dispatch = crate::matter::lighting::Dispatch(&light);
-        block_on(async {
-            for cluster in [8, 0x300, 0xffff]
-                .into_iter()
-                .filter(|cluster| !clusters.contains(cluster))
-            {
-                ctx.attribute = attr(cluster, 0);
-                let mut out = [0; 128];
-                let mut write = WriteBuf::new(&mut out);
-                assert_eq!(
-                    dispatch
-                        .read(&ctx, ReadReplyInstance::new(&ctx.attribute, &mut write))
-                        .await
-                        .unwrap_err()
-                        .code(),
-                    ErrorCode::AttributeNotFound
-                );
-                ctx.data = TLVElement::new(&[0x04, 2]);
-                assert_eq!(
-                    dispatch.write(&ctx).await.unwrap_err().code(),
-                    ErrorCode::UnsupportedAccess
-                );
-                ctx.command.cluster_id = cluster;
-                ctx.command.cmd_id = 0;
-                assert_eq!(
-                    dispatch
-                        .invoke(
-                            &ctx,
-                            InvokeReplyInstance::new(&ctx.command, WriteBuf::new(&mut out))
-                        )
-                        .await
-                        .unwrap_err()
-                        .code(),
-                    ErrorCode::CommandNotFound
-                );
-            }
-            for (cluster, version) in [(8, 20), (0x300, 30)]
-                .into_iter()
-                .filter(|(cluster, _)| clusters.contains(cluster))
-            {
-                ctx.attribute = attr(cluster, 15);
-                ctx.data = TLVElement::new(&[0x04, 2]);
-                assert_constraint_after_data_version(&dispatch, &mut ctx, version).await;
-            }
-            assert!(poll_once(receiver.next_operation()).await.is_none());
-        });
-    }
-}
-
-#[test]
 fn real_light_handler_checks_unknown_state_and_published_surface() {
     for rgb in [false, true] {
         setup_light!(rgb, device, receiver, handler, ctx);
@@ -101,6 +31,7 @@ fn real_light_handler_checks_unknown_state_and_published_surface() {
                 &[],
             )
             .await;
+            ctx.attribute = attr(8, 0);
             assert!(
                 report_value(&read_bytes(&handler, &ctx).await.unwrap())
                     .null()
@@ -113,7 +44,7 @@ fn real_light_handler_checks_unknown_state_and_published_surface() {
                     .is_ok()
             );
             for attribute in if rgb {
-                vec![0, 1, 7, 8, 0x4001]
+                vec![0, 1, 3, 4, 7, 8, 0x4001]
             } else {
                 vec![7]
             } {
@@ -166,6 +97,12 @@ fn real_light_handler_checks_unknown_state_and_published_surface() {
             );
             ctx.data = TLVElement::new(&[0x04, 1]);
             handler.write(&ctx).await.unwrap();
+            assert_eq!(
+                report_value(&read_bytes(&handler, &ctx).await.unwrap())
+                    .u8()
+                    .unwrap(),
+                1
+            );
             ctx.attribute = attr(8, 17);
             ctx.data = TLVElement::new(&[0x04, 255]);
             assert_eq!(
@@ -226,8 +163,9 @@ fn integer_brightness_targets_match_native_values_and_reported_levels() {
         "../../../../tests/fixtures/miot/xiaomi-light-bar2.json"
     ))
     .unwrap();
-    let parsed = crate::xiaomi::capability::tests::parse_device(
+    let parsed = crate::xiaomi::capability::parse_device_for_model(
         crate::device::DeviceKey::new("xiaomi", "integer-brightness"),
+        "xiaomi.light.bar2",
         &instance,
     )
     .unwrap();
@@ -311,13 +249,24 @@ fn integer_brightness_targets_match_native_values_and_reported_levels() {
 
 #[test]
 fn real_handler_level_percent_raw_chain_keeps_high_resolution_and_actual_temperature_range() {
-    for fixture in [
-        include_str!("../../../../tests/fixtures/miot/yeelink-light-light3.json"),
-        include_str!("../../../../tests/fixtures/miot/xiaomi-light-ceil04.json"),
+    for (fixture, model, min_mired, read_level) in [
+        (
+            include_str!("../../../../tests/fixtures/miot/yeelink-light-light3.json"),
+            "yeelink.light.light3",
+            154,
+            111,
+        ),
+        (
+            include_str!("../../../../tests/fixtures/miot/xiaomi-light-ceil04.json"),
+            "xiaomi.light.ceil04",
+            176,
+            110,
+        ),
     ] {
         let instance = serde_json::from_str(fixture).unwrap();
-        let parsed = crate::xiaomi::capability::tests::parse_device(
+        let parsed = crate::xiaomi::capability::parse_device_for_model(
             crate::device::DeviceKey::new("xiaomi", "precision-light"),
+            model,
             &instance,
         )
         .unwrap();
@@ -329,6 +278,7 @@ fn real_handler_level_percent_raw_chain_keeps_high_resolution_and_actual_tempera
         device.set_availability(Availability::Available);
         function.observe(true);
         block_on(async {
+            ctx.attribute = attr(8, 0);
             ctx.command.cluster_id = 8;
             ctx.command.cmd_id = 0;
             ctx.data = TLVElement::new(&[
@@ -345,7 +295,7 @@ fn real_handler_level_percent_raw_chain_keeps_high_resolution_and_actual_tempera
                     panic!("missing level request")
                 };
                 let percent = request.target.brightness_percent().unwrap();
-                assert_eq!(percent, crate::matter::units::brightness_from_level(111));
+                assert!((percent - 43.47826087).abs() < 0.00000001);
                 let raw = binding.brightness().unwrap().brightness_to_raw(percent);
                 let actual = binding
                     .brightness()
@@ -365,7 +315,7 @@ fn real_handler_level_percent_raw_chain_keeps_high_resolution_and_actual_tempera
                     report_value(&read_bytes(&handler, &ctx).await.unwrap())
                         .u8()
                         .unwrap(),
-                    crate::matter::units::level_from_brightness(actual)
+                    read_level
                 );
                 if binding.brightness().unwrap().range().max() == 65535 {
                     assert!(actual.fract() > 0.0);
@@ -377,7 +327,14 @@ fn real_handler_level_percent_raw_chain_keeps_high_resolution_and_actual_tempera
                 report_value(&read_bytes(&handler, &ctx).await.unwrap())
                     .u16()
                     .unwrap(),
-                crate::matter::units::mired_bounds(binding.temperature().unwrap().interval(),).0
+                min_mired
+            );
+            ctx.attribute = attr(0x300, 0x400c);
+            assert_eq!(
+                report_value(&read_bytes(&handler, &ctx).await.unwrap())
+                    .u16()
+                    .unwrap(),
+                370
             );
             ctx.command.cluster_id = 0x300;
             ctx.command.cmd_id = 10;
