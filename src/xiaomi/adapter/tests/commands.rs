@@ -415,7 +415,18 @@ fn outlet_without_notifications_uses_the_shared_post_write_feedback() {
                 .execute(Command::On)
                 .await
                 .unwrap();
-            until(|| peer.count("get", "one", 2) == before + 1).await;
+            until(|| {
+                peer.count("get", "one", 2) == before + 1
+                    && !work
+                        .refresh
+                        .borrow()
+                        .contains("outlet:2", work.binding("outlet:2"))
+                    && function(&control.context, "one", "outlet:2")
+                        .snapshot()
+                        .power()
+                        == Some(Power::Off)
+            })
+            .await;
             assert_eq!(peer.count("get", "one", 2), before + 1);
             let status = control.context.diagnostics();
             assert_eq!(
@@ -476,96 +487,70 @@ fn outlet_post_write_read_before_receipt_remains_the_observed_state() {
 }
 
 #[test]
-fn outlet_receipt_refreshes_again_after_a_post_write_inflight_read() {
+fn outlet_receipt_requires_a_fresh_read_after_either_inflight_read_start() {
     use crate::xiaomi::capability::PropertyBinding;
-    block_on(Rig::new(true, &["one"]).run(|c| async move {
-        c.announce();
-        let peer = Rc::new(Peer::default());
-        peer.state.borrow_mut().pushless.insert("one".into());
-        let control = &c;
-        c.peer(peer, |peer| async move {
-            until(|| {
-                control
-                    .context
-                    .physical(&DeviceKey::new("xiaomi", "one"))
-                    .and_then(|device| device.function("outlet:2"))
-                    .is_some_and(|function| function.snapshot().power() == Some(Power::Off))
-            })
-            .await;
-            let work = control.context.directory.borrow().devices["one"]
-                .work
-                .clone()
-                .unwrap();
-            let binding = PropertyBinding { siid: 2, piid: 1 };
-            until(|| !work.refresh.borrow().contains("outlet:2", binding)).await;
-            peer.state.borrow_mut().hold_writes = true;
-            peer.state.borrow_mut().hold_reads = true;
-            let before = peer.count("get", "one", 2);
-            let outlet = function(&control.context, "one", "outlet:2");
-            let mut action = Box::pin(outlet.execute(Command::On));
-            assert!(poll_once(action.as_mut()).await.is_none());
-            until(|| peer.count("rpcReq", "one", 2) == 1).await;
-            work.refresh_property("outlet:2", binding);
-            until(|| peer.count("get", "one", 2) == before + 1).await;
-            peer.release("one", 2, accepted("one", 2, 0)).await;
-            assert_eq!(action.await.unwrap().power(), Some(Power::On));
-            peer.state.borrow_mut().hold_reads = false;
-            peer.release_property("one", binding, json!({"value":false}))
+    for before_write in [true, false] {
+        block_on(Rig::new(true, &["one"]).run(|c| async move {
+            c.announce();
+            let peer = Rc::new(Peer::default());
+            peer.state.borrow_mut().pushless.insert("one".into());
+            let control = &c;
+            c.peer(peer, |peer| async move {
+                until(|| {
+                    control
+                        .context
+                        .physical(&DeviceKey::new("xiaomi", "one"))
+                        .and_then(|device| device.function("outlet:2"))
+                        .is_some_and(|function| function.snapshot().power() == Some(Power::Off))
+                })
                 .await;
-            until(|| {
-                peer.count("get", "one", 2) == before + 2
-                    && !work.refresh.borrow().contains("outlet:2", binding)
-            })
-            .await;
-            assert_eq!(outlet.snapshot().power(), Some(Power::Off));
-        })
-        .await;
-    }));
-}
-
-#[test]
-fn outlet_read_started_before_the_write_does_not_satisfy_feedback() {
-    use crate::xiaomi::capability::PropertyBinding;
-    block_on(Rig::new(true, &["one"]).run(|c| async move {
-        c.announce();
-        let peer = Rc::new(Peer::default());
-        peer.state.borrow_mut().pushless.insert("one".into());
-        let control = &c;
-        c.peer(peer, |peer| async move {
-            until(|| {
-                control
-                    .context
-                    .physical(&DeviceKey::new("xiaomi", "one"))
-                    .and_then(|device| device.function("outlet:2"))
-                    .is_some_and(|function| function.snapshot().power() == Some(Power::Off))
-            })
-            .await;
-            let work = control.context.directory.borrow().devices["one"]
-                .work
-                .clone()
-                .unwrap();
-            let binding = PropertyBinding { siid: 2, piid: 1 };
-            until(|| !work.refresh.borrow().contains("outlet:2", binding)).await;
-            peer.state.borrow_mut().hold_reads = true;
-            let before = peer.count("get", "one", 2);
-            work.refresh_property("outlet:2", binding);
-            until(|| peer.count("get", "one", 2) == before + 1).await;
-            let outlet = function(&control.context, "one", "outlet:2");
-            outlet.execute(Command::On).await.unwrap();
-            assert_eq!(outlet.snapshot().power(), Some(Power::On));
-            peer.state.borrow_mut().hold_reads = false;
-            peer.release_property("one", binding, json!({"value":true}))
+                let work = control.context.directory.borrow().devices["one"]
+                    .work
+                    .clone()
+                    .unwrap();
+                let binding = PropertyBinding { siid: 2, piid: 1 };
+                until(|| !work.refresh.borrow().contains("outlet:2", binding)).await;
+                peer.state.borrow_mut().hold_writes = true;
+                peer.state.borrow_mut().hold_reads = true;
+                let before = peer.count("get", "one", 2);
+                let outlet = function(&control.context, "one", "outlet:2");
+                if before_write {
+                    work.refresh_property("outlet:2", binding);
+                    until(|| peer.held_property_index("one", binding).is_some()).await;
+                }
+                let mut action = Box::pin(outlet.execute(Command::On));
+                assert!(poll_once(action.as_mut()).await.is_none());
+                until(|| peer.count("rpcReq", "one", 2) == 1).await;
+                if !before_write {
+                    work.refresh_property("outlet:2", binding);
+                    until(|| peer.count("get", "one", 2) == before + 1).await;
+                }
+                let write_index = || {
+                    peer.state
+                        .borrow()
+                        .held
+                        .iter()
+                        .position(|(publish, _)| publish.topic.ends_with("/rpcReq"))
+                };
+                until(|| write_index().is_some()).await;
+                let index = write_index().unwrap();
+                let (publish, _) = peer.state.borrow_mut().held.remove(index);
+                let client = peer.state.borrow().client_id.clone();
+                peer.send(response(&client, &publish, accepted("one", 2, 0)));
+                assert_eq!(action.await.unwrap().power(), Some(Power::On));
+                peer.state.borrow_mut().hold_reads = false;
+                peer.release_property("one", binding, json!({"value":true}))
+                    .await;
+                until(|| {
+                    peer.count("get", "one", 2) == before + 2
+                        && !work.refresh.borrow().contains("outlet:2", binding)
+                })
                 .await;
-            until(|| {
-                peer.count("get", "one", 2) == before + 2
-                    && !work.refresh.borrow().contains("outlet:2", binding)
+                assert_eq!(outlet.snapshot().power(), Some(Power::Off));
             })
             .await;
-            assert_eq!(peer.count("get", "one", 2), before + 2);
-            assert_eq!(outlet.snapshot().power(), Some(Power::Off));
-        })
-        .await;
-    }));
+        }));
+    }
 }
 
 #[test]

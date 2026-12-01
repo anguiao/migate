@@ -459,7 +459,7 @@ impl MijiaClient {
             .value)
     }
 
-    pub(in crate::xiaomi) async fn read_property_observation(
+    async fn read_property_observation(
         &self,
         credential: &MijiaSession,
         did: &str,

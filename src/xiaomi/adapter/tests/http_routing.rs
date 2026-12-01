@@ -1,4 +1,5 @@
 use super::*;
+use crate::xiaomi::cloud::{CloudError, CloudErrorKind};
 
 async fn cloud_ready(c: &Control, dids: &[&str]) {
     until(|| {
@@ -85,7 +86,11 @@ fn concurrent_unauthorized_writes_share_one_mijia_recovery_without_replay() {
             release_writes.send(()).unwrap();
             until(|| c.cloud.lock().unwrap().restores == 1).await;
             assert_eq!(c.cloud.lock().unwrap().tokens, before_tokens);
-            c.cloud.lock().unwrap().property_status = 200;
+            {
+                let mut cloud = c.cloud.lock().unwrap();
+                cloud.property_status = 200;
+                cloud.property_gate = None;
+            }
             release_restore.send(()).unwrap();
             until(|| {
                 c.store.xiaomi().current_snapshot().mijia_generation() != Some(old_generation)
@@ -98,6 +103,35 @@ fn concurrent_unauthorized_writes_share_one_mijia_recovery_without_replay() {
             assert_eq!(cloud.property_writes.len(), 2);
         };
         future::zip(writes, restore).await;
+        one.execute(Command::On).await.unwrap();
+        assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 3);
+        {
+            let mut cloud = c.cloud.lock().unwrap();
+            cloud.property_status = 401;
+            cloud.restore_status = 401;
+            cloud.restore_gate = None;
+        }
+        assert!(two.execute(Command::Off).await.is_err());
+        until(|| {
+            matches!(
+                c.context.diagnostics().auth.mijia,
+                crate::xiaomi::auth::AuthenticationState::SignInRequired(_)
+            )
+        })
+        .await;
+        assert_eq!(c.cloud.lock().unwrap().restores, 2);
+        assert_eq!(c.cloud.lock().unwrap().tokens, 0);
+        assert!(
+            c.store
+                .xiaomi()
+                .load()
+                .unwrap()
+                .unwrap()
+                .recovery
+                .stop
+                .is_some()
+        );
+        assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 4);
     }));
 }
 
@@ -120,49 +154,6 @@ fn device_http_remains_usable_with_stopped_ha_authorization() {
     }));
 }
 
-async fn background_property_error(status: u16, code: i64) -> crate::xiaomi::cloud::CloudError {
-    let body = json!({"code":0,"result":[{"did":"one","siid":2,"piid":1,"code":code}]}).to_string();
-    let (base, _) = dynamic_mock_server(1, move |_| MockResponse::json(status, &body));
-    crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1))
-        .read_property_observation(
-            &crate::xiaomi::mijia::MijiaSession::new(
-                "account".into(),
-                "token".into(),
-                "c2VjdXJpdHk=".into(),
-                "agent".into(),
-            )
-            .unwrap(),
-            "one",
-            crate::xiaomi::capability::PropertyBinding { siid: 2, piid: 1 },
-        )
-        .await
-        .unwrap_err()
-}
-
-async fn background_transport_error(timeout: bool) -> crate::xiaomi::cloud::CloudError {
-    let (base, _) = dynamic_mock_server(1, move |_| {
-        if timeout {
-            MockResponse::json(200, "{}").delayed(Duration::from_millis(150))
-        } else {
-            MockResponse::raw("")
-        }
-    });
-    crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_millis(50))
-        .read_property_observation(
-            &crate::xiaomi::mijia::MijiaSession::new(
-                "account".into(),
-                "token".into(),
-                "c2VjdXJpdHk=".into(),
-                "agent".into(),
-            )
-            .unwrap(),
-            "one",
-            crate::xiaomi::capability::PropertyBinding { siid: 2, piid: 1 },
-        )
-        .await
-        .unwrap_err()
-}
-
 #[test]
 fn background_property_http_failure_keeps_both_cloud_controls_available() {
     let rig = Rig::new(true, &["one", "two"]);
@@ -178,23 +169,15 @@ fn background_property_http_failure_keeps_both_cloud_controls_available() {
             .work
             .clone()
             .unwrap();
-        let mut errors = Vec::new();
-        for status in [408, 429, 500, 503] {
-            errors.push(background_property_error(status, 0).await);
-        }
-        let network = background_transport_error(false).await;
-        assert_eq!(
-            network.kind(),
-            &crate::xiaomi::cloud::CloudErrorKind::Network
-        );
-        errors.push(network);
-        let timeout = background_transport_error(true).await;
-        assert_eq!(
-            timeout.kind(),
-            &crate::xiaomi::cloud::CloudErrorKind::Timeout
-        );
-        errors.push(timeout);
-        for error in errors {
+        for kind in [
+            CloudErrorKind::HttpStatus(408),
+            CloudErrorKind::HttpStatus(429),
+            CloudErrorKind::HttpStatus(500),
+            CloudErrorKind::HttpStatus(503),
+            CloudErrorKind::Network,
+            CloudErrorKind::Timeout,
+        ] {
+            let error = CloudError::new("get properties", kind);
             c.context.cloud_property_read_error(&token, &work, &error);
             assert!(!c.context.credentials.borrow().http_paused());
             assert!(c.context.cloud_candidate("one", true).is_ok());
@@ -230,7 +213,7 @@ fn background_property_device_errors_revoke_only_current_device_access() {
                 .work
                 .clone()
                 .unwrap();
-            let error = background_property_error(200, code).await;
+            let error = CloudError::new("get properties", CloudErrorKind::PropertyRejected(code));
 
             c.context.cloud_property_read_error(&stale, &work, &error);
             assert!(c.context.cloud_candidate("one", true).is_ok());
@@ -255,8 +238,11 @@ fn retired_background_read_keeps_device_access_but_current_token_rejection_is_pr
             .work
             .clone()
             .unwrap();
-        let offline = background_property_error(200, -704_042_011).await;
-        let unauthorized = background_property_error(401, 0).await;
+        let offline = CloudError::new(
+            "get properties",
+            CloudErrorKind::PropertyRejected(-704_042_011),
+        );
+        let unauthorized = CloudError::new("get properties", CloudErrorKind::Unauthorized);
         work.life.close();
         c.context.cloud_property_read_error(&token, &work, &offline);
         assert!(
@@ -427,78 +413,6 @@ fn http_device_errors_only_suspend_the_target_and_other_business_errors_keep_it_
             assert_eq!(one.snapshot().power(), Some(Power::Off));
         }));
     }
-}
-
-#[test]
-fn concurrent_http_token_rejections_merge_refresh_and_never_replay_failed_writes() {
-    let rig = Rig::new(true, &["one", "two"]);
-    rig.enable_recovery();
-    rig.cloud
-        .lock()
-        .unwrap()
-        .online
-        .extend(["one".into(), "two".into()]);
-    let (properties, property_gate) = flume::bounded(2);
-    let (token, token_gate) = flume::bounded(1);
-    block_on(rig.run(|c| async move {
-        cloud_ready(&c, &["one", "two"]).await;
-        {
-            let mut cloud = c.cloud.lock().unwrap();
-            cloud.property_status = 401;
-            cloud.property_gate = Some(property_gate);
-            cloud.restore_gate = Some(token_gate);
-        }
-        let one = function(&c.context, "one", "outlet:2");
-        let two = function(&c.context, "two", "outlet:2");
-        let mut first = Box::pin(one.execute(Command::On));
-        let mut second = Box::pin(two.execute(Command::On));
-        assert!(poll_once(first.as_mut()).await.is_none());
-        assert!(poll_once(second.as_mut()).await.is_none());
-        until(|| c.cloud.lock().unwrap().property_writes.len() == 2).await;
-        properties.send(()).unwrap();
-        properties.send(()).unwrap();
-        assert!(first.await.is_err());
-        assert!(second.await.is_err());
-        until(|| c.cloud.lock().unwrap().restores == 1).await;
-        {
-            let mut cloud = c.cloud.lock().unwrap();
-            cloud.property_status = 200;
-            cloud.property_gate = None;
-        }
-        token.send(()).unwrap();
-        cloud_ready(&c, &["one", "two"]).await;
-        assert_eq!(c.cloud.lock().unwrap().restores, 1);
-        assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 2);
-        one.execute(Command::On).await.unwrap();
-        assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 3);
-        {
-            let mut cloud = c.cloud.lock().unwrap();
-            cloud.property_status = 401;
-            cloud.restore_status = 401;
-            cloud.restore_gate = None;
-        }
-        assert!(two.execute(Command::Off).await.is_err());
-        until(|| {
-            matches!(
-                c.context.diagnostics().auth.mijia,
-                crate::xiaomi::auth::AuthenticationState::SignInRequired(_)
-            )
-        })
-        .await;
-        assert_eq!(c.cloud.lock().unwrap().restores, 2);
-        assert_eq!(c.cloud.lock().unwrap().tokens, 0);
-        assert!(
-            c.store
-                .xiaomi()
-                .load()
-                .unwrap()
-                .unwrap()
-                .recovery
-                .stop
-                .is_some()
-        );
-        assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 4);
-    }));
 }
 
 #[test]
@@ -734,10 +648,11 @@ fn published_devices_restore_cloud_control_without_a_local_gateway() {
             .unwrap()
             .clone();
         until(|| c.cloud.lock().unwrap().homes > 0).await;
-        async_io::Timer::after(Duration::from_millis(100)).await;
+        cloud_ready(&c, &["one", "multi"]).await;
+        assert!(c.context.hub.borrow().session().is_none());
         let one = function(&c.context, "one", "outlet:2");
         assert_eq!(one.snapshot().availability, Availability::Available);
-        assert_eq!(one.snapshot().power(), Some(Power::Off));
+        until(|| one.snapshot().power() == Some(Power::Off)).await;
         let (_hold_reads, read_gate) = flume::bounded(2);
         {
             let mut cloud = c.cloud.lock().unwrap();
