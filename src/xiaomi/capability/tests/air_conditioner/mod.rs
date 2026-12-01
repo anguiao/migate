@@ -401,13 +401,44 @@ fn mcn04_requires_its_real_private_feedback_and_records_patch() {
                 && patch.target() == "air-conditioner:3")
     );
     for piid in [6, 7] {
-        for (field, value, reason) in [("access", json!(["read", "write"]), "notify"), ("access", json!(["notify"]), "read"), ("access", json!(["read", "notify", 17]), "access"), ("format", json!("uint8"), "feedback format")] {
+        for (field, value, reason) in [
+            ("access", json!(["read", "write"]), "notify"),
+            ("access", json!(["notify"]), "read"),
+            ("access", json!(["read", "notify", 17]), "access"),
+            ("format", json!("uint8"), "feedback format"),
+        ] {
             let mut invalid = instance();
             property(&mut invalid, 8, piid)[field] = value;
             let error = super::super::parse_device_for_model(
-                crate::device::DeviceKey::new("xiaomi", "mcn04"), "lumi.acpartner.mcn04", &invalid,
-            ).unwrap_err();
-            assert!(error.to_string().contains(reason), "8.{piid} {field}: {error}");
+                crate::device::DeviceKey::new("xiaomi", "mcn04"),
+                "lumi.acpartner.mcn04",
+                &invalid,
+            )
+            .unwrap_err();
+            assert!(
+                error.to_string().contains(reason),
+                "8.{piid} {field}: {error}"
+            );
         }
+        let mut missing = instance();
+        let properties = missing["services"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|service| service["iid"] == 8)
+            .unwrap()["properties"]
+            .as_array_mut()
+            .unwrap();
+        properties.retain(|property| property["iid"] != piid);
+        let error = super::super::parse_device_for_model(
+            crate::device::DeviceKey::new("xiaomi", "mcn04"),
+            "lumi.acpartner.mcn04",
+            &missing,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("mcn04 feedback property"),
+            "8.{piid}: {error}"
+        );
     }
 }
