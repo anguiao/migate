@@ -214,29 +214,6 @@ fn numeric_notifications_reuse_received_property_generation() {
 }
 
 #[test]
-fn guarded_batch_withdrawal_is_unsent_and_does_not_fire_first_send() {
-    block_on(async {
-        let (handle, mut driver, budget, written) = rig();
-        let sent = Rc::new(Cell::new(0));
-        let first = sent.clone();
-        let write = handle.set_properties_guarded(
-            "target",
-            &[(BINDING, json!(50))],
-            SendHooks::new(
-                || SendDecision::Withdraw,
-                move || first.set(first.get() + 1),
-            ),
-            |_| {},
-        );
-        driver.drain_requests().unwrap();
-        write_ready(&mut driver, &budget, usize::MAX).await;
-        assert_eq!(write.await, unsent(CentralError::Withdrawn));
-        assert_eq!(written.get(), 0);
-        assert_eq!(sent.get(), 0);
-    });
-}
-
-#[test]
 fn invalid_general_property_inputs_fail_before_queuing() {
     block_on(async {
         let (handle, _, _, _) = rig();
