@@ -312,20 +312,32 @@ fn refresh_is_saved_before_later_certificate_failure() {
 }
 
 #[test]
-fn refresh_403_and_business_failures_are_unavailable_not_sign_in_required() {
-    for response in [
-        MockResponse::json(403, "forbidden"),
-        MockResponse::json(200, r#"{"code":-9}"#),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        store
-            .xiaomi()
-            .fixture_replace(&valid_record("uid", "access", NOW, NOW + 1_000_000))
-            .unwrap();
-        let (auth, _) = service(&store, vec![response]);
-        let report = block_on(auth.check()).unwrap();
-        assert!(matches!(report.ha, AuthenticationState::Unavailable(_)));
-        assert!(!matches!(report.ha, AuthenticationState::SignInRequired(_)));
+fn forbidden_and_business_errors_do_not_stop_ha_at_refresh_or_home_check() {
+    for refresh in [false, true] {
+        for (status, body) in [(403, "forbidden"), (200, r#"{"code":-9}"#)] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            let record = valid_record(
+                "uid",
+                "access",
+                if refresh { NOW } else { NOW + 500 },
+                NOW + 1_000_000,
+            );
+            store.xiaomi().fixture_replace(&record).unwrap();
+            let (auth, requests) = service(&store, vec![MockResponse::json(status, body)]);
+            let report = block_on(auth.check()).unwrap();
+            assert!(matches!(
+                report.ha,
+                AuthenticationState::Unavailable(FailureReason::Cloud(_))
+            ));
+            assert!(!store.xiaomi().load().unwrap().unwrap().ha.stopped);
+            let seen = requests.try_iter().collect::<Vec<_>>();
+            assert_eq!(seen.len(), 1);
+            assert!(
+                seen[0]
+                    .target
+                    .contains(if refresh { "get_token" } else { "gethome" })
+            );
+        }
     }
 }

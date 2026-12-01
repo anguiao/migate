@@ -24,6 +24,13 @@ fn certificate_renewal_reuses_key_and_failure_is_independent_from_authentication
         report.certificate_update,
         CertificateUpdate::Updated
     ));
+    assert_eq!(
+        report.certificate,
+        Some(CertificateValidity {
+            not_before: NOW - 60,
+            not_after: NOW + 10 * 24 * 60 * 60
+        })
+    );
     let saved = store.xiaomi().load().unwrap().unwrap();
     assert_eq!(
         saved.hub.as_ref().unwrap().private_key_pem,
@@ -57,10 +64,18 @@ fn certificate_renewal_reuses_key_and_failure_is_independent_from_authentication
         ],
     );
     let report = block_on(auth.check()).unwrap();
+    assert!(!report.is_success());
+    assert_eq!(
+        report.certificate,
+        Some(CertificateValidity {
+            not_before: NOW - 60,
+            not_after: NOW + 60
+        })
+    );
     assert!(matches!(report.ha, AuthenticationState::Authenticated));
     assert!(matches!(
         report.certificate_update,
-        CertificateUpdate::Failed(_)
+        CertificateUpdate::Failed(FailureReason::Cloud(_))
     ));
     assert_eq!(
         store
@@ -77,7 +92,7 @@ fn certificate_renewal_reuses_key_and_failure_is_independent_from_authentication
 }
 
 #[test]
-fn future_certificate_with_three_days_remaining_is_renewed() {
+fn future_certificate_is_renewed_even_outside_the_renewal_window() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let mut record = valid_record("uid", "access", NOW + 500, NOW + 1_000);
@@ -88,7 +103,7 @@ fn future_certificate_with_three_days_remaining_is_renewed() {
     )
     .unwrap();
     record.hub.as_mut().unwrap().certificate_pem =
-        Some(sign_csr(&identity.csr_pem, NOW + 100, NOW + 1_000).unwrap());
+        Some(sign_csr(&identity.csr_pem, NOW + 100, NOW + 10 * 24 * 60 * 60).unwrap());
     let old_certificate = record.hub.as_ref().unwrap().certificate_pem.clone();
     store.xiaomi().fixture_replace(&record).unwrap();
     let (base, requests) = dynamic_mock_server(2, |request| {
@@ -104,6 +119,7 @@ fn future_certificate_with_three_days_remaining_is_renewed() {
         now,
     );
     let report = block_on(auth.check()).unwrap();
+    assert!(report.is_success(), "{report:?}");
     assert!(matches!(
         report.certificate_update,
         CertificateUpdate::Updated
@@ -158,7 +174,8 @@ fn certificate_401_refresh_failures_report_failed_renewal_and_cloud_state() {
         let record = valid_record("uid", "access", NOW + 500, NOW + 60);
         let old_certificate = record.hub.as_ref().unwrap().certificate_pem.clone();
         store.xiaomi().fixture_replace(&record).unwrap();
-        let (auth, _) = service(&store, responses);
+        let rotated = responses.len() == 4;
+        let (auth, requests) = service(&store, responses);
         let report = block_on(auth.check()).unwrap();
         assert_eq!(
             matches!(report.ha, AuthenticationState::SignInRequired(_)),
@@ -172,7 +189,7 @@ fn certificate_401_refresh_failures_report_failed_renewal_and_cloud_state() {
         );
         assert!(matches!(
             report.certificate_update,
-            CertificateUpdate::Failed(_)
+            CertificateUpdate::Failed(FailureReason::Cloud(_))
         ));
         assert_eq!(
             report.certificate,
@@ -181,56 +198,32 @@ fn certificate_401_refresh_failures_report_failed_renewal_and_cloud_state() {
                 not_after: NOW + 60
             })
         );
+        let saved = store.xiaomi().load().unwrap().unwrap();
+        assert_eq!(saved.ha.stopped, sign_in_required);
         assert_eq!(
-            store
-                .xiaomi()
-                .load()
-                .unwrap()
-                .unwrap()
-                .hub
-                .as_ref()
-                .unwrap()
-                .certificate_pem,
-            old_certificate
+            saved.ha.authorization.tokens.refresh_token,
+            if rotated { "rotated" } else { "refresh-old" }
         );
-    }
-}
-
-#[test]
-fn shared_refresh_budget_covers_certificate_and_classifies_401_403_and_business_errors() {
-    for (responses, expected_sign_in) in [
-        (
-            vec![
-                MockResponse::json(200, &home_body(Some("uid"), &[])),
-                MockResponse::json(401, "denied"),
-                MockResponse::json(401, "refresh denied"),
-            ],
-            true,
-        ),
-        (
-            vec![
-                MockResponse::json(200, &home_body(Some("uid"), &[])),
-                MockResponse::json(401, "denied"),
-                MockResponse::json(200, &token_body("fresh", "rotated")),
-                MockResponse::json(401, "denied again"),
-            ],
-            true,
-        ),
-        (vec![MockResponse::json(403, "forbidden")], false),
-        (vec![MockResponse::json(200, r#"{"code":-9}"#)], false),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        store
-            .xiaomi()
-            .fixture_replace(&valid_record("uid", "access", NOW + 500, NOW + 60))
-            .unwrap();
-        let (auth, _) = service(&store, responses);
-        let report = block_on(auth.check()).unwrap();
-        assert_eq!(
-            matches!(report.ha, AuthenticationState::SignInRequired(_)),
-            expected_sign_in
-        );
+        assert_eq!(saved.hub.unwrap().certificate_pem, old_certificate);
+        let calls = requests
+            .try_iter()
+            .map(|request| {
+                request
+                    .target
+                    .split('?')
+                    .next()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        let mut expected = vec!["gethome", "get_central_crt", "get_token"];
+        if rotated {
+            expected.push("get_central_crt");
+        }
+        assert_eq!(calls, expected);
     }
 }
 
@@ -262,6 +255,17 @@ fn offline_keeps_real_certificate_validity_and_future_or_expired_is_unsuccessful
                 not_after
             })
         );
+        assert!(matches!(
+            report.ha,
+            AuthenticationState::Unavailable(FailureReason::Cloud(_))
+        ));
         assert!(!report.is_success());
+        let checked = AuthReport {
+            mijia: AuthenticationState::Authenticated,
+            ha: AuthenticationState::Authenticated,
+            certificate_update: CertificateUpdate::NotNeeded,
+            ..report
+        };
+        assert_eq!(checked.is_success(), not_before <= NOW && NOW < not_after);
     }
 }

@@ -159,3 +159,23 @@ impl AuthReport {
         }
     }
 }
+
+pub(super) async fn received(
+    requests: &std::sync::mpsc::Receiver<crate::xiaomi::tests::support::ReceivedRequest>,
+) -> crate::xiaomi::tests::support::ReceivedRequest {
+    future::or(
+        async {
+            loop {
+                if let Ok(request) = requests.try_recv() {
+                    return request;
+                }
+                async_io::Timer::after(Duration::from_millis(1)).await;
+            }
+        },
+        async {
+            async_io::Timer::after(Duration::from_secs(1)).await;
+            panic!("expected a request");
+        },
+    )
+    .await
+}

@@ -176,3 +176,6 @@ async fn write_text(output: &mut (impl AsyncWrite + Unpin), text: String) -> io:
     output.write_all(text.as_bytes()).await?;
     output.flush().await
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,28 +1,6 @@
 use super::*;
-use crate::xiaomi::{
-    mijia::{MijiaClient, MijiaSession},
-    tests::support::ReceivedRequest,
-};
+use crate::xiaomi::mijia::{MijiaClient, MijiaSession};
 use futures_lite::future::poll_once;
-use std::sync::mpsc::Receiver;
-
-async fn received(requests: &Receiver<ReceivedRequest>) -> ReceivedRequest {
-    future::or(
-        async {
-            loop {
-                if let Ok(request) = requests.try_recv() {
-                    return request;
-                }
-                async_io::Timer::after(Duration::from_millis(1)).await;
-            }
-        },
-        async {
-            async_io::Timer::after(Duration::from_secs(1)).await;
-            panic!("expected a request");
-        },
-    )
-    .await
-}
 
 fn commit_replacement(store: &Store, original: &XiaomiRecord) -> XiaomiRecord {
     let mut replacement = original.clone();

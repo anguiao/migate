@@ -17,11 +17,11 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicI64, Ordering},
     },
-    thread,
     time::Duration,
 };
 
-pub(crate) use login::{controlled_login, wait_for_test_signal};
+use login_peer::{Failure, make_peers, previous_record};
+pub(crate) use login_peer::{controlled_login, wait_for_test_signal};
 use support::*;
 
 mod bridge;
@@ -29,6 +29,7 @@ mod certificate;
 mod check;
 mod lifecycle;
 mod login;
+pub(crate) mod login_peer;
 mod maintenance;
 mod recovery;
 mod support;

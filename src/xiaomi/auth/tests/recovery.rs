@@ -3,9 +3,11 @@ use crate::storage::{AccountRecovery, RecoveryStop};
 use crate::xiaomi::{mijia::MijiaClient, tests::support::ReceivedRequest};
 use std::sync::mpsc::Receiver;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug)]
 enum RecoveryResponse {
     Success,
+    HeldSts(flume::Receiver<()>),
+    HeldValidation(flume::Receiver<()>),
     Rejected,
     Verification,
     Network,
@@ -42,21 +44,26 @@ fn recovery_service(
     Receiver<ReceivedRequest>,
     Receiver<ReceivedRequest>,
 ) {
+    let account_scenario = scenario.clone();
     let (account_base, account) = dynamic_mock_server(20, move |request| {
         if request.target.starts_with("/sts?") {
-            if matches!(scenario, RecoveryResponse::StsRejected) {
+            if matches!(account_scenario, RecoveryResponse::StsRejected) {
                 return MockResponse::json(401, "service ticket rejected");
             }
-            return MockResponse::raw(
+            let response = MockResponse::raw(
                 "HTTP/1.1 200 Test\r\nSet-Cookie: serviceToken=restored-service; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
+            return match &account_scenario {
+                RecoveryResponse::HeldSts(gate) => response.gated(gate.clone()),
+                _ => response,
+            };
         }
-        match scenario {
+        match account_scenario {
             RecoveryResponse::Rejected => MockResponse::json(200, r#"{"code":70002}"#),
             RecoveryResponse::Verification => MockResponse::json(200, r#"{"notificationUrl":"https://account.xiaomi.com/verify?ticket=secret"}"#),
             RecoveryResponse::Network => MockResponse::json(503, "unavailable"),
             RecoveryResponse::Protocol => MockResponse::json(200, "not-json"),
-            _ => MockResponse::json(200, &json!({"code":0,"userId":if matches!(scenario, RecoveryResponse::WrongAccount) {"other"} else {"uid"},"cUserId":"new-cuser","passToken":"new-pass","ssecurity":"bmV3LXNlY3VyaXR5","location":"https://sts.api.io.mi.com/sts?ticket=secret"}).to_string()),
+            _ => MockResponse::json(200, &json!({"code":0,"userId":if matches!(account_scenario, RecoveryResponse::WrongAccount) {"other"} else {"uid"},"cUserId":"new-cuser","passToken":"new-pass","ssecurity":"bmV3LXNlY3VyaXR5","location":"https://sts.api.io.mi.com/sts?ticket=secret"}).to_string()),
         }
     });
     let (mijia_base, mijia) = dynamic_mock_server(20, move |request| {
@@ -72,7 +79,11 @@ fn recovery_service(
         } else {
             "uid"
         };
-        MockResponse::json(200, &json!({"code":0,"result":{"homelist":[{"uid":uid,"id":"1","dids":[],"roomlist":[]}],"has_more":false}}).to_string())
+        let response = MockResponse::json(200, &json!({"code":0,"result":{"homelist":[{"uid":uid,"id":"1","dids":[],"roomlist":[]}],"has_more":false}}).to_string());
+        match &scenario {
+            RecoveryResponse::HeldValidation(gate) => response.gated(gate.clone()),
+            _ => response,
+        }
     });
     let (ha_base, ha) = dynamic_mock_server(20, |_| {
         MockResponse::json(200, &home_body(Some("uid"), &[]))
@@ -231,35 +242,67 @@ fn stopped_recovery_is_not_retried_from_an_older_snapshot() {
 
 #[test]
 fn a_late_recovery_cannot_clear_verification_required_by_an_online_check() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let mut expected = recovery_record();
-    store.xiaomi().fixture_replace(&expected).unwrap();
-    let generation = store
-        .xiaomi()
-        .snapshot()
-        .unwrap()
-        .mijia_generation()
-        .unwrap();
-    let (background, ..) = recovery_service(&store, RecoveryResponse::Success);
-    let (check, ..) = recovery_service(&store, RecoveryResponse::Verification);
-    block_on(async {
-        let mut pending = std::pin::pin!(background.recover_mijia(&expected.uid, generation));
-        assert!(future::poll_once(pending.as_mut()).await.is_none());
-        let report = check.check().await.unwrap();
-        assert_eq!(
-            report.recovery_stop,
-            Some(RecoveryStop::VerificationRequired)
-        );
-        assert!(matches!(
-            pending.await,
-            Err(AuthError::Failure(FailureReason::RecoveryStopped(
-                RecoveryStop::VerificationRequired
-            )))
-        ));
-    });
-    expected.recovery.stop = Some(RecoveryStop::VerificationRequired);
-    assert_eq!(store.xiaomi().load().unwrap(), Some(expected));
+    for during_validation in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let mut expected = recovery_record();
+        store.xiaomi().fixture_replace(&expected).unwrap();
+        let generation = store
+            .xiaomi()
+            .snapshot()
+            .unwrap()
+            .mijia_generation()
+            .unwrap();
+        let (release, gate) = flume::bounded(1);
+        let scenario = if during_validation {
+            RecoveryResponse::HeldValidation(gate)
+        } else {
+            RecoveryResponse::HeldSts(gate)
+        };
+        let (background, account, mijia, _) = recovery_service(&store, scenario);
+        let (check, ..) = recovery_service(&store, RecoveryResponse::Verification);
+        block_on(async {
+            let mut pending = std::pin::pin!(background.recover_mijia(&expected.uid, generation));
+            future::or(
+                async {
+                    panic!(
+                        "recovery finished before the held response: {:?}",
+                        pending.as_mut().await
+                    )
+                },
+                async {
+                    if during_validation {
+                        let request = received(&mijia).await;
+                        assert!(request.headers.contains("restored-service"));
+                    } else {
+                        assert!(
+                            received(&account)
+                                .await
+                                .target
+                                .starts_with("/pass/serviceLogin?")
+                        );
+                        assert!(received(&account).await.target.starts_with("/sts?"));
+                    }
+                },
+            )
+            .await;
+            let report = check.check().await.unwrap();
+            assert_eq!(
+                report.recovery_stop,
+                Some(RecoveryStop::VerificationRequired)
+            );
+            release.send(()).unwrap();
+            assert!(matches!(
+                pending.await,
+                Err(AuthError::Failure(FailureReason::RecoveryStopped(
+                    RecoveryStop::VerificationRequired
+                )))
+            ));
+        });
+        expected.recovery.stop = Some(RecoveryStop::VerificationRequired);
+        assert_eq!(store.xiaomi().load().unwrap(), Some(expected));
+        assert_eq!(mijia.try_iter().count(), 0);
+    }
 }
 
 #[test]
@@ -274,7 +317,7 @@ fn rejected_or_verification_recovery_stops_across_reopen_but_not_ha_or_certifica
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store.xiaomi().fixture_replace(&recovery_record()).unwrap();
-        let (auth, account, _, ha) = recovery_service(&store, scenario);
+        let (auth, account, _, ha) = recovery_service(&store, scenario.clone());
         let first = block_on(auth.check()).unwrap();
         assert!(matches!(
             first.mijia,
@@ -307,23 +350,53 @@ fn rejected_or_verification_recovery_stops_across_reopen_but_not_ha_or_certifica
 
 #[test]
 fn temporary_protocol_and_identity_failures_never_stop_or_replace_recovery() {
-    for scenario in [
-        RecoveryResponse::Network,
-        RecoveryResponse::Protocol,
-        RecoveryResponse::WrongAccount,
-        RecoveryResponse::WrongSession,
-        RecoveryResponse::StsRejected,
+    for (scenario, account_error, account_requests, mijia_requests) in [
+        (
+            RecoveryResponse::Network,
+            Some((AccountStage::ServiceLogin, AccountErrorKind::Network)),
+            1,
+            1,
+        ),
+        (
+            RecoveryResponse::Protocol,
+            Some((AccountStage::ServiceLogin, AccountErrorKind::Protocol)),
+            1,
+            1,
+        ),
+        (
+            RecoveryResponse::WrongAccount,
+            Some((
+                AccountStage::ServiceLogin,
+                AccountErrorKind::IdentityMismatch,
+            )),
+            1,
+            1,
+        ),
+        (RecoveryResponse::WrongSession, None, 2, 2),
+        (
+            RecoveryResponse::StsRejected,
+            Some((AccountStage::Sts, AccountErrorKind::Rejected)),
+            2,
+            1,
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let original = recovery_record();
         store.xiaomi().fixture_replace(&original).unwrap();
-        let (auth, account, _, ha) = recovery_service(&store, scenario);
+        let (auth, account, mijia, ha) = recovery_service(&store, scenario.clone());
         let report = block_on(auth.check()).unwrap();
-        assert!(matches!(report.mijia, AuthenticationState::Unavailable(_)));
+        match (&report.mijia, account_error) {
+            (AuthenticationState::Unavailable(FailureReason::Account(error)), Some(expected)) => {
+                assert_eq!((error.stage(), error.kind()), expected);
+            }
+            (AuthenticationState::Unavailable(FailureReason::AccountIdentityMismatch), None) => {}
+            unexpected => panic!("unexpected recovery result for {scenario:?}: {unexpected:?}"),
+        }
         assert!(matches!(report.ha, AuthenticationState::Authenticated));
         assert_eq!(store.xiaomi().load().unwrap(), Some(original));
-        assert!(account.try_iter().count() <= 2);
+        assert_eq!(account.try_iter().count(), account_requests);
+        assert_eq!(mijia.try_iter().count(), mijia_requests);
         assert_eq!(ha.try_iter().count(), 1);
     }
 }

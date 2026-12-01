@@ -55,13 +55,15 @@ fn corrupt_credentials_block_login_and_check_but_logout_does_not_load() {
             .unwrap()
             .execute_batch(corruption)
             .unwrap();
-        let (auth, _) = service(&store, vec![]);
+        let (auth, requests) = service(&store, vec![]);
         assert!(matches!(
             block_on(auth.begin_login()),
             Err(AuthError::Storage(_))
         ));
         assert!(matches!(block_on(auth.check()), Err(AuthError::Storage(_))));
-        store.xiaomi().logout().unwrap();
+        assert!(matches!(auth.local_status(), Err(AuthError::Storage(_))));
+        assert!(requests.try_recv().is_err());
+        auth.logout().unwrap();
         assert!(store.xiaomi().load().unwrap().is_none());
     }
 }
@@ -84,7 +86,13 @@ fn certificate_binding_failures_do_not_remove_the_account() {
         let (auth, _) = service(&store, vec![]);
         let report = auth.local_status().unwrap();
         assert_eq!(report.certificate, None);
-        assert!(!matches!(report.ha, AuthenticationState::NotSignedIn));
+        let saved = store.xiaomi().load().unwrap().unwrap();
+        assert_eq!(report.account.as_ref().unwrap().uid, saved.uid);
+        assert_eq!(
+            report.certificate_update,
+            CertificateUpdate::Failed(FailureReason::InvalidCertificate)
+        );
+        assert!(matches!(report.ha, AuthenticationState::Checking));
         store.xiaomi().logout().unwrap();
         assert!(store.xiaomi().load().unwrap().is_none());
     }
@@ -99,13 +107,17 @@ fn dropping_pending_check_keeps_prior_refresh_and_certificate() {
     store.xiaomi().fixture_replace(&old).unwrap();
     let check_pending = Arc::new(AtomicBool::new(false));
     let check_signal = check_pending.clone();
-    let (base, _) = dynamic_mock_server(2, move |request| {
+    let (release, gate) = flume::bounded(1);
+    let (finished, completion) = flume::bounded(1);
+    let (base, requests) = dynamic_mock_server(2, move |request| {
         if request.target.contains("get_token") {
             MockResponse::json(200, &token_body("fresh", "rotated"))
         } else {
             check_signal.store(true, Ordering::SeqCst);
+            let finished = finished.clone();
             MockResponse::json(200, &home_body(Some("uid"), &["did"]))
-                .delayed(Duration::from_millis(100))
+                .gated(gate.clone())
+                .on_sent(move || finished.send(()).unwrap())
         }
     });
     let auth = AuthService::with_clock(
@@ -117,10 +129,13 @@ fn dropping_pending_check_keeps_prior_refresh_and_certificate() {
         async {
             let _ = auth.check().await;
         },
-        wait_for_signal(check_pending),
+        wait_for_test_signal(check_pending),
     ));
-    thread::sleep(Duration::from_millis(120));
+    release.send(()).unwrap();
+    completion.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(requests.try_iter().count(), 2);
     let saved = store.xiaomi().load().unwrap().unwrap();
     assert_eq!(saved.ha.authorization.tokens.access_token, "fresh");
+    assert_eq!(saved.ha.authorization.tokens.refresh_token, "rotated");
     assert_eq!(saved.hub.as_ref().unwrap().certificate_pem, old_certificate);
 }

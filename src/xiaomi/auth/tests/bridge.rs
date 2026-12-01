@@ -86,7 +86,7 @@ fn bridge_helpers_return_a_single_unauthorized_response_without_refresh_or_retry
 
 #[test]
 fn a_late_bridge_certificate_cannot_replace_the_current_generation() {
-    for same_values in [false, true] {
+    for (same_values, status) in [(false, 200), (true, 200), (true, 401), (true, 503)] {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let original = valid_record("uid", "old-access", NOW, NOW + 60);
@@ -94,7 +94,12 @@ fn a_late_bridge_certificate_cannot_replace_the_current_generation() {
         let generation = store.xiaomi().snapshot().unwrap().ha_generation().unwrap();
         let (release, gate) = flume::bounded(1);
         let (base, requests) = dynamic_mock_server(4, move |request| {
-            certificate_response(request).gated(gate.clone())
+            let result = if status == 200 {
+                certificate_response(request)
+            } else {
+                MockResponse::json(status, "{}")
+            };
+            result.gated(gate.clone())
         });
         let auth = AuthService::new(
             store.xiaomi(),
@@ -115,18 +120,14 @@ fn a_late_bridge_certificate_cannot_replace_the_current_generation() {
             let mut renewal =
                 Box::pin(auth.renew_bridge_certificate(&original, generation, || NOW));
             assert!(poll_once(renewal.as_mut()).await.is_none());
-            loop {
-                if requests.try_recv().is_ok() {
-                    break;
-                }
-                async_io::Timer::after(Duration::from_millis(1)).await;
-            }
+            assert!(received(&requests).await.target.contains("get_central_crt"));
             store.xiaomi().fixture_update_tokens(&fresh).unwrap();
             release.send(()).unwrap();
             assert!(matches!(renewal.await, Err(AuthError::Missing(_))));
             let saved = store.xiaomi().load().unwrap().unwrap();
             assert_eq!(saved.ha_authorization().unwrap().tokens, fresh);
             assert_eq!(saved.hub, original.hub);
+            assert!(!saved.ha.stopped);
         });
     }
 }
@@ -243,12 +244,7 @@ fn missing_hub_identity_survives_cancel_and_reopen_before_certificate_retry() {
     block_on(async {
         let mut pending = Box::pin(auth.renew_bridge_certificate(&original, generation, || NOW));
         assert!(poll_once(pending.as_mut()).await.is_none());
-        loop {
-            if requests.try_recv().is_ok() {
-                break;
-            }
-            async_io::Timer::after(Duration::from_millis(1)).await;
-        }
+        assert!(received(&requests).await.target.contains("get_central_crt"));
         drop(pending);
     });
     let identity = store.xiaomi().load().unwrap().unwrap().hub.unwrap();
@@ -265,6 +261,7 @@ fn missing_hub_identity_survives_cancel_and_reopen_before_certificate_retry() {
     )
     .unwrap();
     let renewed = block_on(auth.renew_bridge_certificate(&record, generation, || NOW)).unwrap();
+    assert_eq!(renewed.update, CertificateUpdate::Updated);
     let hub = renewed.credentials.hub.unwrap();
     assert_eq!(hub.virtual_did, identity.virtual_did);
     assert_eq!(hub.private_key_pem, identity.private_key_pem);
@@ -296,46 +293,11 @@ fn certificate_storage_failures_do_not_publish_unsaved_identity_or_certificate()
             block_on(auth.renew_bridge_certificate(&original, generation, || NOW)),
             Err(AuthError::Storage(_))
         ));
+        assert_eq!(
+            auth.saved_bridge_credentials().unwrap().as_ref(),
+            Some(&original)
+        );
         assert_eq!(store.xiaomi().load().unwrap(), Some(original));
         assert_eq!(requests.try_iter().count(), usize::from(!fail_identity));
-    }
-}
-
-#[test]
-fn late_certificate_error_is_not_reported_after_identical_token_refresh() {
-    for status in [401, 503] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let original = valid_record("uid", "old-access", NOW, NOW + 60);
-        store.xiaomi().fixture_replace(&original).unwrap();
-        let authorization = original.ha_authorization().unwrap();
-        let generation = store.xiaomi().snapshot().unwrap().ha_generation().unwrap();
-        let (release, gate) = flume::bounded(1);
-        let (base, requests) = dynamic_mock_server(1, move |_| {
-            MockResponse::json(status, "{}").gated(gate.clone())
-        });
-        let auth = AuthService::new(
-            store.xiaomi(),
-            CloudClient::for_test(&base, Duration::from_secs(1)).unwrap(),
-        )
-        .unwrap();
-        block_on(async {
-            let mut pending =
-                Box::pin(auth.renew_bridge_certificate(&original, generation, || NOW));
-            assert!(poll_once(pending.as_mut()).await.is_none());
-            loop {
-                if requests.try_recv().is_ok() {
-                    break;
-                }
-                async_io::Timer::after(Duration::from_millis(1)).await;
-            }
-            store
-                .xiaomi()
-                .fixture_update_tokens(&authorization.tokens)
-                .unwrap();
-            release.send(()).unwrap();
-            assert!(matches!(pending.await, Err(AuthError::Missing(_))));
-            assert!(!store.xiaomi().load().unwrap().unwrap().ha.stopped);
-        });
     }
 }
