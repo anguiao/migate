@@ -1,7 +1,7 @@
-use super::super::{ConfigurationRetry, run_lifecycle, serve_instances};
+use super::super::{ConfigurationRetry, run_lifecycle, serve_instance};
 use super::{
-    Advertisement, AppSource, BridgeOptions, Cell, Management, Rc, StartupGate, Store,
-    WaitingDeadline, block_on, future, outlet, status,
+    Advertisement, AppSource, BridgeOptions, Management, Rc, StartupGate, Store, WaitingDeadline,
+    block_on, future, outlet, status,
 };
 
 fn on_matter_stack<F: std::future::Future<Output = ()>>(
@@ -113,7 +113,7 @@ fn a_configuration_prepare_or_apply_failure_retries_the_same_pending_change() {
 
 #[test]
 fn stop_error_and_rebuild_propagate_the_original_matter_callback_failure() {
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     enum Exit {
         Stop,
         Error,
@@ -124,73 +124,59 @@ fn stop_error_and_rebuild_propagate_the_original_matter_callback_failure() {
             let directory = tempfile::tempdir().unwrap();
             let store = Store::open(directory.path()).unwrap();
             let identity = store.load_identity().unwrap();
-            let status = status(&store);
             let source = AppSource::new(&store, Some(outlet()));
             source.confirm_all();
             let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
-            let management = Management::new(&status);
-            management.publish(app.clone());
-            let waiting = event_listener::Event::new();
-            let gate_entered = waiting.listen();
-            let gate = StartupGate::until(WaitingDeadline(waiting));
-            let mut advertisement = Advertisement::new(0);
-            let write = std::cell::RefCell::new(None::<Box<dyn FnOnce()>>);
-            let count = Cell::new(0);
-            let make_bridge = || {
-                count.set(count.get() + 1);
-                assert_eq!(
-                    count.get(),
-                    1,
-                    "a persistence failure must stop the rebuild"
-                );
-                let bridge = crate::matter::Bridge::new(&store, &identity, app.clone());
-                *write.borrow_mut() = Some(Box::new(bridge.persistence_write_for_test(42)));
-                bridge
-            };
-            let signal = Box::pin(async {
-                gate_entered.await;
-                rusqlite::Connection::open(store.path()).unwrap().execute_batch(
-                    "CREATE TRIGGER reject_callback BEFORE INSERT ON blobs WHEN NEW.key = 42 BEGIN SELECT RAISE(ABORT, 'callback'); END").unwrap();
-                write.borrow_mut().take().unwrap()();
-                match exit {
-                    Exit::Stop => Ok(()),
-                    Exit::Error => Err("terminal stopped".into()),
-                    Exit::Rebuild => {
-                        source.describe(
-                            crate::device::PhysicalDeviceDescription::new(
-                                crate::device::DeviceKey::new("xiaomi", "second"),
-                                "Second",
-                                outlet().functions().to_vec(),
-                            )
-                            .unwrap(),
-                        );
-                        source.stage();
-                        future::pending().await
-                    }
-                }
-            });
-            let run = serve_instances(
+            let bridge = crate::matter::Bridge::new(&store, &identity, app.clone());
+            let gate = StartupGate::new(super::super::INITIAL_READ_LIMIT);
+            let mut retry = ConfigurationRetry::new(app.pending(), std::time::Instant::now());
+            let (stop, stopped) = flume::bounded(1);
+            // Keep the runner pending so only the selected exit can surface the error.
+            let mut run = std::pin::pin!(serve_instance(
                 &app,
                 &gate,
-                &management,
-                &mut advertisement,
-                (Box::pin(future::pending()), signal),
-                |_| Ok(()),
-                make_bridge,
-            );
+                &bridge,
+                &mut retry,
+                future::pending(),
+                Box::pin(async { stopped.recv_async().await.unwrap() }),
+                future::pending(),
+            ));
+            assert!(future::poll_once(run.as_mut()).await.is_none());
+            rusqlite::Connection::open(store.path()).unwrap().execute_batch(
+                "CREATE TRIGGER reject_callback BEFORE INSERT ON blobs WHEN NEW.key = 42 BEGIN SELECT RAISE(ABORT, 'callback'); END",
+            ).unwrap();
+            bridge.write_test_blob(42).unwrap_err();
+            match exit {
+                Exit::Stop => stop.send(Ok(())).unwrap(),
+                Exit::Error => stop.send(Err("terminal stopped".into())).unwrap(),
+                Exit::Rebuild => {
+                    source.describe(
+                        crate::device::PhysicalDeviceDescription::new(
+                            crate::device::DeviceKey::new("xiaomi", "second"),
+                            "Second",
+                            outlet().functions().to_vec(),
+                        )
+                        .unwrap(),
+                    );
+                    source.stage();
+                }
+            }
             let error = future::or(run, async {
                 async_io::Timer::after(std::time::Duration::from_secs(5)).await;
-                Err("timed out before releasing the Matter instance".into())
+                panic!("timed out waiting for {exit:?}");
             })
             .await
-            .unwrap_err();
+            .expect_err("the Matter write failure must stop the lifecycle");
             let error = error
                 .downcast_ref::<crate::storage::StorageError>()
-                .unwrap();
+                .expect("the original storage error must take precedence");
             assert_eq!(error.operation(), "write Matter data for key 42");
             assert_eq!(error.path(), store.path());
             if matches!(exit, Exit::Rebuild) {
-                assert!(app.pending(), "the rebuild plan must have run");
+                assert!(
+                    app.pending(),
+                    "the rebuild must not commit after a storage failure"
+                );
             }
         }
     });

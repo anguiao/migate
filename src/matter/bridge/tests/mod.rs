@@ -46,12 +46,10 @@ fn cancelled_run_keeps_a_recorded_storage_failure() {
                 |_| Ok(()),
             ));
             assert!(block_on(poll_once(running.as_mut())).is_none());
-            let mut callback_store = bridge.store.clone();
             let db = rusqlite::Connection::open(store.path()).unwrap();
             db.execute("ALTER TABLE blobs RENAME TO unavailable_blobs", [])
                 .unwrap();
-            assert!(callback_store.store(1, b"value", &mut []).is_err());
-            drop(callback_store);
+            bridge.write_test_blob(1).unwrap_err();
 
             drop(running);
             block_on(advertisement.stop());
@@ -65,10 +63,7 @@ fn cancelled_run_keeps_a_recorded_storage_failure() {
 }
 
 impl Bridge<'_> {
-    pub(crate) fn persistence_write_for_test(&self, key: u16) -> impl FnOnce() + use<> {
-        let mut callback = self.store.clone();
-        move || {
-            assert!(callback.store(key, b"data", &mut []).is_err());
-        }
+    pub(crate) fn write_test_blob(&self, key: u16) -> Result<(), rs_matter::error::Error> {
+        self.store.clone().store(key, b"data", &mut [])
     }
 }
