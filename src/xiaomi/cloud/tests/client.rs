@@ -45,16 +45,24 @@ fn protected_requests_do_not_interpret_oauth_details() {
 
 #[test]
 fn cloud_errors_are_classified_and_sanitized() {
-    for (status, body, unauthorized) in [
-        (401, "token-secret", true),
-        (403, "forbidden-secret", false),
-        (200, r#"{"code":-7,"message":"business-secret"}"#, false),
-        (200, "protocol-secret", false),
+    for (status, body, kind) in [
+        (401, "token-secret", CloudErrorKind::Unauthorized),
+        (403, "forbidden-secret", CloudErrorKind::HttpStatus(403)),
+        (
+            200,
+            r#"{"code":-7,"message":"business-secret"}"#,
+            CloudErrorKind::Business(-7),
+        ),
+        (200, "protocol-secret", CloudErrorKind::Protocol),
     ] {
         let (base, _) = mock_server(vec![MockResponse::json(status, body)]);
         let client = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();
         let error = future::block_on(client.get_home("access-secret")).unwrap_err();
-        assert_eq!(error.is_unauthorized(), unauthorized);
+        assert_eq!(error.kind(), &kind);
+        assert_eq!(
+            error.is_unauthorized(),
+            kind == CloudErrorKind::Unauthorized
+        );
         let diagnostic = format!("{error:?} {error}");
         assert!(!diagnostic.contains("secret"));
     }
@@ -78,31 +86,30 @@ fn certificate_request_sends_only_base64_csr() {
 }
 
 #[test]
-fn requests_time_out_and_do_not_follow_redirects() {
-    let (base, _) = mock_server(vec![
-        MockResponse::json(200, r#"{"code":0,"result":{"homelist":[]}}"#)
-            .delayed(Duration::from_millis(100)),
-    ]);
-    let client = CloudClient::for_test(&base, Duration::from_millis(10)).unwrap();
-    assert!(
-        future::block_on(client.get_home("access"))
-            .unwrap_err()
-            .is_timeout()
-    );
+fn requests_time_out_while_waiting_for_headers_or_body() {
+    for partial_body in [false, true] {
+        let (_release, gate) = flume::bounded(0);
+        let (sent, body_started) = flume::bounded(1);
+        let response = MockResponse::json(200, r#"{"code":0,"result":{"homelist":[]}}"#);
+        let response = if partial_body {
+            response.hold_body_after(5, sent, gate)
+        } else {
+            response.gated(gate)
+        };
+        let (base, requests) = mock_server(vec![response]);
+        let client = CloudClient::for_test(&base, Duration::from_millis(400)).unwrap();
+        assert!(
+            future::block_on(client.get_home("access"))
+                .unwrap_err()
+                .is_timeout()
+        );
+        assert_eq!(body_started.try_recv().is_ok(), partial_body);
+        assert_eq!(requests.try_iter().count(), 1);
+    }
+}
 
-    let (base, _) = mock_server(vec![MockResponse::delayed_body(
-        200,
-        r#"{"code":0,"result":{"homelist":[]}}"#,
-        5,
-        Duration::from_millis(100),
-    )]);
-    let client = CloudClient::for_test(&base, Duration::from_millis(10)).unwrap();
-    assert!(
-        future::block_on(client.get_home("access"))
-            .unwrap_err()
-            .is_timeout()
-    );
-
+#[test]
+fn requests_do_not_follow_redirects() {
     let redirect = "HTTP/1.1 302 Found\r\nLocation: /followed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     let (base, _) = mock_server(vec![MockResponse::raw(redirect)]);
     let client = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();

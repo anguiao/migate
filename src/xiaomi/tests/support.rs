@@ -27,7 +27,7 @@ pub(crate) struct ReceivedRequest {
 pub(crate) struct MockResponse {
     wire: String,
     delay: Duration,
-    split_at: Option<usize>,
+    body_prefix: Option<(usize, flume::Sender<()>)>,
     gate: Option<flume::Receiver<()>>,
     finished: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -40,7 +40,7 @@ impl MockResponse {
                 body.len()
             ),
             delay: Duration::ZERO,
-            split_at: None,
+            body_prefix: None,
             gate: None,
             finished: None,
         }
@@ -50,7 +50,7 @@ impl MockResponse {
         Self {
             wire: wire.into(),
             delay: Duration::ZERO,
-            split_at: None,
+            body_prefix: None,
             gate: None,
             finished: None,
         }
@@ -71,12 +71,15 @@ impl MockResponse {
         self
     }
 
-    pub fn delayed_body(status: u16, body: &str, delivered: usize, delay: Duration) -> Self {
-        let mut response = Self::json(status, body);
-        let header_end = response.wire.find("\r\n\r\n").unwrap() + 4;
-        response.split_at = Some(header_end + delivered.min(body.len()));
-        response.delay = delay;
-        response
+    pub fn hold_body_after(
+        mut self,
+        bytes: usize,
+        sent: flume::Sender<()>,
+        gate: flume::Receiver<()>,
+    ) -> Self {
+        let header_end = self.wire.find("\r\n\r\n").unwrap() + 4;
+        self.body_prefix = Some((header_end + bytes, sent));
+        self.gated(gate)
     }
 }
 
@@ -146,19 +149,26 @@ fn start_dynamic_mock_server(
 }
 
 fn write_response(mut stream: Box<dyn HttpStream>, response: MockResponse) {
+    let mut bytes = response.wire.as_bytes();
+    if let Some((split_at, sent)) = response.body_prefix {
+        let (prefix, rest) = bytes.split_at(split_at);
+        if stream
+            .write_all(prefix)
+            .and_then(|()| stream.flush())
+            .is_err()
+        {
+            return;
+        }
+        let _ = sent.try_send(());
+        bytes = rest;
+    }
     if let Some(gate) = response.gate
         && gate.recv().is_err()
     {
         return;
     }
-    if let Some(split_at) = response.split_at {
-        let _ = stream.write_all(&response.wire.as_bytes()[..split_at]);
-        thread::sleep(response.delay);
-        let _ = stream.write_all(&response.wire.as_bytes()[split_at..]);
-    } else {
-        thread::sleep(response.delay);
-        let _ = stream.write_all(response.wire.as_bytes());
-    }
+    thread::sleep(response.delay);
+    let _ = stream.write_all(bytes);
     let _ = stream.finish();
     if let Some(finished) = response.finished {
         finished();
