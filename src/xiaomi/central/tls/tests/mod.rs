@@ -1,15 +1,22 @@
-use super::super::{CentralError, tls};
-use super::support::{TlsFixture, exchange_tls};
+pub(in crate::xiaomi) mod support;
+
+use super::{CentralError, connect};
 use futures_lite::future::block_on;
 use rcgen::ExtendedKeyUsagePurpose;
+use support::{TlsFixture, exchange_tls};
 
 #[test]
-fn gateway_tls_authenticates_both_peers_and_only_skips_hostname() {
+fn gateway_tls_accepts_trusted_peers_despite_a_different_hostname() {
     let server = TlsFixture::new(false);
     block_on(exchange_tls(&server, &server.credentials, &server.ca_pem)).unwrap();
     let mut legacy = TlsFixture::new(false);
     legacy.force_tls12 = true;
     block_on(exchange_tls(&legacy, &legacy.credentials, &legacy.ca_pem)).unwrap();
+}
+
+#[test]
+fn gateway_tls_rejects_untrusted_expired_and_wrong_usage_peers() {
+    let server = TlsFixture::new(false);
     let other = TlsFixture::new(false);
     assert_eq!(
         block_on(exchange_tls(&server, &server.credentials, &other.ca_pem)),
@@ -42,10 +49,20 @@ fn gateway_tls_authenticates_both_peers_and_only_skips_hostname() {
         block_on(exchange_tls(&server, &other.credentials, &server.ca_pem)),
         Err(CentralError::Tls)
     );
+}
+
+#[test]
+fn credentials_from_another_account_are_rejected_before_connecting() {
+    let server = TlsFixture::new(false);
     let mut wrong_identity = server.credentials.clone();
     wrong_identity.uid = "wrong-account".into();
     assert_eq!(
-        tls::client_config(&wrong_identity, &server.ca_pem).unwrap_err(),
+        block_on(connect(
+            ([127, 0, 0, 1], 1).into(),
+            &wrong_identity,
+            &server.ca_pem
+        ))
+        .unwrap_err(),
         CentralError::InvalidCredentials
     );
 }

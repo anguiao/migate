@@ -31,7 +31,7 @@ pub(super) async fn connect_tls(
     connect(address, record, XIAOMI_CA_PEM).await
 }
 
-pub(super) async fn connect(
+async fn connect(
     address: SocketAddr,
     record: &XiaomiRecord,
     ca_pem: &str,
@@ -58,10 +58,7 @@ pub(super) async fn connect(
     .await
 }
 
-pub(super) fn client_config(
-    record: &XiaomiRecord,
-    ca_pem: &str,
-) -> Result<Arc<ClientConfig>, CentralError> {
+fn client_config(record: &XiaomiRecord, ca_pem: &str) -> Result<Arc<ClientConfig>, CentralError> {
     let hub = record
         .hub
         .as_ref()
@@ -170,3 +167,6 @@ impl ServerCertVerifier for GatewayVerifier {
             .supported_schemes()
     }
 }
+
+#[cfg(test)]
+pub(in crate::xiaomi) mod tests;
