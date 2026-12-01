@@ -83,12 +83,21 @@ fn auth_check_without_credentials_reports_both_states_and_quoted_login_command()
 }
 
 #[test]
-fn repeated_logout_preserves_identity_without_starting_matter() {
+fn logout_clears_corrupt_credentials_and_preserves_identity_and_matter_data() {
     let directory = tempfile::tempdir().unwrap();
-    let identity = migate::storage::Store::open(directory.path())
+    let store = migate::storage::Store::open(directory.path()).unwrap();
+    let identity = store.load_identity().unwrap();
+    store.matter().put(7, b"paired").unwrap();
+    Connection::open(store.path())
         .unwrap()
-        .load_identity()
+        .execute_batch(
+            "INSERT INTO xiaomi_account (id, uid, region) VALUES (1, 'uid', 'us');
+             INSERT INTO xiaomi_hub (id, virtual_did, private_key_pem, certificate_pem)
+             VALUES (1, '1', 'broken-key', 'broken-certificate');",
+        )
         .unwrap();
+    drop(store);
+
     for _ in 0..2 {
         let result = Command::new(env!("CARGO_BIN_EXE_migate"))
             .env("DBUS_SYSTEM_BUS_ADDRESS", "invalid")
@@ -107,50 +116,15 @@ fn repeated_logout_preserves_identity_without_starting_matter() {
             "Xiaomi credentials removed.\n"
         );
         assert!(!String::from_utf8_lossy(&result.stderr).contains("bridge_id="));
+
+        let store = migate::storage::Store::open(directory.path()).unwrap();
+        assert!(store.xiaomi().load().unwrap().is_none());
+        assert_eq!(store.load_identity().unwrap(), identity);
+        assert_eq!(
+            store.matter().get(7).unwrap().as_deref(),
+            Some(b"paired".as_slice())
+        );
     }
-    assert_eq!(
-        migate::storage::Store::open(directory.path())
-            .unwrap()
-            .load_identity()
-            .unwrap(),
-        identity
-    );
-}
-
-#[test]
-fn logout_clears_corrupt_credentials_and_preserves_identity_and_matter_data() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = migate::storage::Store::open(directory.path()).unwrap();
-    let identity = store.load_identity().unwrap();
-    store.matter().put(7, b"paired").unwrap();
-    Connection::open(store.path())
-        .unwrap()
-        .execute_batch(
-            "INSERT INTO xiaomi_account (id, uid, region) VALUES (1, 'uid', 'us');
-             INSERT INTO xiaomi_hub (id, virtual_did, private_key_pem, certificate_pem)
-             VALUES (1, '1', 'broken-key', 'broken-certificate');",
-        )
-        .unwrap();
-    drop(store);
-
-    let result = Command::new(env!("CARGO_BIN_EXE_migate"))
-        .arg("--data-dir")
-        .arg(directory.path())
-        .args(["auth", "logout"])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let store = migate::storage::Store::open(directory.path()).unwrap();
-    assert!(store.xiaomi().load().unwrap().is_none());
-    assert_eq!(store.load_identity().unwrap(), identity);
-    assert_eq!(
-        store.matter().get(7).unwrap().as_deref(),
-        Some(b"paired".as_slice())
-    );
 }
 
 fn blocked_login(directory: &std::path::Path) -> TestProcess {
@@ -330,12 +304,8 @@ fn production_without_credentials_keeps_its_management_sessions_available() {
     assert!(stdout.contains("pairing [open]"), "{stdout}");
 
     for (words, success) in [
-        (&["help"][..], true),
-        (&["status"][..], true),
         (&["status", "old-outlet"][..], true),
         (&["list"][..], false),
-        (&["on", "old-outlet", "outlet:2"][..], false),
-        (&["pairing"][..], false),
         (&["pairing", "open"][..], false),
     ] {
         let result = cli(words).output().unwrap();

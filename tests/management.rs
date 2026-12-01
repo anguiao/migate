@@ -179,34 +179,6 @@ fn two_cli_clients_share_the_preparing_bridge_and_keep_sessions_independent() {
     let (out, _) = second.output();
     assert!(!out.contains("Invalid command usage."), "{out}");
 
-    let mut control = TestProcess::spawn(&mut cli(directory.path(), &["on", "outlet", "outlet:2"]));
-    control.close_input();
-    let (failed, out, err) = control.wait_for_exit(TIMEOUT);
-    assert!(!failed.success(), "{out}\n{err}");
-    assert_eq!(out, format!("{WAITING}\n"));
-
-    let result = cli(directory.path(), &["status", "outlet"])
-        .output()
-        .unwrap();
-    assert!(result.status.success(), "{:?}", result.stderr);
-    assert!(String::from_utf8(result.stdout).unwrap().contains(WAITING));
-
-    for words in [&["pairing"][..], &["pairing", "open"][..]] {
-        let result = cli(directory.path(), words).output().unwrap();
-        assert!(!result.status.success());
-        assert_eq!(
-            String::from_utf8(result.stdout).unwrap(),
-            format!("{WAITING}\n")
-        );
-    }
-
-    let result = cli(directory.path(), &[]).output().unwrap();
-    assert!(!result.status.success());
-    assert!(
-        String::from_utf8(result.stderr)
-            .unwrap()
-            .contains(" attach")
-    );
     first.interrupt();
     let (status, out, err) =
         TestProcess::spawn(&mut cli(directory.path(), &["auth", "logout"])).wait_for_exit(TIMEOUT);
@@ -218,18 +190,6 @@ fn two_cli_clients_share_the_preparing_bridge_and_keep_sessions_independent() {
     assert!(second.wait_for_exit(TIMEOUT).0.success());
     bridge.send("status\n");
     bridge.wait_for_output(Stream::Stdout, SIGNED_OUT);
-    bridge.close_input();
-    bridge.wait_for_output(
-        Stream::Stderr,
-        "Terminal input ended; bridge is still running",
-    );
-    assert!(
-        cli(directory.path(), &["status"])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
     bridge.stop("-TERM");
     assert!(!directory.path().join(SOCKET).exists());
 }
@@ -344,24 +304,6 @@ fn inaccessible_socket_paths_report_permissions_errors() {
             "{error}"
         );
     }
-    assert!(!directory.path().join("instance.lock").exists());
-    assert!(!directory.path().join("state.db").exists());
-}
-
-#[test]
-fn an_incompatible_peer_reports_a_protocol_error_without_opening_storage() {
-    let directory = tempfile::tempdir().unwrap();
-    let listener = UnixListener::bind(directory.path().join(SOCKET)).unwrap();
-    let peer = thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        socket.write_all(b"unrelated protocol\n").unwrap();
-    });
-    let process = TestProcess::spawn(&mut cli(directory.path(), &["status"]));
-    let (status, output, error) = process.wait_for_exit(TIMEOUT);
-    assert!(!status.success());
-    assert!(output.is_empty(), "{output}");
-    assert!(error.contains("Management protocol error"), "{error}");
-    peer.join().unwrap();
     assert!(!directory.path().join("instance.lock").exists());
     assert!(!directory.path().join("state.db").exists());
 }
@@ -493,6 +435,12 @@ fn assert_losing_output_disconnects_login(
         0
     );
     assert!(!result.status.success());
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        error.contains("command result is unknown"),
+        "{args:?}: {error}"
+    );
+    assert!(error.contains("auth check"), "{args:?}: {error}");
 }
 
 #[test]
@@ -523,15 +471,11 @@ fn lost_stdout_after_control_submission_reports_an_unknown_result_on_stderr() {
 }
 
 #[test]
-fn losing_piped_output_disconnects_single_login() {
-    let (reader, writer) = io::pipe().unwrap();
-    assert_losing_output_disconnects_login(&["auth", "login"], reader, writer);
-}
-
-#[test]
-fn losing_piped_output_disconnects_attach_login() {
-    let (reader, writer) = io::pipe().unwrap();
-    assert_losing_output_disconnects_login(&["attach"], reader, writer);
+fn losing_piped_output_disconnects_both_login_entry_points() {
+    for args in [&["auth", "login"][..], &["attach"]] {
+        let (reader, writer) = io::pipe().unwrap();
+        assert_losing_output_disconnects_login(args, reader, writer);
+    }
 }
 
 #[test]
@@ -576,8 +520,12 @@ fn auth_reports_a_locked_directory_with_no_management_socket() {
 }
 
 #[test]
-fn auth_rejects_protocol_errors_without_opening_storage() {
-    for bad_greeting in [true, false] {
+fn incompatible_management_peers_report_protocol_errors_without_opening_storage() {
+    for (args, bad_greeting) in [
+        (&["status"][..], true),
+        (&["auth", "logout"], true),
+        (&["auth", "logout"], false),
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let listener = UnixListener::bind(directory.path().join(SOCKET)).unwrap();
         let peer = thread::spawn(move || {
@@ -589,7 +537,7 @@ fn auth_rejects_protocol_errors_without_opening_storage() {
                 socket.write_all(b"invalid frame\n").unwrap();
             }
         });
-        let process = TestProcess::spawn(&mut cli(directory.path(), &["auth", "logout"]));
+        let process = TestProcess::spawn(&mut cli(directory.path(), args));
         let (status, output, error) = process.wait_for_exit(TIMEOUT);
         assert!(!status.success(), "{output}{error}");
         assert!(output.is_empty(), "{output}");

@@ -110,28 +110,74 @@ fn commands_are_parsed_only_after_global_options() {
             Command::Auth(command)
         );
     }
+    for (words, expected) in [
+        (vec!["attach"], Command::Attach),
+        (
+            vec!["status", "outlet"],
+            Command::Online(vec!["status".into(), "outlet".into()]),
+        ),
+        (
+            vec!["on", "panel", "relay:2"],
+            Command::Online(vec!["on".into(), "panel".into(), "relay:2".into()]),
+        ),
+    ] {
+        let mut prefixed = vec!["--data-dir", "cli"];
+        prefixed.extend_from_slice(&words);
+        for args in [words, prefixed] {
+            assert_eq!(
+                config(&args, None, Some("/home/me")).unwrap().command,
+                expected
+            );
+        }
+    }
 }
 
 #[test]
 fn invalid_configuration_is_rejected() {
-    for args in [
-        vec!["--other"],
-        vec!["--data-dir"],
-        vec!["--data-dir", "--other"],
-        vec!["--data-dir", ""],
-        vec!["--data-dir", "a", "extra"],
-        vec!["--data-dir", "a", "--data-dir", "b"],
-        vec!["auth"],
-        vec!["auth", "other"],
-        vec!["auth", "check", "extra"],
-        vec!["auth", "check", "--data-dir", "late"],
-        vec!["--data-dir", "auth", "check"],
+    for (args, reason) in [
+        (vec!["--other"], "Invalid argument: --other"),
+        (vec!["--data-dir"], "--data-dir requires a path"),
+        (vec!["--data-dir", "--other"], "--data-dir requires a path"),
+        (vec!["--data-dir", ""], "Data directory cannot be empty"),
+        (vec!["--data-dir", "a", "extra"], "Invalid argument: extra"),
+        (
+            vec!["--data-dir", "a", "--data-dir", "b"],
+            "Invalid argument: --data-dir",
+        ),
+        (vec!["auth"], "auth requires a command"),
+        (vec!["auth", "other"], "Invalid auth command: other"),
+        (vec!["auth", "check", "extra"], "Invalid argument: extra"),
+        (
+            vec!["auth", "check", "--data-dir", "late"],
+            "Invalid argument: --data-dir",
+        ),
+        (
+            vec!["--data-dir", "auth", "check"],
+            "Invalid argument: check",
+        ),
+        (vec!["attach", "extra"], "Invalid argument: extra"),
+        (
+            vec!["status", "--data-dir", "late"],
+            "--data-dir must precede the command",
+        ),
     ] {
-        assert!(
-            config(&args, Some("valid"), Some("/home/me")).is_err(),
-            "{args:?}"
-        );
+        let error = config(&args, Some("valid"), Some("/home/me")).unwrap_err();
+        assert_eq!(error.to_string().lines().next(), Some(reason), "{args:?}");
     }
+    use std::os::unix::ffi::OsStringExt;
+    let error = Config::parse(
+        [OsString::from("status"), OsString::from_vec(vec![0xff])],
+        None,
+        None,
+        None,
+        Path::new("/"),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("Command arguments must be valid UTF-8")
+    );
     assert!(config(&[], Some(""), Some("/home/me")).is_err());
     assert!(config(&[], None, None).is_err());
     assert!(config(&[], None, Some("")).is_err());
