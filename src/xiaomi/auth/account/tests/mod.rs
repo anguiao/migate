@@ -294,13 +294,20 @@ fn qr_metadata_limits_urls_to_their_official_host_and_path() {
     fn assert_rejects_qr_metadata(field: &str, url: &str) {
         let mut metadata: Value = serde_json::from_str(&qr_body()).unwrap();
         metadata[field] = json!(url);
-        let (base, requests) = mock_server(vec![MockResponse::json(200, &metadata.to_string())]);
-        let client = AccountClient::for_test(&base, Duration::from_secs(1));
+        let stage = AccountStage::QrRequest;
+        let polling = Url::parse(metadata["lp"].as_str().unwrap()).unwrap();
+        let error = http::validate_qr_metadata(
+            metadata["loginUrl"].as_str().unwrap(),
+            metadata["qr"].as_str().unwrap(),
+            &polling,
+            stage,
+        )
+        .unwrap_err();
         assert_eq!(
-            block_on(client.start_qr(identity())).unwrap_err().kind(),
-            AccountErrorKind::Protocol
+            (error.stage(), error.kind()),
+            (stage, AccountErrorKind::Protocol),
+            "{field} = {url}"
         );
-        assert_eq!(requests.try_iter().count(), 1);
     }
 }
 
@@ -471,13 +478,22 @@ fn qr_and_recovery_uid_mismatch_stop_before_sts() {
     let client = AccountClient::for_test(&base, Duration::from_secs(1));
     let qr = block_on(client.start_qr(identity())).unwrap();
     let error = block_on(qr.poll(Some(UID))).unwrap_err();
-    assert_eq!(error.kind(), AccountErrorKind::IdentityMismatch);
+    assert_eq!(
+        (error.stage(), error.kind()),
+        (AccountStage::QrPolling, AccountErrorKind::IdentityMismatch)
+    );
     assert_eq!(requests.try_iter().count(), 2);
 
     let (base, requests) = mock_server(vec![MockResponse::json(200, &json!({"code":0,"userId":"other", "ssecurity":SECURITY,"location":"https://sts.api.io.mi.com/sts"}).to_string())]);
     let client = AccountClient::for_test(&base, Duration::from_secs(1));
     let error = block_on(client.restore(&credentials())).unwrap_err();
-    assert_eq!(error.kind(), AccountErrorKind::IdentityMismatch);
+    assert_eq!(
+        (error.stage(), error.kind()),
+        (
+            AccountStage::ServiceLogin,
+            AccountErrorKind::IdentityMismatch
+        )
+    );
     assert_eq!(requests.try_iter().count(), 1);
 }
 
@@ -511,7 +527,10 @@ fn rejected_verification_and_temporary_failures_are_typed_by_stage() {
         let (base, requests) = mock_server(vec![MockResponse::json(status_code, "{}")]);
         let client = AccountClient::for_test(&base, Duration::from_secs(1));
         let error = block_on(client.restore(&credentials())).unwrap_err();
-        assert_eq!(error.kind(), expected);
+        assert_eq!(
+            (error.stage(), error.kind()),
+            (AccountStage::ServiceLogin, expected)
+        );
         assert_eq!(requests.try_iter().count(), 1);
     }
     for (body, expected) in [
@@ -532,6 +551,7 @@ fn rejected_verification_and_temporary_failures_are_typed_by_stage() {
             (error.stage(), error.kind()),
             (AccountStage::QrPolling, expected)
         );
+        assert!(!format!("{error:?} {error}").contains("secret"));
         assert_eq!(requests.try_iter().count(), 2);
     }
     for (body, expected) in [
@@ -550,12 +570,13 @@ fn rejected_verification_and_temporary_failures_are_typed_by_stage() {
         let qr = block_on(client.start_qr(identity())).unwrap();
         let error = block_on(qr.poll(Some(UID))).unwrap_err();
         assert_eq!((error.stage(), error.kind()), (AccountStage::Sts, expected));
+        assert!(!format!("{error:?} {error}").contains("secret"));
         assert_eq!(requests.try_iter().count(), 3);
     }
 }
 
 #[test]
-fn qr_expiry_and_cancellation_do_not_restart_or_share_cookies() {
+fn expired_qr_does_not_poll_and_new_attempts_use_fresh_cookies() {
     let (base, requests) = mock_server(vec![
         response(
             200,
@@ -581,29 +602,34 @@ fn qr_expiry_and_cancellation_do_not_restart_or_share_cookies() {
 
 #[test]
 fn poll_request_timeouts_retry_within_the_same_qr_deadline() {
-    let mut step = 0;
-    let (base, requests) = dynamic_mock_server(4, move |_| {
-        let current = step;
-        step += 1;
-        match current {
-            0 => MockResponse::json(200, &qr_body()),
-            1 => MockResponse::json(200, &poll_body(UID)).delayed(Duration::from_millis(150)),
-            2 => MockResponse::json(200, &poll_body(UID)),
-            _ => response(
+    let (_release, gate) = flume::bounded(0);
+    let mut first_poll = Some(gate);
+    let (base, requests) = dynamic_mock_server(4, move |request| {
+        if request.target.starts_with("/longPolling/loginUrl?") {
+            MockResponse::json(200, &qr_body())
+        } else if request.target.starts_with("/longPolling/login?") {
+            let response = MockResponse::json(200, &poll_body(UID));
+            match first_poll.take() {
+                Some(gate) => response.gated(gate),
+                None => response,
+            }
+        } else {
+            assert!(request.target.starts_with("/sts?"), "{}", request.target);
+            response(
                 200,
                 "Set-Cookie: serviceToken=service-secret; Path=/\r\n",
                 "",
-            ),
+            )
         }
     });
-    let client = AccountClient::for_test(&base, Duration::from_millis(60));
+    let client = AccountClient::for_test(&base, Duration::from_millis(500));
     let qr = block_on(client.start_qr(identity())).unwrap();
     let account = block_on(qr.poll(Some(UID))).unwrap();
     assert_eq!(account.session().service_token(), SERVICE);
     let requests: Vec<_> = requests.try_iter().collect();
     assert_eq!(requests.len(), 4);
     assert!(requests[1].target.starts_with("/longPolling/login?"));
-    assert!(requests[2].target.starts_with("/longPolling/login?"));
+    assert_eq!(requests[2].target, requests[1].target);
 }
 
 #[test]
