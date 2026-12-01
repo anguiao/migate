@@ -12,12 +12,21 @@ fn manual_mips_fields(fields: &[(u8, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
-fn tlv_preserves_message_roundtrip() {
+fn tlv_encodes_gateway_fields_with_and_without_a_reply_topic() {
     let payload = json!({"value":true});
-    let encoded = wire::encode_mips(7, Some("client/reply"), &payload);
-    let message = wire::decode_mips(&encoded).unwrap();
-    assert_eq!(message.id, 7);
-    assert_eq!(message.payload, payload);
+    for reply in [Some("client/reply"), None] {
+        let id = 7u32.to_le_bytes();
+        let mut fields = vec![(0, id.as_slice()), (3, b"local\0".as_slice())];
+        if reply.is_some() {
+            fields.push((1, b"client/reply\0"));
+        }
+        fields.push((2, b"{\"value\":true}\0"));
+        let encoded = wire::encode_mips(7, reply, &payload);
+        assert_eq!(encoded, manual_mips_fields(&fields));
+        let message = wire::decode_mips(&encoded).unwrap();
+        assert_eq!(message.id, 7);
+        assert_eq!(message.payload, payload);
+    }
 }
 
 #[test]
@@ -96,16 +105,24 @@ fn mips_rejects_truncated_field_lengths() {
 
 #[test]
 fn malformed_tlv_errors_do_not_disclose_payloads() {
-    for bytes in [
-        vec![],
-        vec![4, 0, 0, 0, 0, 1],
-        vec![0, 0, 0, 0, 2],
-        b"private payload".to_vec(),
-    ] {
+    for payload in [b"private payload".as_slice(), b"private payload\xff"] {
+        let bytes = manual_mips_fields(&[(0, &7u32.to_le_bytes()), (2, payload)]);
         let error = wire::decode_mips(&bytes).unwrap_err();
+        assert_eq!(error, CentralError::Protocol);
         assert!(!format!("{error:?} {error}").contains("private payload"));
     }
-    let mut bytes = wire::encode_mips(1, None, &json!({"value":true}));
-    bytes.extend_from_slice(&[4, 0, 0, 0, 0, 1, 0, 0, 0]);
-    assert!(wire::decode_mips(&bytes).is_err());
+}
+
+#[test]
+fn mips_rejects_each_duplicate_known_field() {
+    let id = 1u32.to_le_bytes();
+    let fields = [(0, id.as_slice()), (3, b"local"), (1, b"reply"), (2, b"{}")];
+    for duplicate in fields {
+        let mut bytes = manual_mips_fields(&fields);
+        bytes.extend(manual_mips_fields(&[duplicate]));
+        assert_eq!(
+            wire::decode_mips(&bytes).unwrap_err(),
+            CentralError::Protocol
+        );
+    }
 }
