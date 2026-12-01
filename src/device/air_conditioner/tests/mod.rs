@@ -43,14 +43,14 @@ fn standard_constraints_allow_all_confirmed_modes_temperatures_and_speeds() {
 }
 
 #[test]
-fn runtime_constraints_replace_mode_and_parameter_permissions_without_changing_grid() {
+fn restricted_modes_enforce_the_grid_and_sort_temperature_and_speed_permissions() {
     use AirConditionerFanSpeed::{Auto, High, Low};
     use AirConditionerMode::{Cool, Dry, Fan, Heat};
     let grid = TemperatureGrid::new(16, 30, 2).unwrap();
     let constraints = AirConditionerConstraints::new(
         grid,
         [
-            (Cool, vec![16, 26, 30], vec![Auto, Low, High]),
+            (Cool, vec![26, 30, 16], vec![High, Auto, Low]),
             (AirConditionerMode::Auto, vec![], vec![Auto, Low, High]),
             (Dry, vec![16, 26], vec![Low]),
         ],
@@ -87,14 +87,11 @@ fn runtime_constraints_replace_mode_and_parameter_permissions_without_changing_g
     assert_eq!(constraints.speeds(Dry), Some([Low].as_slice()));
     assert_eq!(constraints.temperatures(Fan), None);
 
-    let replacement = AirConditionerConstraints::standard(grid);
-    assert!(
-        replacement
-            .validate_temperature(AirConditionerMode::Auto, 26)
-            .is_ok()
+    assert_eq!(
+        constraints.temperatures(Cool),
+        Some([16, 26, 30].as_slice())
     );
-    assert!(replacement.validate_speed(Dry, High).is_ok());
-    assert_eq!(replacement.grid(), constraints.grid());
+    assert_eq!(constraints.speeds(Cool), Some([Auto, Low, High].as_slice()));
 }
 
 #[test]
@@ -141,7 +138,14 @@ fn source_observations_keep_each_field_unknown_until_reported_and_preserve_metad
     assert_eq!(state.speed.value, None);
     assert_eq!(state.swing.value, None);
 
+    let revision = function.snapshot().revision;
     function.observe_air_conditioner(AirConditionerValue::Power(true), Some(11), 12);
+    let partial = observed();
+    assert!(function.snapshot().revision > revision);
+    assert_eq!(partial.mode, state.mode);
+    assert_eq!(partial.temperature, state.temperature);
+    assert_eq!(partial.speed, state.speed);
+    assert_eq!(partial.swing, state.swing);
     function.observe_air_conditioner(
         AirConditionerValue::Mode(AirConditionerMode::Cool),
         None,

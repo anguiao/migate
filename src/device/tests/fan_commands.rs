@@ -168,6 +168,7 @@ fn cached_on_alone_does_not_prove_the_fan_is_currently_on() {
         let (device, mut receiver) = fan(true);
         let function = &device.functions()[0];
         function.observe_cached_fan(FanValue::Power(true), Some(1), 1);
+        assert_eq!(function.snapshot().fan().unwrap().power.value, Some(true));
         let action = function.begin_fan(FanCommand::Speed(30)).unwrap();
         let request = next_fan(&mut receiver).await;
         assert!(request.needs_power_on());

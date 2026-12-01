@@ -31,10 +31,42 @@ async fn next_air_conditioner(receiver: &mut CommandReceiver) -> AirConditionerR
     }
 }
 
-fn planning_mode(function: &crate::device::Function) -> Option<Mode> {
-    let state = function.0.state.lock().unwrap();
-    let runtime = state.air_conditioner().unwrap();
-    runtime.planning_mode.or(runtime.observed_mode)
+fn mode_specific_constraints(function: &crate::device::Function) {
+    use crate::device::air_conditioner::AirConditionerConstraints;
+    function.set_air_conditioner_constraints(
+        AirConditionerConstraints::new(
+            TemperatureGrid::new(16, 30, 1).unwrap(),
+            [
+                (Mode::Cool, vec![22], vec![]),
+                (Mode::Heat, vec![24], vec![]),
+                (Mode::Dry, vec![26], vec![]),
+                (Mode::Fan, vec![], vec![]),
+            ],
+        )
+        .unwrap(),
+    );
+}
+
+async fn accepts_temperature(
+    function: &crate::device::Function,
+    receiver: &mut CommandReceiver,
+    temperature: i16,
+) -> bool {
+    let action = function
+        .begin_air_conditioner(AirConditionerCommand::Temperature(temperature))
+        .unwrap();
+    let request = next_air_conditioner(receiver).await;
+    let planned = request.plan();
+    request.reject(CommandError::Cancelled);
+    assert_eq!(action.accepted().await, Err(CommandError::Cancelled));
+    match planned {
+        Ok(steps) => {
+            assert_eq!(steps, [Step::Temperature(temperature)]);
+            true
+        }
+        Err(CommandError::InvalidInState) => false,
+        result => panic!("unexpected plan: {result:?}"),
+    }
 }
 
 #[test]
@@ -93,6 +125,7 @@ fn accepted_mode_is_only_a_command_context_until_new_feedback_arrives() {
     block_on(async {
         let (device, mut receiver) = air_conditioner();
         let function = &device.functions()[0];
+        mode_specific_constraints(function);
         function.observe_air_conditioner(AirConditionerValue::Power(true), Some(1), 1);
         function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Cool), Some(1), 1);
         let action = function
@@ -108,9 +141,10 @@ fn accepted_mode_is_only_a_command_context_until_new_feedback_arrives() {
             function.snapshot().air_conditioner().unwrap().mode.value,
             Some(Mode::Cool)
         );
-        assert_eq!(planning_mode(function), Some(Mode::Heat));
+        assert!(accepts_temperature(function, &mut receiver, 24).await);
         function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Dry), Some(2), 2);
-        assert_eq!(planning_mode(function), Some(Mode::Dry));
+        assert!(!accepts_temperature(function, &mut receiver, 24).await);
+        assert!(accepts_temperature(function, &mut receiver, 26).await);
     });
 }
 
@@ -381,6 +415,7 @@ fn fresh_feedback_wins_over_a_later_receipt_and_mode_failure_discards_temporary_
     block_on(async {
         let (device, mut receiver) = air_conditioner();
         let function = &device.functions()[0];
+        mode_specific_constraints(function);
         function.observe_air_conditioner(AirConditionerValue::Power(true), Some(1), 1);
         function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Cool), Some(1), 1);
         let action = function
@@ -392,7 +427,8 @@ fn fresh_feedback_wins_over_a_later_receipt_and_mode_failure_discards_temporary_
         request.step_accepted(Step::Mode(Mode::Heat)).unwrap();
         request.accept().unwrap();
         action.accepted().await.unwrap();
-        assert_eq!(planning_mode(function), Some(Mode::Dry));
+        assert!(!accepts_temperature(function, &mut receiver, 24).await);
+        assert!(accepts_temperature(function, &mut receiver, 26).await);
 
         let action = function
             .begin_air_conditioner(AirConditionerCommand::Mode(Mode::Heat))
@@ -402,7 +438,7 @@ fn fresh_feedback_wins_over_a_later_receipt_and_mode_failure_discards_temporary_
         request.step_accepted(Step::Mode(Mode::Heat)).unwrap();
         request.accept().unwrap();
         action.accepted().await.unwrap();
-        assert_eq!(planning_mode(function), Some(Mode::Heat));
+        assert!(accepts_temperature(function, &mut receiver, 24).await);
         let failed = function
             .begin_air_conditioner(AirConditionerCommand::Mode(Mode::Fan))
             .unwrap();
@@ -410,45 +446,52 @@ fn fresh_feedback_wins_over_a_later_receipt_and_mode_failure_discards_temporary_
         request.mark_sent(Step::Mode(Mode::Fan)).unwrap();
         request.reject(CommandError::Timeout);
         assert_eq!(failed.accepted().await, Err(CommandError::Timeout));
-        assert_eq!(planning_mode(function), Some(Mode::Dry));
+        assert!(!accepts_temperature(function, &mut receiver, 24).await);
+        assert!(accepts_temperature(function, &mut receiver, 26).await);
     });
 }
 
 #[test]
 fn adjacent_unsent_parameters_merge_but_mode_and_power_are_barriers() {
-    block_on(async {
-        let (device, mut receiver) = air_conditioner();
-        let function = &device.functions()[0];
-        function.observe_air_conditioner(AirConditionerValue::Power(true), Some(1), 1);
-        function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Cool), Some(1), 1);
-        let first = function
-            .begin_air_conditioner(AirConditionerCommand::Temperature(20))
-            .unwrap();
-        let latest = function
-            .begin_air_conditioner(AirConditionerCommand::Temperature(21))
-            .unwrap();
-        assert_eq!(first.accepted().await, Err(CommandError::Superseded));
-        let barrier = function
-            .begin_air_conditioner(AirConditionerCommand::Mode(Mode::Heat))
-            .unwrap();
-        let next = function
-            .begin_air_conditioner(AirConditionerCommand::Temperature(22))
-            .unwrap();
-        let request = next_air_conditioner(&mut receiver).await;
-        assert_eq!(request.command, AirConditionerCommand::Temperature(21));
-        request.mark_sent(Step::Temperature(21)).unwrap();
-        request.step_accepted(Step::Temperature(21)).unwrap();
-        request.accept().unwrap();
-        latest.accepted().await.unwrap();
-        let request = next_air_conditioner(&mut receiver).await;
-        assert_eq!(request.command, AirConditionerCommand::Mode(Mode::Heat));
-        request.mark_sent(Step::Mode(Mode::Heat)).unwrap();
-        request.step_accepted(Step::Mode(Mode::Heat)).unwrap();
-        request.accept().unwrap();
-        barrier.accepted().await.unwrap();
-        let request = next_air_conditioner(&mut receiver).await;
-        assert_eq!(request.command, AirConditionerCommand::Temperature(22));
-        request.reject(CommandError::Cancelled);
-        assert_eq!(next.accepted().await, Err(CommandError::Cancelled));
-    });
+    for (barrier_command, step) in [
+        (
+            AirConditionerCommand::Mode(Mode::Heat),
+            Step::Mode(Mode::Heat),
+        ),
+        (AirConditionerCommand::Power(true), Step::Power(true)),
+    ] {
+        block_on(async {
+            let (device, mut receiver) = air_conditioner();
+            let function = &device.functions()[0];
+            function.observe_air_conditioner(AirConditionerValue::Power(true), Some(1), 1);
+            function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Cool), Some(1), 1);
+            let first = function
+                .begin_air_conditioner(AirConditionerCommand::Temperature(20))
+                .unwrap();
+            let latest = function
+                .begin_air_conditioner(AirConditionerCommand::Temperature(21))
+                .unwrap();
+            assert_eq!(first.accepted().await, Err(CommandError::Superseded));
+            let barrier = function.begin_air_conditioner(barrier_command).unwrap();
+            let next = function
+                .begin_air_conditioner(AirConditionerCommand::Temperature(22))
+                .unwrap();
+            let request = next_air_conditioner(&mut receiver).await;
+            assert_eq!(request.command, AirConditionerCommand::Temperature(21));
+            request.mark_sent(Step::Temperature(21)).unwrap();
+            request.step_accepted(Step::Temperature(21)).unwrap();
+            request.accept().unwrap();
+            latest.accepted().await.unwrap();
+            let request = next_air_conditioner(&mut receiver).await;
+            assert_eq!(request.command, barrier_command);
+            request.mark_sent(step).unwrap();
+            request.step_accepted(step).unwrap();
+            request.accept().unwrap();
+            barrier.accepted().await.unwrap();
+            let request = next_air_conditioner(&mut receiver).await;
+            assert_eq!(request.command, AirConditionerCommand::Temperature(22));
+            request.reject(CommandError::Cancelled);
+            assert_eq!(next.accepted().await, Err(CommandError::Cancelled));
+        });
+    }
 }

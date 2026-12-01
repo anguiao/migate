@@ -75,9 +75,13 @@ fn fan_requires_valid_level_count_and_rejects_out_of_range_commands() {
         }],
     )
     .unwrap();
-    let (device, _receivers) = PhysicalDevice::new(description);
+    let (device, mut receivers) = PhysicalDevice::new(description);
     device.set_availability(Availability::Available);
     let function = &device.functions()[0];
-    assert!(function.begin_fan(FanCommand::Speed(4)).is_err());
+    assert!(matches!(
+        function.begin_fan(FanCommand::Speed(4)),
+        Err(CommandError::Rejected(_))
+    ));
+    assert!(block_on(poll_once(receivers[0].next_operation())).is_none());
     assert!(function.begin_fan(FanCommand::Speed(3)).is_ok());
 }

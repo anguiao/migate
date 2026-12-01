@@ -122,6 +122,9 @@ fn accepted_commands_never_infer_state_and_off_keeps_a_following_temperature() {
         let off = function
             .begin_heater(HeaterCommand::Mode(HeaterMode::Off))
             .unwrap();
+        let later = function
+            .begin_heater(HeaterCommand::Temperature(30))
+            .unwrap();
         assert_eq!(temperature.accepted().await, Err(CommandError::Superseded));
         drop(pending);
         let request = next_heater(&mut receiver).await;
@@ -132,9 +135,6 @@ fn accepted_commands_never_infer_state_and_off_keeps_a_following_temperature() {
         off.accepted().await.unwrap();
         assert_eq!(snapshot(function).power.value, Some(true));
 
-        let later = function
-            .begin_heater(HeaterCommand::Temperature(30))
-            .unwrap();
         let request = next_heater(&mut receiver).await;
         assert_eq!(request.step(), HeaterStep::Temperature(30));
         request.reject(CommandError::Cancelled);
