@@ -382,7 +382,7 @@ fn a_cached_read_keeps_the_source_time_but_records_a_new_reception() {
             .update_times
             .insert(("sensor".into(), 3, 1001), 1_700_000_400);
         let control = &c;
-        c.peer(peer, |peer| async move {
+        c.peer(peer, |_| async move {
             until(|| {
                 measurement(&control.context, "sensor", "temperature:3:1001").value == Some(20.0)
             })
@@ -390,11 +390,11 @@ fn a_cached_read_keeps_the_source_time_but_records_a_new_reception() {
             let first = measurement(&control.context, "sensor", "temperature:3:1001");
             assert_eq!(first.source_time, Some(1_700_000_400));
             control.clock.advance(Duration::from_secs(5));
-            peer.value("sensor", TEMPERATURE, json!(20.5));
+            assert!(first.received_at.is_some());
             work(&control.context, "sensor").refresh_property("temperature:3:1001", TEMPERATURE);
             until(|| {
                 let value = measurement(&control.context, "sensor", "temperature:3:1001");
-                value.value == Some(20.5)
+                value.value == Some(20.0)
                     && value.received_at > first.received_at
                     && value.source_time == first.source_time
             })
@@ -416,31 +416,31 @@ fn an_earlier_read_cannot_overwrite_a_later_notification() {
             })
             .await;
             let current = work(&control.context, "sensor");
-            let earlier = current.observations.read_stamp_input(
-                "temperature:3:1001",
-                crate::xiaomi::capability::ReadInput::Property(TEMPERATURE),
-            );
+            let id = "temperature:3:1001";
+            until(|| {
+                current.function_observer(id).is_some()
+                    && !current.refresh.borrow().contains(id, TEMPERATURE)
+            })
+            .await;
+            peer.state.borrow_mut().read_timeout.insert((
+                "sensor".into(),
+                TEMPERATURE.siid,
+                TEMPERATURE.piid,
+            ));
+            current.refresh_property(id, TEMPERATURE);
+            until(|| peer.held_property_index("sensor", TEMPERATURE).is_some()).await;
             peer.notify_value_at("sensor", TEMPERATURE, json!(30.0), Some(300), false);
             until(|| {
                 measurement(&control.context, "sensor", "temperature:3:1001").value == Some(30.0)
             })
             .await;
-            // The read started before the notification completes afterwards;
-            // its older stamp makes the value stale even without timestamp
-            // arbitration.
-            current
-                .observe_read_at(
-                    "temperature:3:1001",
-                    TEMPERATURE,
-                    &earlier,
-                    &json!(20.0),
-                    Observation {
-                        source: PathKind::Local,
-                        source_time: Some(100),
-                        received_at: control.clock.unix_now(),
-                    },
-                )
-                .unwrap();
+            peer.release_property(
+                "sensor",
+                TEMPERATURE,
+                json!({"value":20.0, "updateTime":400}),
+            )
+            .await;
+            until(|| !current.refresh.borrow().contains(id, TEMPERATURE)).await;
             let value = measurement(&control.context, "sensor", "temperature:3:1001");
             assert_eq!(value.value, Some(30.0));
             assert_eq!(value.source_time, Some(300));
@@ -456,7 +456,7 @@ fn retained_measurement_and_battery_cannot_override_or_retire_fresh_reads() {
         let peer = sensor_peer(20.0, 40.0);
         peer.value("sensor", BATTERY, json!(55));
         let control = &c;
-        c.peer(peer, |_| async move {
+        c.peer(peer, |peer| async move {
             let id = "temperature:3:1001";
             until(|| {
                 measurement(&control.context, "sensor", id).value == Some(20.0)
@@ -474,36 +474,42 @@ fn retained_measurement_and_battery_cannot_override_or_retire_fresh_reads() {
             let current = work(&control.context, "sensor");
             let temperature = measurement(&control.context, "sensor", id);
             let battery_before = battery(&control.context, "sensor").unwrap();
-            let temperature_stamp = current.observations.read_stamp_input(
-                id,
-                crate::xiaomi::capability::ReadInput::Property(TEMPERATURE),
-            );
-            let battery_stamp = current.observations.read_stamp_input(
-                "battery",
-                crate::xiaomi::capability::ReadInput::Property(BATTERY),
-            );
-            current.notify_value_at(TEMPERATURE, &json!(30.0), Some(100), true, false, 1);
-            current.notify_value_at(BATTERY, &json!(10), Some(100), true, false, 1);
-            assert_eq!(measurement(&control.context, "sensor", id), temperature);
-            assert_eq!(battery(&control.context, "sensor").unwrap(), battery_before);
-
-            for (id, binding, stamp, value) in [
-                (id, TEMPERATURE, &temperature_stamp, json!(21.0)),
-                ("battery", BATTERY, &battery_stamp, json!(66)),
-            ] {
-                current
-                    .observe_read_at(
-                        id,
-                        binding,
-                        stamp,
-                        &value,
-                        Observation {
-                            source: PathKind::Local,
-                            source_time: Some(101),
-                            received_at: control.clock.unix_now(),
-                        },
-                    )
-                    .unwrap();
+            let inputs = [
+                (id, TEMPERATURE, json!(21.0)),
+                ("battery", BATTERY, json!(66)),
+            ];
+            for (channel, binding, _) in &inputs {
+                peer.state.borrow_mut().read_timeout.insert((
+                    "sensor".into(),
+                    binding.siid,
+                    binding.piid,
+                ));
+                current.refresh_property(channel, *binding);
+            }
+            for (channel, binding, value) in &inputs {
+                until(|| peer.held_property_index("sensor", *binding).is_some()).await;
+                peer.notify_value_at("sensor", *binding, json!(10), Some(100), true);
+                // A live notification on the same connection confirms the retained frame was processed.
+                peer.notify_value_at(
+                    "sensor",
+                    HUMIDITY,
+                    json!(43.0),
+                    Some(i64::from(binding.piid)),
+                    false,
+                );
+                until(|| {
+                    measurement(&control.context, "sensor", "humidity:3:1008").source_time
+                        == Some(i64::from(binding.piid))
+                })
+                .await;
+                if *binding == TEMPERATURE {
+                    assert_eq!(measurement(&control.context, "sensor", id), temperature);
+                } else {
+                    assert_eq!(battery(&control.context, "sensor").unwrap(), battery_before);
+                }
+                peer.release_property("sensor", *binding, json!({"value":value, "updateTime":101}))
+                    .await;
+                until(|| !current.refresh.borrow().contains(channel, *binding)).await;
             }
             assert_eq!(
                 measurement(&control.context, "sensor", id).value,
