@@ -111,7 +111,7 @@ fn v13_direct_low_speed_sends_only_set_bh_mode_without_a_high_speed_write() {
 #[test]
 fn plain_on_preserves_low_speed_before_and_after_power_feedback() {
     let (rig, direct) = setup();
-    rig.network.lan_timeout.set(Duration::from_millis(500));
+    rig.network.lan_timeout.set(Duration::from_millis(120));
     let (rig, listener, cloud) = with_cloud_rig(rig);
     block_on(rig.run(|c| async move {
         future::or(cloud.run(&listener), async {
@@ -184,6 +184,8 @@ fn plain_on_preserves_low_speed_before_and_after_power_feedback() {
                         ]
                     );
                 }
+                assert!(control.cloud.lock().unwrap().numeric_writes.is_empty());
+                assert!(control.cloud.lock().unwrap().action_requests.is_empty());
                 let before = hub_writes(&hub).len();
                 direct.drop_write.store(true, Ordering::Relaxed);
                 let blow = function(control, BLOW);

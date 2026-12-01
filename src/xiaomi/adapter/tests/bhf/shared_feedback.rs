@@ -21,18 +21,6 @@ async fn next_shared_read(c: &Control, before: usize) {
     panic!("shared feedback read did not complete");
 }
 
-async fn next_shared_step(c: &Control, before: usize, elapsed: &mut u64) -> u64 {
-    for _ in 0..20 {
-        c.clock.advance(Duration::from_secs(1));
-        *elapsed += 1;
-        async_io::Timer::after(Duration::from_millis(80)).await;
-        if c.cloud.lock().unwrap().rpc_reads.len() > before {
-            return *elapsed;
-        }
-    }
-    panic!("shared feedback poll did not occur within 20 seconds");
-}
-
 #[test]
 fn cloud_shared_group_is_read_once_and_feeds_both_fans_and_heater_temperature() {
     let (rig, listener, cloud) = rig();
@@ -100,6 +88,17 @@ fn shared_feedback_keeps_last_values_on_communication_failure_and_isolates_inval
                 state.rpc_status = 503;
             }
             next_shared_read(&c, before).await;
+            eventually(|| {
+                work(&c)
+                    .refresh
+                    .borrow()
+                    .input_problem(
+                        crate::xiaomi::capability::SHARED_FEEDBACK_CHANNEL,
+                        crate::xiaomi::capability::ReadInput::SharedFeedback,
+                    )
+                    .is_some()
+            })
+            .await;
             assert_eq!(
                 blow.snapshot().fan().unwrap().speed.value,
                 Some(2),
@@ -187,22 +186,28 @@ fn same_value_heater_and_native_mode_notifications_refresh_related_inputs() {
                         && !control.cloud.lock().unwrap().rpc_reads.is_empty()
                 })
                 .await;
-                eventually(|| {
-                    let device = work(control);
-                    device.refresh.borrow().snapshot().inflight.is_empty()
+                quiesce(control).await;
+                flush_all_polls(control).await;
+                let reads = control.cloud.lock().unwrap().rpc_reads.len();
+                let before = peer.state.borrow().seen.len();
+                // Value is identical to the already observed false value.
+                peer.notify_value_at(DID, HEATING, json!(false), Some(810), false);
+                run_read_rounds_until(&control.clock, || {
+                    control.cloud.lock().unwrap().rpc_reads.len() > reads
+                        && !hub_reads(&peer, before).is_empty()
                 })
                 .await;
 
                 let reads = control.cloud.lock().unwrap().rpc_reads.len();
-                // Value is identical to the already observed false value.
-                peer.notify_value_at(DID, HEATING, json!(false), Some(810), false);
-                eventually(|| control.cloud.lock().unwrap().rpc_reads.len() > reads).await;
-
-                let reads = control.cloud.lock().unwrap().rpc_reads.len();
+                let before = peer.state.borrow().seen.len();
                 // 3.1 is its own diagnostic input; even an unchanged mode value
                 // triggers the merged related read.
                 peer.notify_value_at(DID, MODE, json!(0), Some(811), false);
-                eventually(|| control.cloud.lock().unwrap().rpc_reads.len() > reads).await;
+                run_read_rounds_until(&control.clock, || {
+                    control.cloud.lock().unwrap().rpc_reads.len() > reads
+                        && !hub_reads(&peer, before).is_empty()
+                })
+                .await;
                 assert_eq!(heater.snapshot().heater().unwrap().power.value, Some(false));
             })
             .await;
@@ -273,7 +278,6 @@ fn a_pending_readback_keeps_the_last_valid_speed_time_and_drops_the_stale_group_
 
                 control.cloud.lock().unwrap().rpc_gate = None;
                 release_fresh.send(()).unwrap();
-                control.clock.advance(Duration::from_secs(16));
                 eventually(|| {
                     blow.snapshot()
                         .fan()
@@ -374,7 +378,7 @@ fn standard_31_mode_and_legacy_bh_mode_stay_separate_diagnostic_inputs() {
 }
 
 #[test]
-fn built_in_temperature_drops_from_matter_only_when_all_group_paths_are_unavailable() {
+fn cloud_only_temperature_waits_for_a_new_read_when_http_returns() {
     let (rig, listener, cloud) = rig();
     block_on(rig.run(|c| async move {
         future::or(cloud.run(&listener), async {
@@ -405,6 +409,8 @@ fn built_in_temperature_drops_from_matter_only_when_all_group_paths_are_unavaila
                 TemperatureSourceState::Unavailable
             );
 
+            let (release, gate) = flume::bounded(1);
+            c.cloud.lock().unwrap().rpc_gate = Some(gate);
             c.context.credentials.borrow_mut().resume_http();
             device.reconcile_state_reads(&c.context.device_routes(&device.key.id));
             eventually(|| {
@@ -429,6 +435,11 @@ fn built_in_temperature_drops_from_matter_only_when_all_group_paths_are_unavaila
                 .rpc_results
                 .insert("get_prop".into(), json!(["heat", 31, 28.0]));
             c.clock.advance(Duration::from_secs(16));
+            let requests = c.cloud.lock().unwrap().rpc_reads.len();
+            work(&c).refresh_shared_feedback();
+            eventually(|| c.cloud.lock().unwrap().rpc_reads.len() > requests).await;
+            c.cloud.lock().unwrap().rpc_gate = None;
+            release.send(()).unwrap();
             eventually(|| {
                 heater.snapshot().heater().is_some_and(|heater| {
                     heater.current_temperature.value == Some(28.0)
@@ -439,6 +450,26 @@ fn built_in_temperature_drops_from_matter_only_when_all_group_paths_are_unavaila
                 })
             })
             .await;
+            let (physical, _) = crate::device::PhysicalDevice::new(
+                device.native.physical_description("Replacement"),
+            );
+            device
+                .replace_sink(Rc::new(crate::xiaomi::adapter::state::LogicalSink::new(
+                    physical,
+                )))
+                .close();
+            device.reconcile_state_reads(&c.context.device_routes(DID));
+            assert_eq!(
+                device
+                    .physical()
+                    .function(HEATER)
+                    .unwrap()
+                    .snapshot()
+                    .heater()
+                    .unwrap()
+                    .temperature_source,
+                TemperatureSourceState::AwaitingReading
+            );
         })
         .await;
     }));
@@ -460,17 +491,28 @@ fn all_v13_inputs_join_the_existing_sixteen_second_poll_without_a_new_loop() {
             quiesce(&c).await;
             flush_all_polls(&c).await;
 
-            let mut elapsed = 0_u64;
             let first = c.cloud.lock().unwrap().rpc_reads.len();
-            let first_at = next_shared_step(&c, first, &mut elapsed).await;
-            let second = c.cloud.lock().unwrap().rpc_reads.len();
+            c.clock.advance(Duration::from_secs(16));
+            let next_poll = c.clock.now() + Duration::from_secs(16);
+            run_read_rounds_until(&c.clock, || {
+                c.cloud.lock().unwrap().rpc_reads.len() == first + 1 && {
+                    let snap = work(&c).refresh.borrow().snapshot();
+                    snap.pending.is_empty() && snap.inflight.is_empty()
+                }
+            })
+            .await;
             let batches = c.cloud.lock().unwrap().read_batches.len();
-            let second_at = next_shared_step(&c, second, &mut elapsed).await;
-            assert_eq!(
-                second_at - first_at,
-                16,
-                "v13 inputs must use the existing 16-second interval"
-            );
+            c.clock
+                .advance(next_poll - c.clock.now() - Duration::from_millis(1));
+            assert_eq!(c.cloud.lock().unwrap().rpc_reads.len(), first + 1);
+            advance_to(&c.clock, next_poll).await;
+            run_read_rounds_until(&c.clock, || {
+                c.cloud.lock().unwrap().rpc_reads.len() == first + 2 && {
+                    let snap = work(&c).refresh.borrow().snapshot();
+                    snap.pending.is_empty() && snap.inflight.is_empty()
+                }
+            })
+            .await;
             let tail = c.cloud.lock().unwrap().read_batches[batches..].to_vec();
             for binding in [
                 PropertyBinding { siid: 2, piid: 1 },
@@ -604,13 +646,10 @@ fn external_heat_level_notifications_read_the_actual_heater_power() {
                     let seen = peer.state.borrow().seen.len();
                     peer.value(DID, HEATING, json!(heating));
                     peer.notify_value(DID, HEAT_LEVEL, json!(level), false);
-                    for _ in 0..5 {
-                        control.clock.advance(Duration::from_secs(1));
-                        async_io::Timer::after(Duration::from_millis(100)).await;
-                        if heater.snapshot().heater().unwrap().power.value == Some(heating) {
-                            break;
-                        }
-                    }
+                    run_read_rounds_until(&control.clock, || {
+                        heater.snapshot().heater().unwrap().power.value == Some(heating)
+                    })
+                    .await;
                     assert_eq!(
                         heater.snapshot().heater().unwrap().power.value,
                         Some(heating)
@@ -651,7 +690,7 @@ fn only_an_accepted_valid_new_notification_starts_related_reads() {
                     Some(950),
                     true,
                 );
-                async_io::Timer::after(Duration::from_millis(100)).await;
+
                 assert!(
                     !has_shared_demand(control),
                     "a cached report must not trigger related reads"
@@ -823,7 +862,18 @@ fn a_retired_mijia_session_cannot_apply_a_late_shared_result() {
                 .insert("get_prop".into(), json!(["dry", 13, 27.0]));
             c.cloud.lock().unwrap().rpc_gate = None;
             release.send(()).unwrap();
-            async_io::Timer::after(Duration::from_millis(150)).await;
+            eventually(|| {
+                !work(&c)
+                    .refresh
+                    .borrow()
+                    .snapshot()
+                    .inflight
+                    .iter()
+                    .any(|(_, input)| {
+                        *input == crate::xiaomi::capability::ReadInput::SharedFeedback
+                    })
+            })
+            .await;
             assert_eq!(blow.snapshot().fan().unwrap().speed.value, Some(2));
             assert_eq!(ventilation.snapshot().fan().unwrap().speed.value, Some(1));
         })
@@ -862,7 +912,7 @@ fn a_retired_notification_source_cannot_trigger_related_reads() {
                     Some(970),
                     false,
                 );
-                async_io::Timer::after(Duration::from_millis(100)).await;
+
                 assert!(
                     !has_shared_demand(control),
                     "a retired source must not start related reads"

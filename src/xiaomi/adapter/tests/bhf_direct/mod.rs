@@ -78,6 +78,13 @@ fn eventually(predicate: impl FnMut() -> bool) -> impl Future<Output = ()> {
     until_with_timeout(Duration::from_secs(8), predicate)
 }
 
+fn status_text(c: &Control) -> String {
+    let terminal = c.terminal();
+    block_on(terminal.handle_line(&format!("status {DID}")))
+        .unwrap()
+        .unwrap()
+}
+
 fn standard_peer() -> Rc<Peer> {
     let peer = Rc::new(Peer::default());
     for (binding, value) in [

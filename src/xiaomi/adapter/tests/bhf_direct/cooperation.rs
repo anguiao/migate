@@ -189,12 +189,12 @@ fn sent_direct_low_speed_timeout_stays_uncertain_and_is_not_replayed_on_cloud() 
             })
             .await;
             direct.drop_write.store(true, Ordering::Relaxed);
-            assert!(
+            assert_eq!(
                 blow.begin_fan(FanCommand::Speed(1))
                     .unwrap()
                     .accepted()
-                    .await
-                    .is_err()
+                    .await,
+                Err(CommandError::Timeout)
             );
             eventually(|| c.context.direct_candidate(DID).is_err()).await;
             assert_eq!(direct_methods(&direct, "set_bh_mode").len(), 1);
@@ -220,7 +220,7 @@ fn sent_direct_low_speed_timeout_stays_uncertain_and_is_not_replayed_on_cloud() 
                 last.steps[0].receipt,
                 crate::xiaomi::adapter::StepReceipt::Uncertain(_)
             ));
-            async_io::Timer::after(Duration::from_millis(200)).await;
+            assert!(c.context.cloud_candidate(DID, true).is_ok());
             assert!(c.cloud.lock().unwrap().action_requests.is_empty());
         })
         .await;

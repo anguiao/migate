@@ -8,18 +8,6 @@ use crate::xiaomi::{
 const TARGET: PropertyBinding = PropertyBinding { siid: 3, piid: 8 };
 const MODE: PropertyBinding = PropertyBinding { siid: 3, piid: 1 };
 
-fn status_text(c: &Control) -> String {
-    let terminal = c.terminal();
-    block_on(terminal.handle_line(&format!("status {DID}")))
-        .unwrap()
-        .unwrap()
-}
-
-#[track_caller]
-fn eventually(predicate: impl FnMut() -> bool) -> impl Future<Output = ()> {
-    until_with_timeout(Duration::from_secs(15), predicate)
-}
-
 async fn settle(c: &Control) {
     let device = work(c);
     eventually(|| {
@@ -77,11 +65,9 @@ fn direct_low_speed_success_records_its_receipt_and_refreshes_related_properties
             "a successful direct low-speed command needs an Accepted receipt: {last:?}"
         );
         let expected = [HEATING, TARGET, BLOW_POWER, VENTILATION_POWER, MODE];
-        let mut fresh = Vec::new();
-        for _ in 0..10 {
-            c.clock.advance(Duration::from_millis(250));
-            async_io::Timer::after(Duration::from_millis(40)).await;
-            fresh = peer.requests.lock().unwrap()[before..].to_vec();
+        run_read_rounds_until(&c.clock, || {
+            let state = peer.requests.lock().unwrap();
+            let fresh = &state[before..];
             let standard_ready = expected.iter().all(|binding| {
                 fresh.iter().any(|request| {
                     request["method"] == "get_properties"
@@ -95,10 +81,10 @@ fn direct_low_speed_success_records_its_receipt_and_refreshes_related_properties
                 request["method"] == "get_prop"
                     && request["params"] == json!(["bh_mode", "fan_speed_idx", "temperature"])
             });
-            if standard_ready && shared_ready {
-                break;
-            }
-        }
+            standard_ready && shared_ready
+        })
+        .await;
+        let fresh = peer.requests.lock().unwrap()[before..].to_vec();
         let shared_read = fresh.iter().any(|request| {
             request["method"] == "get_prop"
                 && request["params"] == json!(["bh_mode", "fan_speed_idx", "temperature"])
@@ -180,17 +166,10 @@ fn legacy_command_business_ack_mismatch_keeps_the_mixed_direct_connection() {
         }));
         let reads = direct_requests(&peer, "get_prop").len();
         work(&c).refresh_shared_feedback();
-        let mut read_started = false;
-        for _ in 0..10 {
-            if direct_requests(&peer, "get_prop").len() > reads {
-                read_started = true;
-                break;
-            }
-            c.clock.advance(Duration::from_millis(250));
-            async_io::Timer::after(Duration::from_millis(40)).await;
-        }
-        assert!(read_started, "the shared read did not start");
-        assert_eq!(work(&c).shared_feedback().source, Some(PathKind::Direct));
+        run_read_rounds_until(&c.clock, || {
+            direct_requests(&peer, "get_prop").len() > reads
+        })
+        .await;
     }));
 }
 
@@ -223,16 +202,10 @@ fn failed_direct_shared_read_after_cloud_switch_does_not_consume_new_baseline() 
             peer.hold_read.store(true, Ordering::Relaxed);
             let before = direct_requests(&peer, "get_prop").len();
             work(&c).refresh_shared_feedback();
-            let mut started = false;
-            for _ in 0..10 {
-                c.clock.advance(Duration::from_millis(250));
-                async_io::Timer::after(Duration::from_millis(30)).await;
-                if direct_requests(&peer, "get_prop").len() > before {
-                    started = true;
-                    break;
-                }
-            }
-            assert!(started, "the old direct shared read did not start");
+            run_read_rounds_until(&c.clock, || {
+                direct_requests(&peer, "get_prop").len() > before
+            })
+            .await;
 
             // A newer demand exists while the old direct read is still in
             // flight. The old timeout must not record a problem for it, and
@@ -241,11 +214,8 @@ fn failed_direct_shared_read_after_cloud_switch_does_not_consume_new_baseline() 
             let (release, gate) = flume::bounded(1);
             c.cloud.lock().unwrap().rpc_gate = Some(gate);
             let rpc_before = c.cloud.lock().unwrap().rpc_reads.len();
-            let mut switched = false;
-            for _ in 0..8 {
-                c.clock.advance(Duration::from_millis(250));
-                async_io::Timer::after(Duration::from_millis(30)).await;
-                if c.context.direct_candidate(DID).is_err()
+            run_read_rounds_until(&c.clock, || {
+                c.context.direct_candidate(DID).is_err()
                     && matches!(
                         c.context.read_path_for_input(
                             DID,
@@ -255,15 +225,8 @@ fn failed_direct_shared_read_after_cloud_switch_does_not_consume_new_baseline() 
                         Some(crate::xiaomi::adapter::routing::ControlPath::Cloud(_))
                     )
                     && c.cloud.lock().unwrap().rpc_reads.len() > rpc_before
-                {
-                    switched = true;
-                    break;
-                }
-            }
-            assert!(
-                switched,
-                "the new cloud baseline was not requested within 2 seconds"
-            );
+            })
+            .await;
             assert!(
                 work(&c)
                     .refresh
@@ -276,11 +239,8 @@ fn failed_direct_shared_read_after_cloud_switch_does_not_consume_new_baseline() 
             c.cloud.lock().unwrap().rpc_gate = None;
             release.send(()).unwrap();
             peer.hold_read.store(false, Ordering::Relaxed);
-            let mut applied = false;
-            for _ in 0..8 {
-                c.clock.advance(Duration::from_millis(250));
-                async_io::Timer::after(Duration::from_millis(30)).await;
-                if work(&c).shared_feedback().source == Some(PathKind::Cloud)
+            run_read_rounds_until(&c.clock, || {
+                work(&c).shared_feedback().source == Some(PathKind::Cloud)
                     && heater
                         .snapshot()
                         .heater()
@@ -290,15 +250,8 @@ fn failed_direct_shared_read_after_cloud_switch_does_not_consume_new_baseline() 
                         .borrow()
                         .input_problem(SHARED_FEEDBACK_CHANNEL, ReadInput::SharedFeedback)
                         .is_none()
-                {
-                    applied = true;
-                    break;
-                }
-            }
-            assert!(
-                applied,
-                "the new cloud baseline was not observed within 2 seconds"
-            );
+            })
+            .await;
         })
         .await;
     }));

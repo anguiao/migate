@@ -435,3 +435,75 @@ fn repeated_external_heat_on_invalidates_blow_power_before_plain_on() {
         .await;
     }));
 }
+
+#[test]
+fn rejected_low_speed_does_not_verify_and_a_fresh_off_read_allows_a_new_start() {
+    let (rig, listener, cloud) = rig();
+    let key = (DID.to_owned(), BLOW_POWER.siid, BLOW_POWER.piid);
+    rig.cloud
+        .lock()
+        .unwrap()
+        .raw_values
+        .insert(key.clone(), json!(false));
+    block_on(rig.run(|c| async move {
+        future::or(cloud.run(&listener), async {
+            let blow = function(&c, BLOW);
+            eventually(|| {
+                blow.snapshot()
+                    .fan()
+                    .is_some_and(|fan| fan.power.value == Some(false))
+            })
+            .await;
+            quiesce(&c).await;
+            flush_all_polls(&c).await;
+            assert!(!has_shared_demand(&c));
+
+            let (release, gate) = flume::bounded(1);
+            c.cloud.lock().unwrap().rpc_gate = Some(gate);
+            c.cloud.lock().unwrap().action_code = -704;
+            let low = blow.begin_fan(FanCommand::Speed(1)).unwrap();
+            let on = blow.begin_fan(FanCommand::Power(true)).unwrap();
+            let failure = low.accepted().await.unwrap_err();
+            assert!(matches!(failure, crate::device::CommandError::Rejected(_)));
+            assert_eq!(on.accepted().await.unwrap_err(), failure);
+            assert!(c.cloud.lock().unwrap().numeric_writes.is_empty());
+
+            assert!(
+                !has_shared_demand(&c),
+                "a rejected action must not request write-after verification"
+            );
+            c.cloud.lock().unwrap().rpc_gate = None;
+            drop(release);
+
+            // A fresh read of the same off value ends the failed start.
+            let power_reads = || {
+                c.cloud
+                    .lock()
+                    .unwrap()
+                    .property_reads
+                    .iter()
+                    .filter(|item| *item == &key)
+                    .count()
+            };
+            let before = power_reads();
+            let device = work(&c);
+            device.request_dirty_read(BLOW, BLOW_POWER);
+            c.clock
+                .automatic
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            eventually(|| {
+                power_reads() > before && !device.refresh.borrow().contains(BLOW, BLOW_POWER)
+            })
+            .await;
+            assert_eq!(blow.snapshot().fan().unwrap().power.value, Some(false));
+            blow.execute(crate::device::Command::On).await.unwrap();
+            let writes = &c.cloud.lock().unwrap().numeric_writes;
+            assert_eq!(writes.len(), 1);
+            assert_eq!(
+                writes[0].0,
+                [json!({"did":DID,"siid":3,"piid":2,"value":true})]
+            );
+        })
+        .await;
+    }));
+}

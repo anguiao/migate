@@ -1,22 +1,5 @@
 use super::*;
 
-fn status_text(c: &Control) -> String {
-    let status = crate::terminal::AuthStatus::new(
-        crate::xiaomi::auth::AuthReport::for_test(
-            crate::xiaomi::auth::AuthenticationState::NotSignedIn,
-            None,
-            crate::xiaomi::auth::CertificateUpdate::NotNeeded,
-            0,
-        ),
-        "/bin/migate".into(),
-        "/data".into(),
-    );
-    let terminal = crate::terminal::bridge::Context::committed(c.publication.clone(), &status);
-    block_on(terminal.handle_line(&format!("status {DID}")))
-        .unwrap()
-        .unwrap()
-}
-
 #[test]
 fn direct_business_and_field_failures_do_not_revoke_shared_or_standard_access() {
     let (rig, peer) = setup();
@@ -81,6 +64,7 @@ fn direct_business_and_field_failures_do_not_revoke_shared_or_standard_access() 
             TemperatureSourceState::AwaitingReading
         );
 
+        assert!(c.context.direct_candidate(DID).is_ok());
         peer.values.lock().unwrap()[1] = json!(31);
         peer.values.lock().unwrap()[2] = json!(26.5);
         work(&c).refresh_shared_feedback();
@@ -154,14 +138,14 @@ fn direct_business_and_field_failures_do_not_revoke_shared_or_standard_access() 
             .lock()
             .unwrap()
             .insert((3, 3), -704);
-        assert!(
+        assert!(matches!(
             heater
                 .begin_heater(crate::device::HeaterCommand::Power(true))
                 .unwrap()
                 .accepted()
-                .await
-                .is_err()
-        );
+                .await,
+            Err(CommandError::Rejected(_))
+        ));
         assert!(c.context.direct_candidate(DID).is_ok());
         assert_eq!(
             work(&c).property_source(BLOW, BLOW_POWER),
@@ -252,8 +236,6 @@ fn direct_outage_switches_shared_and_low_to_cloud_and_recovery_rebaselines_direc
             work(&c).refresh_shared_feedback();
             eventually(|| direct_methods(&direct, "get_prop").len() > reads).await;
             c.context.stop_lan(DID);
-            direct.hold_read.store(false, Ordering::Relaxed);
-            work(&c).refresh_shared_feedback();
             eventually(|| {
                 work(&c).shared_feedback().source == Some(PathKind::Cloud)
                     && heater
@@ -268,6 +250,11 @@ fn direct_outage_switches_shared_and_low_to_cloud_and_recovery_rebaselines_direc
                 "the cloud group's ventilation digit supplies both fans"
             );
 
+            assert!(matches!(
+                heater.snapshot().heater().unwrap().temperature_source,
+                TemperatureSourceState::Available(_)
+            ));
+            direct.hold_read.store(false, Ordering::Relaxed);
             let direct_low = direct_methods(&direct, "set_bh_mode").len();
             blow.begin_fan(FanCommand::Speed(1))
                 .unwrap()
@@ -304,7 +291,6 @@ fn direct_outage_switches_shared_and_low_to_cloud_and_recovery_rebaselines_direc
             let actions = c.cloud.lock().unwrap().action_requests.len();
             c.context.reconcile_lan(DID).unwrap();
             eventually(|| c.context.direct_candidate(DID).is_ok()).await;
-            work(&c).refresh_shared_feedback();
             eventually(|| {
                 work(&c).shared_feedback().source == Some(PathKind::Direct)
                     && heater
@@ -318,6 +304,13 @@ fn direct_outage_switches_shared_and_low_to_cloud_and_recovery_rebaselines_direc
                 Some(2),
                 "direct recovery reads a fresh baseline"
             );
+            assert_eq!(direct_methods(&direct, "set_bh_mode").len(), direct_low);
+            blow.begin_fan(FanCommand::Speed(1))
+                .unwrap()
+                .accepted()
+                .await
+                .unwrap();
+            assert_eq!(direct_methods(&direct, "set_bh_mode").len(), direct_low + 1);
             assert_eq!(
                 c.cloud.lock().unwrap().action_requests.len(),
                 actions,
