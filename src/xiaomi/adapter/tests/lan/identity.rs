@@ -110,6 +110,7 @@ fn retry_new_credentials_after_temporary_failure(
                             rig.store.lan().load(&scope, &record.did).unwrap(),
                             Some(record.clone())
                         );
+                        let prior_client = context.direct_candidate(&record.did).ok();
                         let deadline = rig.clock.now() + Duration::from_secs(1);
                         until(|| rig.clock.deadlines.lock().unwrap().contains(&deadline)).await;
                         peer.drop_replacement.store(false, Ordering::Relaxed);
@@ -154,7 +155,25 @@ fn retry_new_credentials_after_temporary_failure(
                             })
                             .await;
                         }
-                        assert!(context.direct_candidate(&record.did).is_ok());
+                        let active = context.direct_candidate(&record.did).unwrap();
+                        if let Some(prior) = prior_client {
+                            assert_eq!(active.same(&prior), reject_after_timeout);
+                        }
+                        if !reject_after_timeout {
+                            assert!(
+                                context.directory.borrow().devices[&record.did]
+                                    .work
+                                    .as_ref()
+                                    .unwrap()
+                                    .lan
+                                    .borrow()
+                                    .status
+                                    .as_ref()
+                                    .unwrap()
+                                    .problem
+                                    .is_none()
+                            );
+                        }
                     },
                 )
                 .await;
@@ -169,22 +188,14 @@ fn retry_new_credentials_after_temporary_failure(
 }
 
 #[test]
-fn temporary_new_credential_failure_retries_after_unavailable_stored_credentials() {
-    retry_new_credentials_after_temporary_failure(false, false, false);
+fn temporary_candidate_failure_recovers_with_or_without_an_existing_client() {
+    for (old_active, stored_usable) in [(false, false), (false, true), (true, true)] {
+        retry_new_credentials_after_temporary_failure(old_active, stored_usable, false);
+    }
 }
 
 #[test]
-fn temporary_new_credential_failure_retries_after_stored_credentials_recover() {
-    retry_new_credentials_after_temporary_failure(false, true, false);
-}
-
-#[test]
-fn temporary_new_credential_failure_retries_while_old_connection_remains_usable() {
-    retry_new_credentials_after_temporary_failure(true, true, false);
-}
-
-#[test]
-fn rejected_new_credential_stops_retrying_and_preserves_old_connection() {
+fn mismatching_replacement_identity_stops_retrying_and_preserves_the_old_connection() {
     retry_new_credentials_after_temporary_failure(true, true, true);
 }
 
@@ -424,6 +435,20 @@ fn enrollment_requires_successful_read_and_revocation_survives_restart() {
                         })
                         .await;
                         assert_eq!(rig.store.lan().load(&scope, "656878122").unwrap(), None);
+                        assert!(context.direct_candidate("656878122").is_err());
+                        assert_eq!(
+                            context.directory.borrow().devices["656878122"]
+                                .work
+                                .as_ref()
+                                .unwrap()
+                                .lan
+                                .borrow()
+                                .status
+                                .as_ref()
+                                .unwrap()
+                                .recovery,
+                            RecoveryStatus::None
+                        );
                         let packets = peer.packets.load(Ordering::Relaxed);
                         context.changed.notify(usize::MAX);
                         async_io::Timer::after(Duration::from_millis(40)).await;
@@ -481,6 +506,7 @@ fn enrollment_requires_successful_read_and_revocation_survives_restart() {
                         context.revoke("656878122", "test revocation").unwrap();
                         assert_eq!(rig.store.lan().load(&scope, "656878122").unwrap(), None);
                         let (restored, _) = rig.reopen_adapter();
+                        assert!(rig.store.lan().load(&scope, "656878122").unwrap().is_none());
                         assert!(
                             restored
                                 .context
@@ -532,6 +558,8 @@ fn discovered_new_address_is_saved_only_after_authenticated_read() {
     rig.network.lan_port.set(peer.address.port());
     rig.network.lan_timeout.set(RECOVERY_REQUEST_TIMEOUT);
     rig.network.discover_at(peer.address);
+    peer.hold_read
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     block_on(async {
         future::or(
             async {
@@ -546,6 +574,13 @@ fn discovered_new_address_is_saved_only_after_authenticated_read() {
                         panic!("LAN runner stopped");
                     },
                     async {
+                        until(|| peer.reads.load(std::sync::atomic::Ordering::Relaxed) > 0).await;
+                        assert_eq!(
+                            rig.store.lan().load(&scope, &record.did).unwrap(),
+                            Some(record.clone())
+                        );
+                        peer.hold_read
+                            .store(false, std::sync::atomic::Ordering::Relaxed);
                         until(|| {
                             context.directory.borrow().devices[&record.did]
                                 .work
@@ -669,6 +704,7 @@ fn discovered_address_error_controls_recovery(rejected: bool) {
                         } else {
                             assert!(matches!(status.recovery, RecoveryStatus::Scheduled(_)));
                             assert!(status.problem.unwrap().contains("timed out"));
+                            assert_eq!(old.as_ref().unwrap().business.load(Ordering::Relaxed), 1);
                             let deadline = rig.clock.now() + Duration::from_secs(1);
                             until(|| rig.clock.deadlines.lock().unwrap().contains(&deadline)).await;
                             peer.drop_business.store(false, Ordering::Relaxed);

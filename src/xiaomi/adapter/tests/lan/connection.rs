@@ -76,36 +76,27 @@ fn retired_queued_lan_task_does_not_probe(recovery: bool, retire_work: bool) {
         context.remove_source_slot(did);
         assert!(!context.directory.borrow().devices.contains_key(did));
     }
-    block_on(future::or(
-        async {
-            context.tasks.run().await.unwrap();
-            panic!("task runner stopped");
-        },
-        async {
-            async_io::Timer::after(Duration::from_millis(100)).await;
-        },
-    ));
+    let mut tasks = std::pin::pin!(context.tasks.run());
+    assert!(block_on(future::poll_once(tasks.as_mut())).is_none());
+    assert!(rig.clock.deadlines.lock().unwrap().is_empty());
+    rig.clock.advance(Duration::from_secs(1));
+    context.lan_network_changed.notify(usize::MAX);
+    assert!(block_on(future::poll_once(tasks.as_mut())).is_none());
     assert_eq!(peer.packets.load(Ordering::Relaxed), 0);
 }
 
 #[test]
-fn removed_device_cancels_queued_recovery_before_first_poll() {
-    retired_queued_lan_task_does_not_probe(true, false);
+fn removing_or_retiring_queued_lan_work_prevents_authentication_and_recovery() {
+    for (recovery, retire_work) in [(true, false), (false, false), (false, true)] {
+        retired_queued_lan_task_does_not_probe(recovery, retire_work);
+    }
 }
 
 #[test]
-fn removed_device_cancels_queued_authentication_before_first_poll() {
-    retired_queued_lan_task_does_not_probe(false, false);
-}
-
-#[test]
-fn cached_scope_restarts_offline_and_executes_real_reads_and_control() {
-    cached_scope_restarts_with_ha_state(false);
-}
-
-#[test]
-fn cached_scope_uses_direct_control_with_stopped_ha_authorization() {
-    cached_scope_restarts_with_ha_state(true);
+fn cached_scope_restores_direct_control_with_expired_or_stopped_ha() {
+    for stopped in [false, true] {
+        cached_scope_restarts_with_ha_state(stopped);
+    }
 }
 
 fn cached_scope_restarts_with_ha_state(ha_stopped: bool) {
@@ -371,13 +362,10 @@ fn sent_timeout_is_not_replayed_and_only_failed_device_recovers_with_new_baselin
 }
 
 #[test]
-fn credential_replacement_does_not_discard_an_already_sent_receipt() {
-    credential_replacement_result(false);
-}
-
-#[test]
-fn old_client_timeout_does_not_degrade_replacement_client() {
-    credential_replacement_result(true);
+fn old_direct_receipts_settle_without_degrading_the_replacement_client() {
+    for drop_reply in [false, true] {
+        credential_replacement_result(drop_reply);
+    }
 }
 
 fn credential_replacement_result(drop_reply: bool) {
@@ -470,6 +458,7 @@ fn credential_replacement_result(drop_reply: bool) {
                     })
             })
             .await;
+            let replacement = control.context.direct_candidate(did).unwrap();
             old.drop_write.store(drop_reply, Ordering::Relaxed);
             old.hold_write.store(false, Ordering::Relaxed);
             if drop_reply {
@@ -479,6 +468,13 @@ fn credential_replacement_result(drop_reply: bool) {
             }
             assert_eq!(old.writes.lock().unwrap().len(), 1);
             assert!(new.writes.lock().unwrap().is_empty());
+            assert!(
+                control
+                    .context
+                    .direct_candidate(did)
+                    .unwrap()
+                    .same(&replacement)
+            );
             let status = control
                 .context
                 .diagnostics()
@@ -594,11 +590,6 @@ fn failed_device_has_one_backoff_recovery_and_no_healthy_probe() {
         )
         .await;
     });
-}
-
-#[test]
-fn retiring_native_work_cancels_its_queued_authentication() {
-    retired_queued_lan_task_does_not_probe(false, true);
 }
 
 fn cached_native_lan() -> (Rig, FakeDevice) {
