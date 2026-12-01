@@ -96,28 +96,28 @@ fn native_group_description_restarts_after_its_loading_token_is_retired() {
             .unwrap()
             .life;
         c.cloud.lock().unwrap().instance_gates.remove(&urn);
-        let mut credentials = c.context.credentials.borrow().record().cloned().unwrap();
-        credentials.ha.authorization.tokens.access_token = "replacement-access".into();
-        c.store.xiaomi().fixture_replace(&credentials).unwrap();
-        c.context.adopt_credentials(credentials);
-        future::or(
-            async {
-                until(|| {
-                    c.context.directory.borrow().devices["group-1"]
-                        .loading
-                        .as_ref()
-                        .is_none_or(|current| !Rc::ptr_eq(&current.life, &loading))
-                })
-                .await;
-            },
-            async {
-                async_io::Timer::after(Duration::from_secs(2)).await;
-                panic!("retired group loading still owns its slot");
-            },
+        let record = c.store.xiaomi().load().unwrap().unwrap();
+        let previous = &record.mijia;
+        let session = crate::xiaomi::mijia::MijiaSession::new(
+            previous.user_id().into(),
+            "replacement-session".into(),
+            previous.ssecurity().into(),
+            previous.user_agent().into(),
         )
+        .unwrap();
+        c.store
+            .xiaomi()
+            .update_recovery(&record.recovery.credentials, &session)
+            .unwrap();
+        c.context.reload_credentials();
+        until_with_timeout(Duration::from_secs(2), || {
+            c.context.directory.borrow().devices["group-1"]
+                .loading
+                .as_ref()
+                .is_none_or(|current| !Rc::ptr_eq(&current.life, &loading))
+        })
         .await;
         release.send(()).unwrap();
-        c.context.request_sync();
         until(|| {
             c.context
                 .physical(&DeviceKey::new("xiaomi", "group-1"))
@@ -297,6 +297,8 @@ fn first_binding_applies_the_initial_catalog_without_a_cached_scope() {
     let rig = Rig::new(false, &["one"]);
     rig.cloud.lock().unwrap().catalog_groups =
         vec![group_record("group-record", "group-1", &["one"], false)];
+    let (_release, gate) = flume::bounded(1);
+    rig.cloud.lock().unwrap().detail_gate = Some(gate);
     block_on(rig.run(|control| async move {
         control.announce();
         until(|| control.cloud.lock().unwrap().homes > 0).await;

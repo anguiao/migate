@@ -412,6 +412,14 @@ fn physical_group_retires_subscriptions_on_virtual_transition_and_withdrawal() {
                     .is_none()
             })
             .await;
+            until(|| {
+                peer.state
+                    .borrow()
+                    .unsubscribes
+                    .iter()
+                    .any(|filter| filter.contains("group-p"))
+            })
+            .await;
             assert_eq!(light.snapshot().power(), Some(Power::Unknown));
             control.cloud.lock().unwrap().catalog_groups = vec![group.clone()];
             control.context.request_sync();
@@ -419,6 +427,7 @@ fn physical_group_retires_subscriptions_on_virtual_transition_and_withdrawal() {
             until(|| peer.count("subscribe", "group-p", 2) > before).await;
             until(|| control.context.active_notification("group-p").is_some()).await;
             until(|| light.snapshot().power() == Some(Power::On)).await;
+            peer.state.borrow_mut().unsubscribes.clear();
             // Withdraw the confirmed relation in a complete catalog.
             control.cloud.lock().unwrap().catalog_groups = vec![];
             control.context.request_sync();

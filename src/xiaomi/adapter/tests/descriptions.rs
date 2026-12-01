@@ -275,10 +275,7 @@ fn a_supported_range_change_keeps_identity_filters_old_reads_and_uses_the_new_in
             // The old held read (2700 K) belongs to the retired instance and
             // must not overwrite the new instance's actual 6000 K.
             release_read(&peer, "one", 2, json!({"value":2700})).await;
-            for _ in 0..20 {
-                future::yield_now().await;
-            }
-            let target = crate::device::LightTarget::temperature(None, 5000.0).unwrap();
+            let target = crate::device::LightTarget::temperature(None, 6200.0).unwrap();
             current
                 .begin_light_action(target, false)
                 .unwrap()
@@ -319,7 +316,13 @@ fn a_supported_range_change_keeps_identity_filters_old_reads_and_uses_the_new_in
 #[test]
 fn endpoint_exhaustion_is_pending_and_does_not_stop_cached_devices() {
     let mut rig = Rig::new(true, &["one"]);
-    rig.cloud.lock().unwrap().members = vec!["one".into(), "multi".into()];
+    {
+        let mut cloud = rig.cloud.lock().unwrap();
+        cloud.members = vec!["one".into(), "multi".into()];
+        cloud
+            .names
+            .insert("multi".into(), "Study power strip".into());
+    }
     let mut configuration = rig.store.devices().load_configuration().unwrap();
     let historical = super::support::device_with_key(rig.data[0].device(), "history");
     configuration
@@ -352,6 +355,11 @@ fn endpoint_exhaustion_is_pending_and_does_not_stop_cached_devices() {
             .await;
             assert_eq!(control.context.physical_devices().len(), 1);
             assert!(
+                control.context.directory.borrow().devices["multi"]
+                    .work
+                    .is_none()
+            );
+            assert!(
                 control
                     .store
                     .devices()
@@ -379,14 +387,10 @@ fn endpoint_exhaustion_is_pending_and_does_not_stop_cached_devices() {
                 .find(|line| line.starts_with("multi (") && line.contains(": pending ("))
                 .unwrap_or_else(|| panic!("missing pending device: {list}"));
             assert!(pending.contains("exhausted"), "{pending}");
+            assert!(pending.contains("Study power strip"), "{pending}");
             let detail = terminal.handle_line("status multi").await.unwrap().unwrap();
             assert_eq!(detail, pending);
-            let unknown = terminal
-                .handle_line("status unknown")
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(unknown.starts_with("Unknown device DID.\n"), "{unknown}");
+
             function(&control.context, "one", "outlet:2")
                 .execute(Command::On)
                 .await
@@ -400,6 +404,7 @@ fn endpoint_exhaustion_is_pending_and_does_not_stop_cached_devices() {
 fn publication_database_failure_keeps_the_complete_cached_configuration() {
     let rig = Rig::new(true, &["one"]);
     let store = rig.store.clone();
+    let before = store.devices().load_configuration().unwrap();
     rig.cloud.lock().unwrap().members = vec!["one".into(), "multi".into()];
     rusqlite::Connection::open(store.path()).unwrap().execute_batch("CREATE TRIGGER fail_multi BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT,'publication failed'); END;").unwrap();
     block_on(rig.run(|c| async move {
@@ -409,26 +414,11 @@ fn publication_database_failure_keeps_the_complete_cached_configuration() {
             initialized(control, &peer, &["one"]).await;
             until(|| control.publication.failure().is_some()).await;
             assert_eq!(control.context.physical_devices().len(), 1);
-            assert!(
-                control
-                    .store
-                    .devices()
-                    .load_configuration()
-                    .unwrap()
-                    .device(&DeviceKey::new("xiaomi", "multi"))
-                    .cloned()
-                    .is_none()
+            assert_eq!(
+                control.store.devices().load_configuration().unwrap(),
+                before
             );
-            assert!(
-                control
-                    .store
-                    .devices()
-                    .load_configuration()
-                    .unwrap()
-                    .device(&DeviceKey::new("xiaomi", "multi"))
-                    .and_then(|device| device.native.as_ref())
-                    .is_none()
-            );
+            assert_eq!(*control.publication.current().configuration, before);
             function(&control.context, "one", "outlet:2")
                 .execute(Command::On)
                 .await

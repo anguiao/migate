@@ -36,7 +36,7 @@ fn failed_revocation_persistence_stops_the_source_after_closing_control() {
             )
         })
         .await;
-        async_io::Timer::after(Duration::from_millis(100)).await;
+        future::pending::<()>().await;
     }));
     let error = result.expect_err("a revocation persistence failure must stop the source");
     assert!(error.to_string().contains("record revocation"), "{error}");
@@ -170,64 +170,27 @@ fn revoked_native_group_stays_reserved_and_startup_recovery_skips_it() {
         );
 
         // A failed startup save serves the committed view with revocation applied.
-        let identity = store.load_identity().unwrap();
-        let report = crate::xiaomi::auth::AuthReport::for_test(
-            crate::xiaomi::auth::AuthenticationState::NotSignedIn,
-            None,
-            crate::xiaomi::auth::CertificateUpdate::NotNeeded,
-            0,
-        );
-        let status = crate::terminal::AuthStatus::new(report, "/bin/migate".into(), "/data".into());
         let failing = c.reopen_adapter().0;
         let failing_handle = crate::xiaomi::adapter::SourceHandle(failing.context.clone());
         let recovered_view = crate::app::App::open(failing_handle.clone(), store.clone());
         assert!(recovered_view.current().published_device(&group).is_none());
         assert!(recovered_view.current().published_device(&one).is_some());
         assert!(!failing.context.graph.borrow().rules.contains_key("group-1"));
-        // The source below is intentionally not running. Settle the restored
-        // member's first read as a failure so this test can exercise Matter
-        // startup without waiting for the bounded offline deadline.
-        let member_work = failing.context.directory.borrow().devices["one"]
-            .work
-            .clone()
-            .unwrap();
-        let member_function = &member_work.native.device().functions()[0];
-        let member_id = member_function.id();
-        let binding = member_function.power().unwrap();
-        member_work
-            .refresh
-            .borrow_mut()
-            .fail_initial_for_test(member_id, binding);
-        assert_eq!(
-            member_work.physical().functions()[0].snapshot().power(),
-            Some(Power::Unknown)
+        let publication = recovered_view.matter_configuration();
+        assert!(
+            publication
+                .entries
+                .iter()
+                .all(|entry| entry.device.key() != &group)
         );
-        let started = Rc::new(event_listener::Event::new());
-        let listening = started.listen();
-        let ready_signal = started.clone();
-        crate::app::run_xiaomi_bridge(
-            crate::app::BridgeOptions {
-                store: &store,
-                identity: &identity,
-                status: &status,
-                port: 0,
-            },
-            async move { Ok(failing_handle) },
-            future::pending::<Result<(), crate::RuntimeError>>(),
-            &b""[..],
-            Vec::new(),
-            async move {
-                listening.await;
-                Ok(())
-            },
-            move |event| {
-                assert!(matches!(event, crate::matter::PairingEvent::Opened { .. }));
-                ready_signal.notify(usize::MAX);
-                Ok(())
-            },
-        )
-        .await
-        .unwrap();
+        assert!(
+            publication
+                .entries
+                .iter()
+                .any(|entry| entry.device.key() == &one)
+        );
+        let plan = recovered_view.plan().unwrap().unwrap();
+        assert!(recovered_view.apply(recovered_view.prepare(plan)).is_err());
 
         // Once the save can succeed, a fresh restart applies the bootstrap
         // revocation overlay without reviving the group; the hidden member

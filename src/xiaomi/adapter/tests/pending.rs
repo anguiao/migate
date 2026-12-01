@@ -315,48 +315,6 @@ fn pending_first_description_keeps_the_confirmed_home_catalog_name() {
 }
 
 #[test]
-fn pending_first_plan_keeps_the_description_name_without_an_installed_instance() {
-    let mut rig = Rig::new(true, &["one"]);
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.members.push("multi".into());
-        cloud
-            .names
-            .insert("multi".into(), "Study power strip".into());
-    }
-    let mut configuration = rig.store.devices().load_configuration().unwrap();
-    let historical = super::support::device_with_key(rig.data[0].device(), "history");
-    configuration
-        .devices
-        .push(crate::storage::tests::fixtures::identity(
-            &historical.physical_description("History"),
-            65533,
-        ));
-    rig.store
-        .devices()
-        .commit_configuration(&configuration, &[])
-        .unwrap();
-    let (source, ready) = rig.reopen_adapter();
-    rig.source = source;
-    rig.ready = ready;
-    block_on(rig.run(|c| async move {
-        until(|| c.publication.failure().is_some()).await;
-        let status = c.context.diagnostics();
-        let entry = pending(&status, "multi");
-        assert_eq!(entry.name, "Study power strip");
-        assert!(entry.reason.contains("exhausted"));
-        assert!(
-            c.publication
-                .current()
-                .configuration
-                .device(&DeviceKey::new("xiaomi", "multi"))
-                .is_none()
-        );
-        assert!(c.context.directory.borrow().devices["multi"].work.is_none());
-    }));
-}
-
-#[test]
 fn pending_successful_unchanged_planning_clears_only_its_previous_failure() {
     let rig = Rig::new(true, &["one"]);
     let source = rig.source.source_handle();

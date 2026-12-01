@@ -96,6 +96,8 @@ fn confirmed_empty_withdraws_while_the_record_remains_reserved() {
         &scope(),
         &home(&["member-2"]),
     );
+    assert!(relations.get("group-1").is_some());
+    assert!(!update.errors.is_empty());
     assert!(update.withdrawn.is_empty());
     assert!(update.active.is_empty());
 }
@@ -115,6 +117,7 @@ fn complete_directory_absence_deletes_a_known_group() {
     assert_eq!(update.withdrawn, ["group-1"]);
     assert!(update.active.is_empty());
     assert!(update.errors.is_empty());
+    assert!(relations.get("group-1").is_none());
 }
 
 #[test]
