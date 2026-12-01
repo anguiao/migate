@@ -69,9 +69,10 @@ fn event_notifications_match_eiid_and_ignore_retained_events() {
 }
 
 fn qos2_event(pkid: u16) -> Packet {
-    let Packet::Publish(mut publish) =
-        event(false, json!({"params":{"siid":2,"eiid":1,"arguments":[]}}))
-    else {
+    let Packet::Publish(mut publish) = event(
+        false,
+        json!({"params":{"siid":2,"eiid":1,"arguments":[{"piid":1005,"value":pkid}]}}),
+    ) else {
         unreachable!()
     };
     publish.qos = QoS::ExactlyOnce;
@@ -186,15 +187,13 @@ fn cloud_event_generations_and_scoped_unsubscription_preserve_properties() {
                             .unwrap();
                         completion.recv_async().await.unwrap();
                         assert_eq!(
-                            observed
-                                .borrow()
-                                .iter()
-                                .filter(|event| matches!(
-                                    event,
-                                    NotificationEvent::EventOccurred { .. }
-                                ))
-                                .count(),
-                            2
+                            observed.borrow().as_slice(),
+                            [82, 84].map(|pkid| NotificationEvent::EventOccurred {
+                                did: "target".into(),
+                                binding: EVENT,
+                                arguments: vec![json!({"piid":1005,"value":pkid})],
+                                source_time: None,
+                            })
                         );
                         handle.unsubscribe_events("target").await.unwrap();
                         loop {

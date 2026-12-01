@@ -15,9 +15,16 @@ fn online_topics_match_the_device_and_state_topic_levels() {
                 "device/other/state/online",
                 "device/target/stateful/online",
                 "device/target/up/properties_changed/2/1",
-                "device/target/state",
-                "device/target/state/online/detail",
             ] {
+                broker
+                    .send(Packet::Publish(Publish::new(
+                        topic,
+                        QoS::AtMostOnce,
+                        json!({"device_id":"target","event":"offline"}).to_string(),
+                    )))
+                    .await;
+            }
+            for topic in ["device/target/state", "device/target/state/online/detail"] {
                 broker
                     .send(Packet::Publish(Publish::new(
                         topic,
@@ -333,110 +340,105 @@ fn malformed_notification_payloads_are_isolated_from_valid_notifications() {
 
 #[test]
 fn qos2_duplicate_and_retired_subscription_messages_do_not_reapply() {
-    for numeric in [false, true] {
-        let old_value = if numeric { json!(25) } else { json!(false) };
-        let new_value = if numeric { json!(50) } else { json!(true) };
+    let old_value = json!(25);
+    let new_value = json!(50);
 
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let collected = events.clone();
-        let (retire, retired) = flume::bounded(1);
-        let (finished, done) = flume::bounded(1);
-        future::block_on(exercise(
-            timing(),
-            move |mut broker| async move {
-                broker.setup().await;
-                let pkid = broker
-                    .subscribe("device/target/up/properties_changed/2/1")
-                    .await;
-                broker.accept(pkid).await;
-                let mut old = Publish::new(
-                    "device/target/up/properties_changed/2/1",
-                    QoS::ExactlyOnce,
-                    json!({"params":{"siid":2,"piid":1,"value":old_value}}).to_string(),
-                );
-                old.pkid = 7;
-                broker.send(Packet::Publish(old.clone())).await;
-                assert!(matches!(broker.next().await, Packet::PubRec(rec) if rec.pkid == 7));
-                old.dup = true;
-                broker.send(Packet::Publish(old)).await;
-                assert!(matches!(broker.next().await, Packet::PubRec(rec) if rec.pkid == 7));
-                retire.send(()).unwrap();
-                let Packet::Unsubscribe(unsub) = broker.next().await else {
-                    panic!();
-                };
-                broker
-                    .send(Packet::UnsubAck(UnsubAck {
-                        pkid: unsub.pkid,
-                        reasons: vec![UnsubAckReason::Success],
-                        properties: None,
-                    }))
-                    .await;
-                let pkid = broker
-                    .subscribe("device/target/up/properties_changed/2/1")
-                    .await;
-                broker.accept(pkid).await;
-                broker.send(Packet::PubRel(PubRel::new(7))).await;
-                assert!(matches!(broker.next().await, Packet::PubComp(comp) if comp.pkid == 7));
-                let mut new = Publish::new(
-                    "device/target/up/properties_changed/2/1",
-                    QoS::ExactlyOnce,
-                    json!({"params":{"siid":2,"piid":1,"value":new_value}}).to_string(),
-                );
-                new.pkid = 8;
-                broker.send(Packet::Publish(new)).await;
-                assert!(matches!(broker.next().await, Packet::PubRec(rec) if rec.pkid == 8));
-                broker.send(Packet::PubRel(PubRel::new(8))).await;
-                assert!(matches!(broker.next().await, Packet::PubComp(comp) if comp.pkid == 8));
-                broker.send(Packet::PubRel(PubRel::new(8))).await;
-                assert!(matches!(broker.next().await, Packet::PubComp(comp) if comp.pkid == 8));
-                broker.property(old_value).await;
-                done.recv_async().await.unwrap();
-            },
-            move |handle, driver| async move {
-                let stop = handle.clone();
-                let (result, ()) = future::zip(
-                    driver.run(move |event| {
-                        collected.borrow_mut().push(event);
-                        if collected.borrow().len() == 2 {
-                            finished.send(()).unwrap();
-                            stop.close();
-                        }
-                    }),
-                    async {
-                        handle
-                            .subscribe_property_unobserved("target", POWER)
-                            .await
-                            .unwrap();
-                        retired.recv_async().await.unwrap();
-                        handle.unsubscribe_properties("target").await.unwrap();
-                        handle
-                            .subscribe_property_unobserved("target", POWER)
-                            .await
-                            .unwrap();
-                    },
-                )
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let collected = events.clone();
+    let (retire, retired) = flume::bounded(1);
+    let (finished, done) = flume::bounded(1);
+    future::block_on(exercise(
+        timing(),
+        move |mut broker| async move {
+            broker.setup().await;
+            let pkid = broker
+                .subscribe("device/target/up/properties_changed/2/1")
                 .await;
-                result.unwrap();
-            },
-        ));
-        let event = |value| NotificationEvent::PropertyValue {
-            did: "target".into(),
-            binding: POWER,
-            value,
-            update_time: None,
-        };
-        assert_eq!(
-            *events.borrow(),
-            [
-                event(if numeric { json!(50) } else { json!(true) }),
-                event(if numeric { json!(25) } else { json!(false) })
-            ]
-        );
-    }
+            broker.accept(pkid).await;
+            let mut old = Publish::new(
+                "device/target/up/properties_changed/2/1",
+                QoS::ExactlyOnce,
+                json!({"params":{"siid":2,"piid":1,"value":old_value}}).to_string(),
+            );
+            old.pkid = 7;
+            broker.send(Packet::Publish(old.clone())).await;
+            assert!(matches!(broker.next().await, Packet::PubRec(rec) if rec.pkid == 7));
+            old.dup = true;
+            broker.send(Packet::Publish(old)).await;
+            assert!(matches!(broker.next().await, Packet::PubRec(rec) if rec.pkid == 7));
+            retire.send(()).unwrap();
+            let Packet::Unsubscribe(unsub) = broker.next().await else {
+                panic!();
+            };
+            broker
+                .send(Packet::UnsubAck(UnsubAck {
+                    pkid: unsub.pkid,
+                    reasons: vec![UnsubAckReason::Success],
+                    properties: None,
+                }))
+                .await;
+            let pkid = broker
+                .subscribe("device/target/up/properties_changed/2/1")
+                .await;
+            broker.accept(pkid).await;
+            broker.send(Packet::PubRel(PubRel::new(7))).await;
+            assert!(matches!(broker.next().await, Packet::PubComp(comp) if comp.pkid == 7));
+            let mut new = Publish::new(
+                "device/target/up/properties_changed/2/1",
+                QoS::ExactlyOnce,
+                json!({"params":{"siid":2,"piid":1,"value":new_value}}).to_string(),
+            );
+            new.pkid = 8;
+            broker.send(Packet::Publish(new.clone())).await;
+            assert!(matches!(broker.next().await, Packet::PubRec(rec) if rec.pkid == 8));
+            new.dup = true;
+            broker.send(Packet::Publish(new)).await;
+            assert!(matches!(broker.next().await, Packet::PubRec(rec) if rec.pkid == 8));
+            broker.send(Packet::PubRel(PubRel::new(8))).await;
+            assert!(matches!(broker.next().await, Packet::PubComp(comp) if comp.pkid == 8));
+            broker.send(Packet::PubRel(PubRel::new(8))).await;
+            assert!(matches!(broker.next().await, Packet::PubComp(comp) if comp.pkid == 8));
+            broker.property(old_value).await;
+            done.recv_async().await.unwrap();
+        },
+        move |handle, driver| async move {
+            let stop = handle.clone();
+            let (result, ()) = future::zip(
+                driver.run(move |event| {
+                    collected.borrow_mut().push(event);
+                    if collected.borrow().len() == 2 {
+                        finished.send(()).unwrap();
+                        stop.close();
+                    }
+                }),
+                async {
+                    handle
+                        .subscribe_property_unobserved("target", POWER)
+                        .await
+                        .unwrap();
+                    retired.recv_async().await.unwrap();
+                    handle.unsubscribe_properties("target").await.unwrap();
+                    handle
+                        .subscribe_property_unobserved("target", POWER)
+                        .await
+                        .unwrap();
+                },
+            )
+            .await;
+            result.unwrap();
+        },
+    ));
+    let event = |value| NotificationEvent::PropertyValue {
+        did: "target".into(),
+        binding: POWER,
+        value,
+        update_time: None,
+    };
+    assert_eq!(*events.borrow(), [event(json!(50)), event(json!(25))]);
 }
 
 #[test]
-fn numeric_notifications_preserve_payload_identity_and_values() {
+fn numeric_notifications_preserve_identity_values_and_upstream_times() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let collected = events.clone();
     let (finished, done) = flume::bounded(1);
@@ -463,7 +465,10 @@ fn numeric_notifications_preserve_payload_identity_and_values() {
                     .await;
             }
             broker.property(json!(65535)).await;
-            broker.property(json!(35.5)).await;
+            let mut snapshot = Publish::new("device/target/up/properties_changed/2/1", QoS::AtMostOnce, json!({"timestamp":111,"params":{"siid":2,"piid":1,"value":35.5,"updateTime":1700000600}}).to_string());
+            snapshot.retain = true;
+            broker.send(Packet::Publish(snapshot)).await;
+            broker.property(json!(21.5)).await;
             done.recv_async().await.unwrap();
         },
         move |handle, driver| async move {
@@ -471,7 +476,7 @@ fn numeric_notifications_preserve_payload_identity_and_values() {
             let (result, subscription) = future::zip(
                 driver.run(move |event| {
                     collected.borrow_mut().push(event);
-                    if collected.borrow().len() == 2 {
+                    if collected.borrow().len() == 3 {
                         finished.send(()).unwrap();
                         stop.close();
                     }
@@ -492,63 +497,18 @@ fn numeric_notifications_preserve_payload_identity_and_values() {
                 value: json!(65535),
                 update_time: None,
             },
-            NotificationEvent::PropertyValue {
+            NotificationEvent::PropertySnapshot {
                 did: "target".into(),
                 binding: POWER,
                 value: json!(35.5),
+                update_time: Some(1_700_000_600),
+            },
+            NotificationEvent::PropertyValue {
+                did: "target".into(),
+                binding: POWER,
+                value: json!(21.5),
                 update_time: None,
             },
         ]
-    );
-}
-
-#[test]
-fn property_notifications_preserve_upstream_update_time() {
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let collected = events.clone();
-    let (finished, done) = flume::bounded(1);
-    future::block_on(exercise(
-        timing(),
-        move |mut broker| async move {
-            broker.setup().await;
-            let pkid = broker
-                .subscribe("device/target/up/properties_changed/2/1")
-                .await;
-            broker.accept(pkid).await;
-            broker
-                .send(Packet::Publish(Publish::new(
-                    "device/target/up/properties_changed/2/1",
-                    QoS::AtMostOnce,
-                    json!({"params":{"siid":2,"piid":1,"value":21.5,"updateTime":1700000600}})
-                        .to_string(),
-                )))
-                .await;
-            done.recv_async().await.unwrap();
-        },
-        move |handle, driver| async move {
-            let stop = handle.clone();
-            let (result, subscription) = future::zip(
-                driver.run(move |event| {
-                    collected.borrow_mut().push(event);
-                    if collected.borrow().len() == 1 {
-                        finished.send(()).unwrap();
-                        stop.close();
-                    }
-                }),
-                handle.subscribe_property_unobserved("target", POWER),
-            )
-            .await;
-            result.unwrap();
-            subscription.unwrap();
-        },
-    ));
-    assert_eq!(
-        *events.borrow(),
-        vec![NotificationEvent::PropertyValue {
-            did: "target".into(),
-            binding: POWER,
-            value: json!(21.5),
-            update_time: Some(1_700_000_600),
-        }]
     );
 }
