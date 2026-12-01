@@ -994,35 +994,49 @@ fn native_state_semantics_event_arguments_change_replaces_runtime_without_changi
 }
 
 #[test]
-fn changed_mcn02_direct_profile_replaces_source_without_changing_identity() {
-    let instance: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/miot/lumi-mcn02-synthetic.json"
-    ))
-    .unwrap();
-    let original = SourceFixture::new("ac", "lumi.acpartner.mcn02", instance.clone());
-    let initial = plan(
-        CommittedConfiguration::empty(),
-        facts(scope(), vec![source("ac", original, None)], Vec::new()),
-        BTreeMap::from([(key("ac"), unique("ac"))]),
-    )
-    .unwrap()
-    .configuration;
-    let generic = SourceFixture::new("ac", "other.air-conditioner", instance);
-    let updated = plan(
-        initial.clone(),
-        facts(scope(), vec![source("ac", generic, None)], Vec::new()),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(updated.operations[0].kind, OperationKind::ReplacedNative);
-    assert!(updated.rebuild);
-    assert_eq!(updated.configuration.root_version, initial.root_version);
-    let before = initial.device(&key("ac")).unwrap();
-    let after = updated.configuration.device(&key("ac")).unwrap();
-    assert_eq!(after.unique_id, before.unique_id);
-    assert_eq!(after.endpoint, before.endpoint);
-    assert_eq!(after.functions, before.functions);
-    assert_eq!(after.configuration_version, before.configuration_version);
+fn direct_profile_changes_replace_the_source_without_changing_the_publication() {
+    for (id, previous_model, next_model, fixture) in [
+        (
+            "ac",
+            "lumi.acpartner.mcn02",
+            "other.air-conditioner",
+            include_str!("../../../tests/fixtures/miot/lumi-mcn02-synthetic.json"),
+        ),
+        (
+            "fan",
+            "dmaker.fan.p5c",
+            "dmaker.fan.other",
+            include_str!("../../../tests/fixtures/miot/dmaker-p5c.json"),
+        ),
+    ] {
+        let instance: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let original = SourceFixture::new(id, previous_model, instance.clone());
+        let next = SourceFixture::new(id, next_model, instance);
+        assert_eq!(original.device().functions(), next.device().functions());
+        assert!(!original.same_control_as(&next));
+        let initial = plan(
+            CommittedConfiguration::empty(),
+            facts(scope(), vec![source(id, original, None)], vec![]),
+            BTreeMap::from([(key(id), unique(id))]),
+        )
+        .unwrap()
+        .configuration;
+        let updated = plan(
+            initial.clone(),
+            facts(scope(), vec![source(id, next, None)], vec![]),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(updated.operations[0].kind, OperationKind::ReplacedNative);
+        assert!(updated.rebuild);
+        assert_eq!(updated.configuration.root_version, initial.root_version);
+        let before = initial.device(&key(id)).unwrap();
+        let after = updated.configuration.device(&key(id)).unwrap();
+        assert_eq!(after.unique_id, before.unique_id);
+        assert_eq!(after.endpoint, before.endpoint);
+        assert_eq!(after.functions, before.functions);
+        assert_eq!(after.configuration_version, before.configuration_version);
+    }
 }
 
 #[test]
@@ -1067,28 +1081,16 @@ fn heater_temperature_limit_change_replaces_native_with_the_same_function_id() {
     assert_eq!(new.endpoint, old.endpoint);
     assert_eq!(new.label, old.label);
     assert_eq!(new.functions, old.functions);
-}
-
-#[test]
-fn direct_protocol_change_replaces_native_with_the_same_bindings() {
-    let instance: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/miot/dmaker-p5c.json")).unwrap();
-    let before = SourceFixture::new("fan", "dmaker.fan.p5c", instance.clone());
-    let after = SourceFixture::new("fan", "dmaker.fan.other", instance);
-    assert_eq!(before.device().functions(), after.device().functions());
-    let initial = CommittedConfiguration {
-        scope: Some(scope()),
-        root_version: 2,
-        descriptions: vec![before.raw.clone()],
-        devices: vec![committed("fan", before, "Fan", 1)],
-        ..CommittedConfiguration::empty()
-    };
-    let updated = plan(
-        initial,
-        facts(scope(), vec![source("fan", after, None)], Vec::new()),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(updated.operations[0].kind, OperationKind::ReplacedNative);
-    assert!(updated.rebuild);
+    assert_eq!(new.configuration_version, old.configuration_version + 1);
+    assert_eq!(updated.configuration.root_version, initial.root_version + 1);
+    let heater = new
+        .native
+        .as_ref()
+        .unwrap()
+        .device()
+        .functions()
+        .iter()
+        .find_map(|function| function.heater())
+        .unwrap();
+    assert_eq!(heater.temperature().grid().max(), 46);
 }
