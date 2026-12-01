@@ -320,42 +320,6 @@ fn protocol_startup_preserves_the_original_database_failure() {
 }
 
 #[test]
-fn cancelled_run_keeps_a_recorded_storage_failure() {
-    std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .spawn(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let store = Store::open(dir.path()).unwrap();
-            let identity = store.load_identity().unwrap();
-            let (device, _receiver) = test_device();
-            let bridge = Bridge::new(&store, &identity, std::rc::Rc::new(NoLabels));
-            let running = bridge.run(
-                crate::matter::MatterConfiguration {
-                    entries: vec![single_entry(&device)],
-                    root_version: 1,
-                },
-                0,
-                |_| Ok(()),
-            );
-            let mut callback_store = bridge.store.clone();
-            let db = rusqlite::Connection::open(store.path()).unwrap();
-            db.execute("ALTER TABLE blobs RENAME TO unavailable_blobs", [])
-                .unwrap();
-            assert!(callback_store.store(1, b"value", &mut []).is_err());
-            drop(callback_store);
-
-            // Let application shutdown win before the run future can report the callback failure.
-            block_on(or(async { Ok::<(), RuntimeError>(()) }, running)).unwrap();
-            let error = bridge.check_failure().unwrap_err();
-            assert_eq!(error.path(), store.path());
-            assert_eq!(error.operation(), "write Matter data for key 1");
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
-#[test]
 fn committed_root_version_is_applied_before_startup_preserving_other_settings() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

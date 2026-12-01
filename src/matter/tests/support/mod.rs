@@ -149,7 +149,7 @@ pub(in crate::matter) fn model_handler<'a>(
 }
 
 /// Label persistence tests supply the real App instead.
-pub(super) struct NoLabels;
+pub(in crate::matter) struct NoLabels;
 impl LabelWriter for NoLabels {
     fn write_label(&self, _: &DeviceKey, _: &str) -> Result<(), StorageError> {
         panic!("label writes require an application fixture")

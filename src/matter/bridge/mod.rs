@@ -79,7 +79,7 @@ pub(crate) trait LabelWriter {
 /// Matter persistence and label access, including failures that outlive a run future.
 pub(crate) struct Bridge<'a> {
     identity: &'a Identity,
-    pub(super) store: StoreAdapter,
+    store: StoreAdapter,
     renamer: Rc<dyn LabelWriter>,
     advertisement_rebuild: mdns::Rebuild,
     pairing: PairingControl,
