@@ -1,72 +1,5 @@
 use super::*;
 use crate::device::{CommandError, FanCommand};
-use futures_lite::future::poll_once;
-
-#[test]
-fn cloud_speed_waits_for_each_single_property_receipt() {
-    let (rig, listener, cloud) = cloud_rig();
-    block_on(rig.run(|c| async move {
-        future::or(cloud.run(&listener), async {
-            until(|| {
-                fan(&c).power.value == Some(false)
-                    && fan(&c).speed.value == Some(40)
-                    && work(&c).fan_mode_observation("fan:2").value == Some(1)
-                    && fan(&c).swing.value == Some(false)
-                    && [POWER, MODE, SPEED, SWING]
-                        .iter()
-                        .all(|binding| !work(&c).refresh.borrow().contains("fan:2", *binding))
-            })
-            .await;
-            let function = function(&c.context, "one", "fan:2");
-            let before = function.snapshot();
-            let (release, gate) = flume::bounded(1);
-            c.cloud
-                .lock()
-                .unwrap()
-                .write_gates
-                .insert("one".into(), gate);
-            let action = function.begin_fan(FanCommand::Speed(40)).unwrap();
-            until(|| {
-                let cloud = c.cloud.lock().unwrap();
-                !cloud.numeric_writes.is_empty() || !cloud.property_writes.is_empty()
-            })
-            .await;
-            assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), 1);
-            assert!(poll_once(action.accepted()).await.is_none());
-            release.send(()).unwrap();
-            until(|| c.cloud.lock().unwrap().numeric_writes.len() == 2).await;
-            assert!(poll_once(action.accepted()).await.is_none());
-            release.send(()).unwrap();
-            until(|| c.cloud.lock().unwrap().numeric_writes.len() == 3).await;
-            assert!(poll_once(action.accepted()).await.is_none());
-            release.send(()).unwrap();
-            action.accepted().await.unwrap();
-            let cloud = c.cloud.lock().unwrap();
-            let actual = cloud
-                .numeric_writes
-                .iter()
-                .map(|(items, _)| {
-                    assert_eq!(items.len(), 1);
-                    (
-                        items[0]["siid"].clone(),
-                        items[0]["piid"].clone(),
-                        items[0]["value"].clone(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(
-                actual,
-                vec![
-                    (json!(2), json!(1), json!(true)),
-                    (json!(2), json!(3), json!(0)),
-                    (json!(8), json!(1), json!(40))
-                ]
-            );
-            assert_eq!(function.snapshot(), before);
-        })
-        .await;
-    }));
-}
 
 async fn settle_fan_feedback(control: &Control) {
     let device = work(control);
@@ -184,6 +117,24 @@ fn each_cloud_step_failure_or_timeout_stops_the_sequence() {
                         .unwrap();
                     assert_eq!(last.result, Some(result.map(|_| ())));
                     assert_eq!(last.properties.len(), failure + 1);
+                    use crate::xiaomi::adapter::StepReceipt;
+                    assert_eq!(last.steps.len(), failure + 1);
+                    assert!(
+                        last.steps[..failure]
+                            .iter()
+                            .all(|step| step.receipt == StepReceipt::Accepted)
+                    );
+                    if timeout {
+                        assert!(matches!(
+                            last.steps[failure].receipt,
+                            StepReceipt::Uncertain(_)
+                        ));
+                    } else {
+                        assert!(matches!(
+                            last.steps[failure].receipt,
+                            StepReceipt::Rejected(_)
+                        ));
+                    }
                     assert_eq!(
                         last.properties
                             .iter()

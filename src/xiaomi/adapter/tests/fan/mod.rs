@@ -203,11 +203,16 @@ fn fan_recovery_reads_all_fields_and_rejects_retired_sources() {
                 false,
             );
             assert_eq!(fan(control), observed);
+            let retired_source = work(control).function_observer("fan:2").unwrap();
             work(control).retire();
-            peer.notify_value_at("one", SPEED, json!(98), Some(1000), false);
-            for _ in 0..50 {
-                future::yield_now().await;
-            }
+            control.context.property_value_event(
+                &retired_source,
+                "one",
+                SPEED,
+                &json!(98),
+                Some(1000),
+                false,
+            );
             assert_eq!(fan(control), observed);
             assert!(
                 !peer
@@ -225,25 +230,7 @@ fn fan_recovery_reads_all_fields_and_rejects_retired_sources() {
 #[test]
 fn fan_pushless_device_keeps_local_reads_and_uses_cloud_notifications() {
     use crate::xiaomi::adapter::notifications::NotificationSource;
-    let rig = rig();
-    let listener = Async::<TcpListener>::bind(([127, 0, 0, 1], 0)).unwrap();
-    rig.network
-        .notification_address
-        .set(Some(listener.get_ref().local_addr().unwrap()));
-    {
-        let mut http = rig.cloud.lock().unwrap();
-        http.online.insert("one".into());
-        for (binding, value) in [
-            (POWER, json!(false)),
-            (MODE, json!(0)),
-            (SPEED, json!(75)),
-            (SWING, json!(true)),
-        ] {
-            http.raw_values
-                .insert(("one".into(), binding.siid, binding.piid), value);
-        }
-    }
-    let cloud = Rc::new(CloudPeer::default());
+    let (rig, listener, cloud) = cloud_rig();
     block_on(rig.run(|c| async move {
         future::or(cloud.run(&listener), async {
             c.announce();
@@ -251,7 +238,7 @@ fn fan_pushless_device_keeps_local_reads_and_uses_cloud_notifications() {
             peer.state.borrow_mut().pushless.insert("one".into());
             let control = &c;
             let cloud = &cloud;
-            c.peer(peer, |peer| async move {
+            c.peer(peer, |_| async move {
                 until(|| {
                     matches!(
                         work(control).function_observer("fan:2"),
@@ -272,9 +259,24 @@ fn fan_pushless_device_keeps_local_reads_and_uses_cloud_notifications() {
                 );
                 cloud.property_at("one", 8, 1, json!(62));
                 until(|| fan(control).speed.value == Some(62)).await;
-                peer.notify_value_at("one", SPEED, json!(99), Some(900), false);
-                cloud.property_at("one", 2, 3, json!(0));
-                until(|| work(control).fan_mode_observation("fan:2").value == Some(0)).await;
+                let source = NotificationSource::Local(
+                    control
+                        .context
+                        .hub
+                        .borrow()
+                        .session()
+                        .unwrap()
+                        .handle
+                        .clone(),
+                );
+                control.context.property_value_event(
+                    &source,
+                    "one",
+                    SPEED,
+                    &json!(99),
+                    Some(900),
+                    false,
+                );
                 assert_eq!(fan(control).speed.value, Some(62));
                 assert_eq!(
                     work(control).property_source("fan:2", SPEED),

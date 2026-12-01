@@ -235,12 +235,9 @@ fn off_waits_for_the_old_step_timeout_and_ignores_its_late_receipt() {
             until(|| writes(&peer).len() == 2).await;
             assert_eq!(writes(&peer)[1], (json!(2), json!(1), json!(false)));
             accept(&peer, MODE).await;
-            for _ in 0..30 {
-                future::yield_now().await;
-            }
-            assert_eq!(writes(&peer).len(), 2);
             accept(&peer, POWER).await;
             off.accepted().await.unwrap();
+            assert_eq!(writes(&peer).len(), 2);
         })
         .await;
     }));
@@ -301,6 +298,72 @@ fn generic_fan_writes_real_discrete_codes_and_observes_actual_speed() {
             assert_eq!(writes(&peer)[2], (json!(2), json!(1), json!(false)));
             accept(&peer, POWER).await;
             action.accepted().await.unwrap();
+        })
+        .await;
+    }));
+}
+
+#[test]
+fn cloud_speed_waits_for_each_single_property_receipt() {
+    let (rig, listener, cloud) = cloud_rig();
+    block_on(rig.run(|c| async move {
+        future::or(cloud.run(&listener), async {
+            until(|| {
+                fan(&c).power.value == Some(false)
+                    && fan(&c).speed.value == Some(40)
+                    && work(&c).fan_mode_observation("fan:2").value == Some(1)
+                    && fan(&c).swing.value == Some(false)
+                    && [POWER, MODE, SPEED, SWING]
+                        .iter()
+                        .all(|binding| !work(&c).refresh.borrow().contains("fan:2", *binding))
+            })
+            .await;
+            let function = function(&c.context, "one", "fan:2");
+            let before = function.snapshot();
+            let (release, gate) = flume::bounded(1);
+            c.cloud
+                .lock()
+                .unwrap()
+                .write_gates
+                .insert("one".into(), gate);
+            let action = function.begin_fan(FanCommand::Speed(40)).unwrap();
+            until(|| {
+                let cloud = c.cloud.lock().unwrap();
+                !cloud.numeric_writes.is_empty() || !cloud.property_writes.is_empty()
+            })
+            .await;
+            assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), 1);
+            assert!(poll_once(action.accepted()).await.is_none());
+            release.send(()).unwrap();
+            until(|| c.cloud.lock().unwrap().numeric_writes.len() == 2).await;
+            assert!(poll_once(action.accepted()).await.is_none());
+            release.send(()).unwrap();
+            until(|| c.cloud.lock().unwrap().numeric_writes.len() == 3).await;
+            assert!(poll_once(action.accepted()).await.is_none());
+            release.send(()).unwrap();
+            action.accepted().await.unwrap();
+            let cloud = c.cloud.lock().unwrap();
+            let actual = cloud
+                .numeric_writes
+                .iter()
+                .map(|(items, _)| {
+                    assert_eq!(items.len(), 1);
+                    (
+                        items[0]["siid"].clone(),
+                        items[0]["piid"].clone(),
+                        items[0]["value"].clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                actual,
+                vec![
+                    (json!(2), json!(1), json!(true)),
+                    (json!(2), json!(3), json!(0)),
+                    (json!(8), json!(1), json!(40))
+                ]
+            );
+            assert_eq!(function.snapshot(), before);
         })
         .await;
     }));

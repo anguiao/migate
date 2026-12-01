@@ -28,11 +28,18 @@ fn fan_fast_properties_and_other_state_use_distinct_periods() {
             })
             .await;
             control.clock.automatic.store(false, Ordering::Relaxed);
+            peer.value("one", POWER, json!(false));
+            peer.value("one", MODE, json!(0));
             peer.value("one", SPEED, json!(72));
             peer.value("one", SWING, json!(true));
             control.clock.advance(Duration::from_secs(17));
             control.clock.automatic.store(true, Ordering::Relaxed);
-            until(|| fan(control).speed.value == Some(72)).await;
+            until(|| {
+                fan(control).speed.value == Some(72)
+                    && fan(control).power.value == Some(false)
+                    && work(control).fan_mode_observation("fan:2").value == Some(0)
+            })
+            .await;
             control.clock.automatic.store(false, Ordering::Relaxed);
             assert_eq!(fan(control).swing.value, Some(false));
 
