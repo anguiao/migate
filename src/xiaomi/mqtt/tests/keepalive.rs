@@ -45,12 +45,6 @@ fn ping_wait_precedes_the_next_keepalive_and_expires() {
         Some(now + Duration::from_secs(60)),
         "the next deadline still counts from the last completed send"
     );
-    keepalive.sent(now + Duration::from_secs(5));
-    assert_eq!(
-        keepalive.next_deadline(interval),
-        Some(now + Duration::from_secs(65)),
-        "a completed send moves the next keepalive deadline"
-    );
 }
 
 #[test]
@@ -70,6 +64,14 @@ fn completed_sends_move_the_keepalive_origin() {
             Duration::from_secs(5)
         ),
         None
+    );
+    assert_eq!(
+        keepalive.begin_ping(
+            now + Duration::from_secs(40),
+            interval,
+            Duration::from_secs(5)
+        ),
+        Some(now + Duration::from_secs(45))
     );
 }
 

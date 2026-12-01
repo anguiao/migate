@@ -15,10 +15,11 @@ fn duplicate(pkid: u16, payload: &str) -> Publish {
 }
 
 #[test]
-fn duplicates_keep_the_first_context_and_require_identical_content() {
+fn matching_duplicates_keep_the_first_context_without_recapturing() {
     let mut qos2 = QoS2::new(4);
     qos2.receive(&publish(7, "one"), || "first").unwrap();
-    qos2.receive(&duplicate(7, "one"), || "second").unwrap();
+    qos2.receive(&duplicate(7, "one"), || panic!("duplicate recaptured"))
+        .unwrap();
     let received = qos2
         .release(7, PubRelReason::Success)
         .unwrap()
@@ -41,15 +42,22 @@ fn conflicting_or_unflagged_duplicates_are_rejected() {
         qos2.receive(&publish(7, "one"), || "second").is_err(),
         "a repeat must be flagged as a duplicate"
     );
-    assert!(qos2.receive(&duplicate(7, "one"), || "second").is_ok());
+    let mut other_topic = duplicate(7, "one");
+    other_topic.topic = "other".into();
+    assert!(qos2.receive(&other_topic, || "second").is_err());
+    let first = qos2.release(7, PubRelReason::Success).unwrap().unwrap();
+    assert_eq!(first.context, "first");
 }
 
 #[test]
 fn capacity_and_zero_packet_ids_are_rejected() {
     let mut qos2 = QoS2::new(1);
-    qos2.receive(&publish(1, "one"), || ()).unwrap();
-    assert!(qos2.receive(&publish(2, "two"), || ()).is_err());
     assert!(qos2.receive(&publish(0, "zero"), || ()).is_err());
+    assert_eq!(qos2.len(), 0);
+    qos2.receive(&publish(1, "one"), || ()).unwrap();
+    qos2.receive(&duplicate(1, "one"), || panic!("duplicate at capacity"))
+        .unwrap();
+    assert!(qos2.receive(&publish(2, "two"), || ()).is_err());
     assert_eq!(qos2.len(), 1);
 }
 
