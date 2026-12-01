@@ -66,6 +66,7 @@ fn timeout_reports_whether_business_packet_was_sent() {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let address = socket.local_addr().unwrap();
+        let (finished, done) = flume::bounded(1);
         let peer = thread::spawn(move || {
             let mut buffer = [0; 4096];
             if respond_to_hello {
@@ -74,13 +75,13 @@ fn timeout_reports_whether_business_packet_was_sent() {
             } else {
                 socket.recv_from(&mut buffer).unwrap();
             }
-            thread::sleep(Duration::from_millis(100));
+            done.recv_timeout(Duration::from_secs(2)).unwrap();
         });
         let client = Client::new(DID, address, token.clone(), crate::xiaomi::lan::TIMEOUT);
         let error = future::block_on(client.request_with_timeout(
             "test",
             json!([]),
-            Duration::from_millis(30),
+            Duration::from_millis(200),
         ))
         .unwrap_err();
         assert_eq!(error.failure, Failure::Timeout);
@@ -92,6 +93,7 @@ fn timeout_reports_whether_business_packet_was_sent() {
                 SendStage::BeforeSend
             }
         );
+        finished.send(()).unwrap();
         peer.join().unwrap();
     }
 }
@@ -115,6 +117,7 @@ fn late_reply_cannot_settle_a_new_request() {
         let (len, source) = socket.recv_from(&mut buffer).unwrap();
         let (_, _, payload) = wire::decode(&buffer[..len], &peer_token).unwrap();
         let second: Value = serde_json::from_slice(&payload).unwrap();
+        assert_ne!(first["id"], second["id"]);
         let late = json!({"id":first["id"],"result":"late"});
         let packet = wire::encode(DID, 43, &peer_token, &serde_json::to_vec(&late).unwrap());
         socket.send_to(&packet, source).unwrap();
@@ -123,9 +126,12 @@ fn late_reply_cannot_settle_a_new_request() {
         socket.send_to(&packet, source).unwrap();
     });
     let client = Client::new(DID, address, token, crate::xiaomi::lan::TIMEOUT);
-    let first =
-        future::block_on(client.request_with_timeout("test", json!([]), Duration::from_millis(30)))
-            .unwrap_err();
+    let first = future::block_on(client.request_with_timeout(
+        "test",
+        json!([]),
+        Duration::from_millis(200),
+    ))
+    .unwrap_err();
     assert_eq!(first.stage, SendStage::Sent);
     assert_eq!(first.failure, Failure::Timeout);
     assert_eq!(
@@ -141,13 +147,19 @@ fn withdrawn_after_handshake_never_sends_business() {
     let token = Token::parse("00112233445566778899aabbccddeeff").unwrap();
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     socket
-        .set_read_timeout(Some(Duration::from_millis(150)))
+        .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     let address = socket.local_addr().unwrap();
+    let (finished, done) = flume::bounded(1);
     let peer = thread::spawn(move || {
         let mut buffer = [0; 4096];
         hello(&socket, &mut buffer);
-        assert!(socket.recv_from(&mut buffer).is_err());
+        done.recv_timeout(Duration::from_secs(2)).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        assert_eq!(
+            socket.recv_from(&mut buffer).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     });
     let client = Client::new(DID, address, token, crate::xiaomi::lan::TIMEOUT);
     let checks = Cell::new(0);
@@ -163,6 +175,8 @@ fn withdrawn_after_handshake_never_sends_business() {
     assert_eq!(error.stage, SendStage::BeforeSend);
     assert_eq!(error.failure, Failure::Withdrawn);
     assert_eq!(sent.get(), 0);
+    assert_eq!(checks.get(), 2);
+    finished.send(()).unwrap();
     peer.join().unwrap();
 }
 

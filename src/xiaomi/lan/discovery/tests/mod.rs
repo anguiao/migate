@@ -13,13 +13,20 @@ fn finite_discovery_collects_address_clues_only() {
     };
     let peer = thread::spawn(move || {
         let mut buffer = [0; 32];
-        let (_, source) = socket.recv_from(&mut buffer).unwrap();
+        let (size, source) = socket.recv_from(&mut buffer).unwrap();
+        assert_eq!(&buffer[..size], &wire::HELLO);
         let mut reply = wire::HELLO;
         reply[4..12].copy_from_slice(&656878122_u64.to_be_bytes());
         reply[12..16].copy_from_slice(&42_u32.to_be_bytes());
+        let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut other_reply = reply;
+        other_reply[4..12].copy_from_slice(&42u64.to_be_bytes());
+        other.send_to(&other_reply, source).unwrap();
+        socket.send_to(&other_reply[..12], source).unwrap();
         socket.send_to(&reply, source).unwrap();
     });
-    let found = future::block_on(scan(&[target], Duration::from_millis(50)));
+    let found = future::block_on(scan(&[target], Duration::from_millis(200)));
+    assert_eq!(found.len(), 1);
     assert_eq!(found.get(&656878122), Some(&Ipv4Addr::LOCALHOST));
     peer.join().unwrap();
 }
