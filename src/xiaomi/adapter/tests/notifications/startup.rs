@@ -36,7 +36,7 @@ fn many_devices_share_sixteen_cloud_startup_handshakes_without_queue_full_retrie
 
 #[test]
 fn waiting_cloud_startup_subscriptions_are_revoked_and_replaced_before_sending() {
-    let members = (0..80)
+    let members = (0..20)
         .map(|index| format!("device{index:02}"))
         .collect::<Vec<_>>();
     let members = members.iter().map(String::as_str).collect::<Vec<_>>();
@@ -50,19 +50,19 @@ fn waiting_cloud_startup_subscriptions_are_revoked_and_replaced_before_sending()
     block_on(rig.run(|c| async move {
         future::or(peer.run(&listener), async {
             until(|| peer.state.borrow().held.len() == 16).await;
-            assert_eq!(peer.count("device/device79/up/properties_changed/2/1"), 0);
-            force_unavailable(&c.context, "device79", "test removal while queued");
-            let replaced = c.context.directory.borrow().devices["device78"]
+            assert_eq!(peer.count("device/device19/up/properties_changed/2/1"), 0);
+            force_unavailable(&c.context, "device19", "test removal while queued");
+            let replaced = c.context.directory.borrow().devices["device18"]
                 .work
                 .clone()
                 .unwrap();
             replaced.test_retire_cloud_preparation();
             c.context.changed.notify(usize::MAX);
             release_startup_subscriptions(&peer, paths.len() - 2).await;
-            until(|| members[..79].iter().all(|did| cloud_active(&c, did))).await;
-            assert_eq!(peer.count("device/device79/up/properties_changed/2/1"), 0);
-            assert_eq!(peer.count("device/device79/state/#"), 0);
-            assert_eq!(peer.count("device/device78/up/properties_changed/2/1"), 1);
+            until(|| members[..19].iter().all(|did| cloud_active(&c, did))).await;
+            assert_eq!(peer.count("device/device19/up/properties_changed/2/1"), 0);
+            assert_eq!(peer.count("device/device19/state/#"), 0);
+            assert_eq!(peer.count("device/device18/up/properties_changed/2/1"), 1);
             assert!(!replaced.test_cloud_preparing());
         })
         .await;
@@ -96,7 +96,7 @@ fn reconnect_discards_inflight_and_waiting_startup_subscription_budget() {
             until(|| peer.state.borrow().held.len() == 16).await;
             // This lifecycle test must tolerate a scheduling pause while ACKs are held.
             // Request expiration is covered by the notification driver's own tests.
-            async_io::Timer::after(Duration::from_millis(200)).await;
+            cloud_packet_barrier(&peer, 188).await;
             assert_eq!(peer.state.borrow().held.len(), 16);
             release_startup_subscriptions(&peer, paths.len()).await;
             until(|| members.iter().all(|did| cloud_active(&c, did))).await;

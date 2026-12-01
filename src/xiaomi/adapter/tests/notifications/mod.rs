@@ -7,6 +7,11 @@ fn local_active(c: &Control, did: &str) -> bool {
         .is_some_and(|work| work.test_observer_is_local())
 }
 
+async fn cloud_packet_barrier(peer: &CloudPeer, packet_id: u16) {
+    peer.qos2("barrier", 2, false, packet_id);
+    until(|| peer.received(packet_id, false)).await;
+}
+
 fn startup_paths(members: &[&str]) -> Vec<String> {
     members
         .iter()

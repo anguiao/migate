@@ -24,7 +24,18 @@ fn same_value_notification_invalidates_an_inflight_read() {
             until(|| two.snapshot().power() == Some(Power::On)).await;
             assert_eq!(one.snapshot(), before);
             peer.release("one", 2, json!({"value":true})).await;
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            until(|| {
+                control.context.directory.borrow().devices["one"]
+                    .work
+                    .as_ref()
+                    .unwrap()
+                    .refresh
+                    .borrow()
+                    .snapshot()
+                    .inflight
+                    .is_empty()
+            })
+            .await;
             assert_eq!(one.snapshot().power(), Some(Power::Off));
         })
         .await;
@@ -33,12 +44,12 @@ fn same_value_notification_invalidates_an_inflight_read() {
 
 #[test]
 fn retained_outlet_snapshot_neither_replaces_state_nor_invalidates_a_read() {
-    block_on(Rig::new(true, &["one"]).run(|c| async move {
+    block_on(Rig::new(true, &["one", "two"]).run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
         let control = &c;
         c.peer(peer, |peer| async move {
-            initialized(control, &peer, &["one"]).await;
+            initialized(control, &peer, &["one", "two"]).await;
             let one = function(&control.context, "one", "outlet:2");
             let work = control.context.directory.borrow().devices["one"]
                 .work
@@ -50,7 +61,15 @@ fn retained_outlet_snapshot_neither_replaces_state_nor_invalidates_a_read() {
             work.refresh();
             until(|| peer.count("get", "one", 2) == reads + 1).await;
             assert_eq!(one.snapshot().power(), Some(Power::Off));
-            work.notify_value_at(binding, &json!(true), None, true, false, 0);
+            peer.notify_value("one", binding, json!(true), true);
+            peer.notify("two", 2, true);
+            until(|| {
+                function(&control.context, "two", "outlet:2")
+                    .snapshot()
+                    .power()
+                    == Some(Power::On)
+            })
+            .await;
             assert_eq!(one.snapshot().power(), Some(Power::Off));
             peer.release("one", 2, json!({"value": true})).await;
             until(|| one.snapshot().power() == Some(Power::On)).await;

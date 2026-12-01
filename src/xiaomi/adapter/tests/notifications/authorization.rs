@@ -93,10 +93,8 @@ fn cloud_forbidden_and_scope_failure_revoke_properties_without_synthesizing_devi
                     .automatic
                     .store(false, std::sync::atomic::Ordering::Relaxed);
                 if scope_failure {
-                    c.context.lan_scope_invalid.set(true);
-                    c.context.directory.borrow_mut().invalidate_scope();
-                    c.context.update_all_availability();
-                    c.context.changed.notify(usize::MAX);
+                    c.cloud.lock().unwrap().foreign = true;
+                    c.context.request_sync();
                 } else {
                     c.cloud.lock().unwrap().property_code = -704_012_904;
                     assert!(one.execute(Command::On).await.is_err());
@@ -116,7 +114,9 @@ fn cloud_forbidden_and_scope_failure_revoke_properties_without_synthesizing_devi
                     peer.property("one", 2, true);
                     peer.online("one", true);
                 }
-                async_io::Timer::after(Duration::from_millis(20)).await;
+                if !scope_failure {
+                    cloud_packet_barrier(&peer, 191).await;
+                }
                 assert_eq!(one.snapshot(), snapshot);
                 if !scope_failure {
                     c.cloud.lock().unwrap().omitted_info.insert("one".into());
@@ -138,7 +138,7 @@ fn cloud_forbidden_and_scope_failure_revoke_properties_without_synthesizing_devi
                     );
                     assert!(c.context.cloud_candidate("one", false).is_err());
                     peer.online("one", true);
-                    async_io::Timer::after(Duration::from_millis(20)).await;
+                    cloud_packet_barrier(&peer, 192).await;
                     assert!(
                         c.context.directory.borrow().devices["one"]
                             .cloud_access
@@ -332,6 +332,7 @@ fn identical_new_ha_generation_retires_old_connection_and_its_events() {
 #[test]
 fn delayed_unauthorized_connack_cannot_stop_identical_new_generation() {
     let (rig, listener, peer) = with_cloud_peer(&["one"]);
+    let network = rig.network.clone();
     let (release, gate) = flume::bounded(1);
     {
         let mut state = peer.state.borrow_mut();
@@ -346,8 +347,9 @@ fn delayed_unauthorized_connack_cannot_stop_identical_new_generation() {
                 .xiaomi()
                 .fixture_update_tokens(&record.ha_authorization().unwrap().tokens)
                 .unwrap();
-            c.context.reload_credentials();
             release.send(()).unwrap();
+            until(|| network.notification_results.get() == 1).await;
+            c.context.reload_credentials();
             until(|| peer.state.borrow().connects.len() == 2 && cloud_active(&c, "one")).await;
             assert_eq!(
                 peer.state.borrow().connects[0],
@@ -380,7 +382,6 @@ fn delayed_unauthorized_suback_cannot_stop_identical_new_generation() {
                 .xiaomi()
                 .fixture_update_tokens(&record.ha_authorization().unwrap().tokens)
                 .unwrap();
-            c.context.reload_credentials();
             let subscribe = {
                 let mut state = peer.state.borrow_mut();
                 state.hold.remove(path);

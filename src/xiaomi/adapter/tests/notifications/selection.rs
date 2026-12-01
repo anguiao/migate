@@ -18,8 +18,11 @@ fn cloud_notifications_activate_after_subscription_and_update_cloud_only_device(
         let mut online = false;
         while !property || !online {
             if let Packet::Subscribe(subscribe) = broker.next().await {
-                property |= subscribe.filters[0].path.contains("properties_changed");
-                online |= subscribe.filters[0].path.ends_with("state/#");
+                if subscribe.filters[0].path == "device/one/up/properties_changed/2/1" {
+                    assert!(!cloud_active(&c, "one"));
+                    property = true;
+                }
+                online |= subscribe.filters[0].path == "device/one/state/#";
                 broker.ack(subscribe).await;
             }
         }
@@ -205,6 +208,14 @@ fn exhausted_local_preparation_uses_cloud_and_diagnostic_wakes_do_not_restart_it
                     control.context.changed.notify(usize::MAX);
                     future::yield_now().await;
                 }
+                control.clock.advance(Duration::from_millis(10));
+                assert!(
+                    !control.context.directory.borrow().devices["multi"]
+                        .work
+                        .as_ref()
+                        .unwrap()
+                        .notifications_preparing()
+                );
                 assert_eq!(local.count("subscribe", "multi", 9), count);
                 cloud.property("multi", 9, true);
                 until(|| {
@@ -400,7 +411,6 @@ fn losing_cloud_connection_reopens_the_exhausted_local_fallback_window() {
                     .clock
                     .automatic
                     .store(false, std::sync::atomic::Ordering::Relaxed);
-                async_io::Timer::after(Duration::from_millis(20)).await;
                 assert_cloud_subscription_fallback(
                     control,
                     "one",
@@ -412,7 +422,6 @@ fn losing_cloud_connection_reopens_the_exhausted_local_fallback_window() {
 
                 cloud.send(Packet::Disconnect(Disconnect::new()));
                 until(|| control.context.notifications.borrow().is_none()).await;
-                async_io::Timer::after(Duration::from_millis(20)).await;
                 assert!(
                     !control.context.directory.borrow().devices["one"]
                         .work
@@ -429,7 +438,7 @@ fn losing_cloud_connection_reopens_the_exhausted_local_fallback_window() {
                     control.context.changed.notify(usize::MAX);
                     future::yield_now().await;
                 }
-                async_io::Timer::after(Duration::from_millis(20)).await;
+                control.clock.advance(Duration::from_millis(10));
                 assert_eq!(local.count("subscribe", "one", 2), 5);
             })
             .await;
@@ -457,6 +466,8 @@ fn device_timeout_keeps_local_notifications_until_connection_is_lost() {
                 release.send(()).unwrap();
                 until(|| cloud.count("device/one/state/#") == 1).await;
 
+                cloud_packet_barrier(cloud, 179).await;
+                let subscriptions = cloud.count(property);
                 local.state.borrow_mut().hold_writes = true;
                 let one = function(&control.context, "one", "outlet:2");
                 let command = one.execute(Command::On);
@@ -472,12 +483,12 @@ fn device_timeout_keeps_local_notifications_until_connection_is_lost() {
                     .clock
                     .automatic
                     .store(false, std::sync::atomic::Ordering::Relaxed);
-                async_io::Timer::after(Duration::from_millis(20)).await;
+                cloud_packet_barrier(cloud, 184).await;
+                assert_eq!(cloud.count(property), subscriptions);
             })
             .await;
 
             until(|| c.context.hub.borrow().session().is_none()).await;
-            async_io::Timer::after(Duration::from_millis(20)).await;
             assert_eq!(
                 c.context.priority(),
                 super::super::super::routing::PathPriority::CloudFirst
@@ -489,7 +500,7 @@ fn device_timeout_keeps_local_notifications_until_connection_is_lost() {
                 c.context.changed.notify(usize::MAX);
                 future::yield_now().await;
             }
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            cloud_packet_barrier(cloud, 185).await;
             assert_eq!(cloud.count(property), subscriptions);
         })
         .await;
@@ -530,7 +541,8 @@ fn changed_cloud_online_conditions_reopen_local_windows_but_same_values_do_not()
                     control.context.changed.notify(usize::MAX);
                     future::yield_now().await;
                 }
-                async_io::Timer::after(Duration::from_millis(20)).await;
+                cloud_packet_barrier(cloud, 186).await;
+                control.clock.advance(Duration::from_millis(10));
                 assert_eq!(local.count("subscribe", "one", 2), 4);
                 assert!(
                     control.context.directory.borrow().devices["one"]
@@ -549,7 +561,6 @@ fn changed_cloud_online_conditions_reopen_local_windows_but_same_values_do_not()
                         .online
                 })
                 .await;
-                async_io::Timer::after(Duration::from_millis(20)).await;
                 assert!(
                     !control.context.directory.borrow().devices["one"]
                         .work
@@ -577,7 +588,8 @@ fn changed_cloud_online_conditions_reopen_local_windows_but_same_values_do_not()
                     control.context.changed.notify(usize::MAX);
                     future::yield_now().await;
                 }
-                async_io::Timer::after(Duration::from_millis(20)).await;
+                cloud_packet_barrier(cloud, 187).await;
+                control.clock.advance(Duration::from_millis(10));
                 assert_eq!(local.count("subscribe", "one", 2), 8);
                 assert!(
                     control.context.directory.borrow().devices["one"]
@@ -597,7 +609,6 @@ fn changed_cloud_online_conditions_reopen_local_windows_but_same_values_do_not()
                         .online
                 })
                 .await;
-                async_io::Timer::after(Duration::from_millis(20)).await;
                 assert!(
                     !control.context.directory.borrow().devices["one"]
                         .work

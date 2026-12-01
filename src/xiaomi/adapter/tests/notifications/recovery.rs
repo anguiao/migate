@@ -118,7 +118,14 @@ fn a_real_cloud_online_recovery_reopens_one_exhausted_subscription_window() {
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             peer.state.borrow_mut().reject.remove(property);
             peer.online("one", true);
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            cloud_packet_barrier(&peer, 181).await;
+            assert!(
+                c.context.directory.borrow().devices["one"]
+                    .work
+                    .as_ref()
+                    .unwrap()
+                    .test_cloud_exhausted()
+            );
             assert_eq!(peer.count(property), 4);
             peer.online("one", false);
             until(|| {
@@ -230,13 +237,13 @@ fn held_online_subscription_cannot_retry_after_device_access_is_revoked() {
 
             // A late ACK belongs to the cancelled preparation, even on the same connection.
             peer.release(online);
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            cloud_packet_barrier(&peer, 182).await;
             c.clock.advance(Duration::from_secs(1));
             for _ in 0..20 {
                 c.context.changed.notify(usize::MAX);
                 future::yield_now().await;
             }
-            async_io::Timer::after(Duration::from_millis(20)).await;
+            cloud_packet_barrier(&peer, 183).await;
             assert_eq!(
                 peer.count(online),
                 1,
