@@ -110,3 +110,6 @@ fn write_codes(
     )?;
     output.write_all(qr_text.as_bytes())
 }
+
+#[cfg(test)]
+mod tests;

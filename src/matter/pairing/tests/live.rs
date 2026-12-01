@@ -32,8 +32,11 @@ fn running_bridge_opens_a_new_window_on_each_unpaired_run() {
                 for root_version in [1, 2] {
                     let bridge = Bridge::new(&store, &identity, Rc::new(NoLabels));
                     let control = bridge.pairing_control();
-                    let opened = Cell::new(0);
-                    assert!(control.status().await.is_err());
+                    let opened = RefCell::default();
+                    assert_eq!(
+                        control.status().await.unwrap_err().to_string(),
+                        "Matter is not ready"
+                    );
                     let before = Instant::now();
                     let mut runner = Box::pin(bridge.run_with_advertisement(
                         MatterConfiguration {
@@ -42,21 +45,32 @@ fn running_bridge_opens_a_new_window_on_each_unpaired_run() {
                         },
                         &mut advertisement,
                         |event| {
-                            if let PairingEvent::Opened { window_seconds, .. } = event {
-                                opened.set(window_seconds);
+                            if let PairingEvent::Opened {
+                                window_seconds,
+                                manual_code,
+                                qr_payload,
+                            } = event
+                            {
+                                assert_eq!(window_seconds, 900);
+                                opened.replace(Some((manual_code, qr_payload)));
                             }
                             Ok(())
                         },
                     ));
                     assert!(poll_once(runner.as_mut()).await.is_none());
-                    assert_eq!(opened.get(), 900);
                     let end = or(
                         async {
                             let status = control.status().await.unwrap();
                             assert_eq!(control.open().await.unwrap(), status);
-                            let PairingStatus::Open { expires_at, .. } = status else {
+                            let PairingStatus::Open {
+                                expires_at,
+                                manual_code,
+                                qr_payload,
+                            } = status
+                            else {
                                 panic!("expected the initialized Matter window");
                             };
+                            assert_eq!(opened.take(), Some((manual_code, qr_payload)));
                             expires_at
                         },
                         async { panic!("Matter runner ended: {:?}", runner.as_mut().await) },
@@ -69,9 +83,13 @@ fn running_bridge_opens_a_new_window_on_each_unpaired_run() {
                     let mut queued = Box::pin(control.status());
                     assert!(poll_once(queued.as_mut()).await.is_none());
                     drop(runner);
-                    assert!(queued.await.is_err());
-                    assert!(control.open().await.is_err());
+                    assert_eq!(queued.await.unwrap_err().to_string(), "Matter is not ready");
+                    assert_eq!(
+                        control.open().await.unwrap_err().to_string(),
+                        "Matter is not ready"
+                    );
                 }
+                advertisement.stop().await;
             });
         })
         .unwrap()
