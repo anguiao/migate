@@ -51,3 +51,22 @@ impl crate::app::EffectiveConfiguration {
             .collect()
     }
 }
+
+pub(in crate::app) fn saved_relay(
+    store: &Store,
+    mode: crate::device::RelayMode,
+) -> crate::configuration::CommittedConfiguration {
+    let fixture = crate::xiaomi::capability::tests::source::SourceFixture::new(
+        "panel",
+        "zimi.switch.dhkg01",
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/miot/zimi-dhkg01.json"
+        ))
+        .unwrap(),
+    );
+    let mut configuration = crate::storage::tests::fixtures::planned(store, vec![fixture]);
+    configuration.relay_channels[0].mode = Some(mode);
+    configuration.relay_channels[0].label = "Saved relay".into();
+    crate::storage::tests::fixtures::save(store, &configuration);
+    configuration
+}

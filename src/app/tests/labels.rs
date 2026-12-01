@@ -167,32 +167,12 @@ fn renaming_a_sensor_keeps_its_battery_capability() {
     let key = source.physical.as_ref().unwrap().key().clone();
     let app = App::open(source.handle.clone(), store.clone());
     app.rename(&key, "Renamed sensor").unwrap();
-    assert!(app.current().derived.served[&key].description.has_battery());
-    assert!(
-        source
-            .physical
-            .as_ref()
-            .unwrap()
-            .description()
-            .has_battery()
-    );
-    assert_eq!(
-        crate::matter::fixed_shape_with_battery(
-            app.current().derived.served[&key]
-                .description
-                .functions()
-                .iter(),
-            true
-        ),
-        crate::matter::fixed_shape_with_battery(
-            source
-                .physical
-                .as_ref()
-                .unwrap()
-                .description()
-                .functions()
-                .iter(),
-            true
-        )
-    );
+    let view = app.current();
+    let published = &view.derived.served[&key].description;
+    let physical = source.physical.as_ref().unwrap().description();
+    for description in [published, &physical] {
+        assert_eq!(description.label(), "Renamed sensor");
+        assert!(description.has_battery());
+    }
+    assert!(app.plan().unwrap().is_none());
 }

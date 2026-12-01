@@ -7,7 +7,7 @@ use futures_lite::future::block_on;
 use std::rc::Rc;
 
 #[test]
-fn source_install_shares_configuration_and_graph_before_app_updates_its_view() {
+fn apply_shares_the_saved_configuration_and_graph_with_the_source() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     let source = AppSource::new(&store, Some(outlet()));
@@ -15,20 +15,21 @@ fn source_install_shares_configuration_and_graph_before_app_updates_its_view() {
     let before = app.current();
     source.directory_name(outlet().key(), "Updated catalog name");
     let plan = app.plan().unwrap().unwrap();
-    let prepared = source.handle.prepare(&plan);
-    store
-        .devices()
-        .commit_configuration(&plan.configuration, &plan.clear_revocations)
-        .unwrap();
-    let configuration = Rc::new(plan.configuration);
-
-    source
-        .handle
-        .install(&configuration, &plan.derived, &plan.operations, prepared);
-
-    assert!(Rc::ptr_eq(&app.current(), &before));
-    assert!(Rc::ptr_eq(&source.handle.configuration(), &configuration));
-    assert!(Rc::ptr_eq(&source.handle.committed_graph(), &plan.derived));
+    app.apply(app.prepare(plan)).unwrap();
+    let current = app.current();
+    assert!(!Rc::ptr_eq(&current, &before));
+    assert!(Rc::ptr_eq(
+        &source.handle.configuration(),
+        &current.configuration
+    ));
+    assert!(Rc::ptr_eq(
+        &source.handle.committed_graph(),
+        &current.derived
+    ));
+    assert_eq!(
+        *current.configuration,
+        store.devices().load_configuration().unwrap()
+    );
 }
 
 #[test]

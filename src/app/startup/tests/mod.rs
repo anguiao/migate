@@ -103,20 +103,33 @@ fn restarting_the_wait_keeps_the_original_deadline() {
 }
 
 #[test]
-fn removing_a_waiting_device_uses_the_committed_configuration() {
+fn hiding_a_wired_relay_releases_the_gate_only_after_commit() {
     block_on(async {
-        let (_directory, source, app) = fixture();
-        let gate = StartupGate::new(Duration::from_secs(60));
+        use crate::{app::tests::support::saved_relay, device::RelayMode};
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        saved_relay(&store, RelayMode::Wired);
+        let source = AppSource::new(&store, None);
+        source.confirm_all();
+        let app = App::open(source.handle.clone(), store);
+        let (_expire, deadline) = flume::bounded(0);
+        let gate = StartupGate::until(deadline);
         let mut wait = Box::pin(gate.wait(&app));
         assert!(poll_once(wait.as_mut()).await.is_none());
+        let reads_changed = source.handle.listen_initial_reads();
 
-        source.remove("test-outlet");
-        let plan = app
-            .plan()
+        let relay = source
+            .physical
+            .as_ref()
             .unwrap()
-            .expect("removed device changes the graph");
+            .function("relay:2")
+            .unwrap();
+        relay.observe_relay_mode(RelayMode::Wireless);
+        let plan = app.plan().unwrap().unwrap();
+        assert!(poll_once(wait.as_mut()).await.is_none());
         app.apply(app.prepare(plan)).unwrap();
         assert!(app.matter_configuration().entries.is_empty());
+        assert!(poll_once(reads_changed).await.is_none());
         assert!(poll_once(wait.as_mut()).await.is_some());
     });
 }

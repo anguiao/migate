@@ -1,29 +1,14 @@
+use super::support::saved_relay;
 use crate::{
     app::App,
     configuration::RelayType,
     device::{Availability, DeviceRequest, RelayMode},
     matter::tests::support::PublishedRelayModel,
     storage::{Store, tests::fixtures},
-    xiaomi::{adapter::tests::app_source::AppSource, capability::tests::source::SourceFixture},
+    xiaomi::adapter::tests::app_source::AppSource,
 };
 use futures_lite::future::{block_on, poll_once};
 use std::rc::Rc;
-
-fn saved_relay(store: &Store, mode: RelayMode) -> crate::configuration::CommittedConfiguration {
-    let fixture = SourceFixture::new(
-        "panel",
-        "zimi.switch.dhkg01",
-        serde_json::from_str(include_str!(
-            "../../../tests/fixtures/miot/zimi-dhkg01.json"
-        ))
-        .unwrap(),
-    );
-    let mut configuration = fixtures::planned(store, vec![fixture]);
-    configuration.relay_channels[0].mode = Some(mode);
-    configuration.relay_channels[0].label = "Saved relay".into();
-    fixtures::save(store, &configuration);
-    configuration
-}
 
 #[test]
 fn cold_restored_wired_relay_preserves_issuing_scope_before_new_mode_and_power_reads() {
@@ -122,6 +107,16 @@ fn terminal_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_
                 .contains("hidden (current access unavailable)")
         );
         source.allow("panel");
+        source.describe(super::outlet());
+        let plan = app.plan().unwrap().unwrap();
+        database.execute_batch("DROP TRIGGER fail_mapping").unwrap();
+        app.apply(app.prepare(plan)).unwrap();
+        source.confirm_all();
+        assert!(
+            query("map-type test-outlet outlet:2 light")
+                .await
+                .contains("Function is not a relay")
+        );
         assert!(
             query("map-type missing relay:2 switch")
                 .await
@@ -137,7 +132,22 @@ fn terminal_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_
                 .await
                 .contains("Unknown mapping type")
         );
-        database.execute_batch("DROP TRIGGER fail_mapping").unwrap();
+    });
+}
+
+#[test]
+fn a_hidden_relay_mapping_is_persisted_and_published_when_it_becomes_wired() {
+    block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let configuration = saved_relay(&store, RelayMode::Wireless);
+        let source = AppSource::new(&store, None);
+        source.confirm_all();
+        let app = Rc::new(App::open(source.handle.clone(), store.clone()));
+        let status = super::status(&store);
+        let terminal = crate::terminal::bridge::Context::committed(app.clone(), &status);
+        let query =
+            |command: &'static str| async { terminal.handle_line(command).await.unwrap().unwrap() };
         assert!(
             query("map-type panel relay:2 light")
                 .await
@@ -181,12 +191,17 @@ fn terminal_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_
         let plan = app.plan().unwrap().unwrap();
         assert!(plan.rebuild);
         app.apply(app.prepare(plan)).unwrap();
-        let model = PublishedRelayModel::new(&app, &store);
-        model.check_relay_type(after.relay_channels[0].endpoint, true);
-        assert_eq!(
-            model.unique_id(after.relay_channels[0].endpoint).await,
-            after.relay_channels[0].unique_id
-        );
+        let published = app.matter_configuration();
+        let endpoint = after.relay_channels[0].endpoint;
+        let entry = published
+            .entries
+            .iter()
+            .find(|entry| entry.identity.endpoint == endpoint)
+            .unwrap();
+        assert_eq!(entry.identity.unique_id, after.relay_channels[0].unique_id);
+        let relay = entry.identity.relay.as_ref().unwrap();
+        assert_eq!(relay.function_id, "relay:2");
+        assert_eq!(relay.device_type, RelayType::Light);
     });
 }
 
