@@ -19,6 +19,9 @@ use std::{net::Ipv4Addr, rc::Rc};
 mod identity;
 mod properties;
 
+#[cfg(test)]
+mod tests;
+
 use identity::probe;
 pub(super) use properties::{read_property, set_properties};
 
