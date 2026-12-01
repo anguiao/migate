@@ -52,8 +52,8 @@ fn response(status: u16, headers: &str, body: &str) -> MockResponse {
 fn redirect(location: &str) -> MockResponse {
     response(302, &format!("Location: {location}\r\n"), "")
 }
-fn qr_body() -> String {
-    json!({"loginUrl":"https://c3.account.xiaomi.com/longPolling/scan?ticket=qr-secret", "lp":"https://c3.lp.account.xiaomi.com/longPolling/login?ticket=poll-secret", "qr":"https://c3.account.xiaomi.com/longPolling/qr?ticket=qr-secret", "timeout":60}).to_string()
+fn qr_body(timeout: u64) -> String {
+    json!({"loginUrl":"https://c3.account.xiaomi.com/longPolling/scan?ticket=qr-secret", "lp":"https://c3.lp.account.xiaomi.com/longPolling/login?ticket=poll-secret", "qr":"https://c3.account.xiaomi.com/longPolling/qr?ticket=qr-secret", "timeout":timeout}).to_string()
 }
 pub(crate) fn controlled_login(store: &Store, uid: &'static str) -> Peers {
     make_peers_for(store, Failure::TokenAndCertificatePending, uid)
@@ -70,18 +70,23 @@ fn make_peers_for(store: &Store, failure: Failure, uid: &'static str) -> Peers {
     let mut state = String::new();
     let mut followup = String::new();
     let (account_base, account) = dynamic_mock_server(30, move |request| {
+        if failure == Failure::Expired && request.target.starts_with("/longPolling/login?") {
+            return MockResponse::json(200, "{}").gated(held_poll.clone());
+        }
         let current = step % 10;
         step += 1;
         match current {
             0 if failure == Failure::QrVerification => redirect("https://account.xiaomi.com/pass/notification?ticket=verify-secret"),
             0 => {
-                let body = if failure == Failure::LongQr { qr_body().replace("qr-secret", &"x".repeat(5000)) } else if failure == Failure::Expired { qr_body().replace("\"timeout\":60", "\"timeout\":1") } else { qr_body() };
+                let body = match failure {
+                    Failure::LongQr => qr_body(60).replace("qr-secret", &"x".repeat(5000)),
+                    // Allow the one-second request timeout to trigger another poll.
+                    Failure::Expired => qr_body(2),
+                    _ => qr_body(60),
+                };
                 response(200, "Set-Cookie: qrSession=qr-cookie; Domain=account.xiaomi.com; Path=/\r\n", &body)
             }
-            1 => {
-                let response = MockResponse::json(200, &format!("&&&START&&&{}", json!({"code":0,"userId":if failure == Failure::WrongQrUid {"other"} else {uid},"cUserId":"cuser-new","passToken":"pass-new","ssecurity":"c2VjdXJpdHk=","location":"https://sts.api.io.mi.com/sts?ticket=sts-secret"})));
-                if failure == Failure::Expired { response.gated(held_poll.clone()) } else { response }
-            }
+            1 => MockResponse::json(200, &format!("&&&START&&&{}", json!({"code":0,"userId":if failure == Failure::WrongQrUid {"other"} else {uid},"cUserId":"cuser-new","passToken":"pass-new","ssecurity":"c2VjdXJpdHk=","location":"https://sts.api.io.mi.com/sts?ticket=sts-secret"}))),
             2 if failure == Failure::Sts => MockResponse::json(503, "unavailable"),
             2 => response(200, "Set-Cookie: serviceToken=service-new; Path=/\r\n", ""),
             3 => {
