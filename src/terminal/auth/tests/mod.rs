@@ -4,9 +4,10 @@ use crate::{
     storage::{Store, tests::XiaomiTestFixture},
     terminal::management::{Output, Session, read_foreground},
     xiaomi::{
-        auth::tests::login_peer::{Failure, make_peers, previous_record, wait_for_test_signal},
+        auth::tests::login_peer::{
+            Failure, Peers, make_peers, previous_record, wait_for_test_signal,
+        },
         cloud::CloudClient,
-        tests::support::ReceivedRequest,
     },
 };
 use async_io::{Async, Timer};
@@ -21,24 +22,35 @@ use std::{
     net::Shutdown,
     os::unix::net::UnixStream,
     pin::pin,
-    sync::{atomic::Ordering, mpsc::Receiver},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-async fn wait_for_requests(receiver: &Receiver<ReceivedRequest>, expected: usize) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    for _ in 0..expected {
-        loop {
-            if receiver.try_recv().is_ok() {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for a test request"
-            );
-            async_io::Timer::after(Duration::from_millis(1)).await;
-        }
-    }
+async fn cancel_login_and_report_status(peers: &Peers, stage_started: Arc<AtomicBool>) -> String {
+    let executable = Path::new("migate");
+    let data_dir = Path::new("/data");
+    let mut output = Vec::new();
+    future::or(
+        async {
+            let result = login(&peers.auth, executable, data_dir, &mut output).await;
+            panic!("login completed before cancellation: {result:?}");
+        },
+        wait_for_test_signal(stage_started),
+    )
+    .await;
+    let before = peers.request_count();
+    report_local_status(&peers.auth, executable, data_dir, &mut output)
+        .await
+        .unwrap();
+    assert_eq!(
+        peers.request_count(),
+        before,
+        "reporting local status contacted Xiaomi"
+    );
+    String::from_utf8(output).unwrap()
 }
 
 #[test]
@@ -48,49 +60,16 @@ fn cancelling_before_commit_reports_local_state_and_preserves_old_credentials() 
     let previous = previous_record();
     store.xiaomi().fixture_replace(&previous).unwrap();
     let peers = make_peers(&store, Failure::TokenPending);
-    let mut output = Vec::new();
-    block_on(async {
-        let interrupted = future::or(
-            async {
-                login(
-                    &peers.auth,
-                    Path::new("migate"),
-                    Path::new("/data"),
-                    &mut output,
-                )
-                .await
-                .map(|_| false)
-            },
-            async {
-                wait_for_test_signal(peers.token_started.clone()).await;
-                Ok::<_, crate::RuntimeError>(true)
-            },
-        )
-        .await
-        .unwrap();
-        assert!(interrupted);
-        wait_for_requests(&peers.account, 10).await;
-        wait_for_requests(&peers.mijia, 1).await;
-        wait_for_requests(&peers.ha, 1).await;
-        report_local_status(
-            &peers.auth,
-            Path::new("migate"),
-            Path::new("/data"),
-            &mut output,
-        )
-        .await
-        .unwrap();
-        assert!(peers.account.try_recv().is_err());
-        assert!(peers.mijia.try_recv().is_err());
-        assert!(peers.ha.try_recv().is_err());
-    });
+    let output = block_on(cancel_login_and_report_status(
+        &peers,
+        peers.token_started.clone(),
+    ));
     peers.token_release.send(()).unwrap();
     peers
         .token_finished
         .recv_timeout(Duration::from_secs(2))
         .unwrap();
     assert_eq!(store.xiaomi().load().unwrap(), Some(previous));
-    let output = String::from_utf8(output).unwrap();
     assert!(output.contains("Xiaomi account: uid (cn)."), "{output}");
     assert!(output.contains("Mijia session: checking."), "{output}");
     assert!(output.contains("HA OAuth: sign-in required."), "{output}");
@@ -116,42 +95,10 @@ fn cancelling_during_certificate_request_reports_saved_credentials_and_check_can
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let peers = make_peers(&store, Failure::CertificatePending);
-    let mut output = Vec::new();
-    block_on(async {
-        let interrupted = future::or(
-            async {
-                login(
-                    &peers.auth,
-                    Path::new("migate"),
-                    Path::new("/data"),
-                    &mut output,
-                )
-                .await
-                .map(|_| false)
-            },
-            async {
-                wait_for_test_signal(peers.certificate_started.clone()).await;
-                Ok::<_, crate::RuntimeError>(true)
-            },
-        )
-        .await
-        .unwrap();
-        assert!(interrupted);
-        wait_for_requests(&peers.account, 10).await;
-        wait_for_requests(&peers.mijia, 1).await;
-        wait_for_requests(&peers.ha, 3).await;
-        report_local_status(
-            &peers.auth,
-            Path::new("migate"),
-            Path::new("/data"),
-            &mut output,
-        )
-        .await
-        .unwrap();
-        assert!(peers.account.try_recv().is_err());
-        assert!(peers.mijia.try_recv().is_err());
-        assert!(peers.ha.try_recv().is_err());
-    });
+    let output = block_on(cancel_login_and_report_status(
+        &peers,
+        peers.certificate_started.clone(),
+    ));
     let saved = store.xiaomi().load().unwrap().unwrap();
     assert_eq!(saved.recovery.credentials.pass_token(), "pass-new");
     assert_eq!(saved.mijia.service_token(), "service-new");
@@ -159,7 +106,6 @@ fn cancelling_during_certificate_request_reports_saved_credentials_and_check_can
     let hub = saved.hub.as_ref().unwrap();
     assert!(!hub.virtual_did.is_empty() && !hub.private_key_pem.is_empty());
     assert!(hub.certificate_pem.is_none());
-    let output = String::from_utf8(output).unwrap();
     assert!(output.contains("Xiaomi account: uid (cn)."), "{output}");
     assert!(output.contains("Mijia session: checking."), "{output}");
     assert!(output.contains("HA OAuth: checking."), "{output}");

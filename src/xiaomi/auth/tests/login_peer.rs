@@ -3,7 +3,7 @@ use crate::{
     storage::{AccountRecovery, RecoveryStop},
     xiaomi::tests::support::ReceivedRequest,
 };
-use std::sync::mpsc::Receiver;
+use std::sync::{atomic::AtomicUsize, mpsc::Receiver};
 use url::Url;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,15 +32,22 @@ pub(crate) enum Failure {
 pub(crate) struct Peers {
     _poll_release: flume::Sender<()>,
     pub(crate) auth: AuthService,
-    pub(crate) account: Receiver<ReceivedRequest>,
-    pub(crate) mijia: Receiver<ReceivedRequest>,
-    pub(crate) ha: Receiver<ReceivedRequest>,
+    pub(super) account: Receiver<ReceivedRequest>,
+    pub(super) mijia: Receiver<ReceivedRequest>,
+    pub(super) ha: Receiver<ReceivedRequest>,
+    requests: Arc<AtomicUsize>,
     pub(crate) token_started: Arc<AtomicBool>,
     pub(crate) token_finished: flume::Receiver<()>,
     pub(crate) token_release: flume::Sender<()>,
     pub(crate) certificate_started: Arc<AtomicBool>,
     pub(crate) certificate_finished: Arc<AtomicBool>,
     pub(crate) certificate_release: flume::Sender<()>,
+}
+
+impl Peers {
+    pub(crate) fn request_count(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
 }
 
 fn response(status: u16, headers: &str, body: &str) -> MockResponse {
@@ -64,12 +71,15 @@ pub(crate) fn make_peers(store: &Store, failure: Failure) -> Peers {
 }
 
 fn make_peers_for(store: &Store, failure: Failure, uid: &'static str) -> Peers {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let account_requests = requests.clone();
     let (poll_release, held_poll) = flume::bounded(0);
     let mut step = 0usize;
     let mut redirect_uri = String::new();
     let mut state = String::new();
     let mut followup = String::new();
     let (account_base, account) = dynamic_mock_server(30, move |request| {
+        account_requests.fetch_add(1, Ordering::SeqCst);
         if failure == Failure::Expired && request.target.starts_with("/longPolling/login?") {
             return MockResponse::json(200, "{}").gated(held_poll.clone());
         }
@@ -108,7 +118,9 @@ fn make_peers_for(store: &Store, failure: Failure, uid: &'static str) -> Peers {
             _ => unreachable!(),
         }
     });
+    let mijia_requests = requests.clone();
     let (mijia_base, mijia) = dynamic_mock_server(20, move |_| {
+        mijia_requests.fetch_add(1, Ordering::SeqCst);
         if failure == Failure::Mijia {
             return MockResponse::json(503, "unavailable");
         }
@@ -130,7 +142,9 @@ fn make_peers_for(store: &Store, failure: Failure, uid: &'static str) -> Peers {
     let certificate_finished = Arc::new(AtomicBool::new(false));
     let certificate_completion = certificate_finished.clone();
     let (certificate_release, certificate_gate) = flume::bounded(1);
+    let ha_requests = requests.clone();
     let (ha_base, ha) = dynamic_mock_server(30, move |request| {
+        ha_requests.fetch_add(1, Ordering::SeqCst);
         if request.target.contains("get_token") {
             tokens += 1;
             token_signal.store(true, Ordering::SeqCst);
@@ -191,6 +205,7 @@ fn make_peers_for(store: &Store, failure: Failure, uid: &'static str) -> Peers {
         account,
         mijia,
         ha,
+        requests,
         token_started,
         token_finished,
         token_release,
