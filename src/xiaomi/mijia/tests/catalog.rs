@@ -100,28 +100,30 @@ fn owned_catalog_validates_identifiers_in_initial_and_paged_membership() {
 
 #[test]
 fn owned_catalog_accepts_legal_empty_membership_and_terminal_page() {
-    for initial in [
-        json!({"uid":123,"id":456,"roomlist":[]}),
-        json!({"uid":"account","id":"home","dids":null,"roomlist":[{}, {"dids":null}]}),
+    for (initial, uid, id) in [
+        (json!({"uid":123,"id":456,"roomlist":[]}), "123", "456"),
+        (
+            json!({"uid":"account","id":"home","dids":null,"roomlist":[{}, {"dids":null}]}),
+            "account",
+            "home",
+        ),
     ] {
         let (base, _) = mock_server(vec![MockResponse::json(
             200,
             &json!({"code":0,"result":{"homelist":[initial]}}).to_string(),
         )]);
         let cloud = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-        assert!(
-            future::block_on(cloud.get_owned_homes(&token_session("token")))
-                .unwrap()
-                .homes[0]
-                .dids
-                .is_empty()
-        );
+        let homes = future::block_on(cloud.get_owned_homes(&token_session("token"))).unwrap();
+        assert_eq!(homes.uid.as_deref(), Some(uid));
+        assert_eq!(homes.homes.len(), 1);
+        assert_eq!(homes.homes[0].home_id, id);
+        assert!(homes.homes[0].dids.is_empty());
     }
     for terminal in [
         json!({"info":[]}),
         json!({"info":[{"id":"home","dids":null}]}),
     ] {
-        let (base, _) = mock_server(vec![
+        let (base, requests) = mock_server(vec![
             MockResponse::json(200, &json!({"code":0,"result":{"homelist":[{"uid":"account","id":"home","roomlist":[]}],"has_more":true,"max_id":"next"}}).to_string()),
             MockResponse::json(200, &json!({"code":0,"result":terminal}).to_string()),
         ]);
@@ -133,21 +135,41 @@ fn owned_catalog_accepts_legal_empty_membership_and_terminal_page() {
                 .dids
                 .is_empty()
         );
+        assert_eq!(requests.try_iter().count(), 2);
     }
 }
 
 #[test]
 fn owned_catalog_rejects_failed_or_truncated_member_page_without_partial_result() {
-    for page in [
-        MockResponse::json(503, "{}"),
-        MockResponse::json(200, r#"{"code":0,"result":{"info":["#),
+    for (page, expected) in [
+        (
+            MockResponse::json(503, "{}"),
+            CloudErrorKind::HttpStatus(503),
+        ),
+        (
+            MockResponse::json(429, "{}"),
+            CloudErrorKind::HttpStatus(429),
+        ),
+        (
+            super::response(json!({"info":[],"has_more":true,"max_id":"next"})),
+            CloudErrorKind::Protocol,
+        ),
+        (
+            MockResponse::json(200, r#"{"code":0,"result":{"info":["#),
+            CloudErrorKind::Protocol,
+        ),
     ] {
         let (base, requests) = mock_server(vec![
             MockResponse::json(200, &json!({"code":0,"result":{"homelist":[{"uid":"account","id":"home","roomlist":[],"dids":["first"]}],"has_more":true,"max_id":"next"}}).to_string()),
             page,
         ]);
         let cloud = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-        assert!(future::block_on(cloud.get_owned_homes(&token_session("token"))).is_err());
+        assert_eq!(
+            future::block_on(cloud.get_owned_homes(&token_session("token")))
+                .unwrap_err()
+                .kind(),
+            &expected
+        );
         assert_eq!(requests.try_iter().count(), 2);
     }
 }

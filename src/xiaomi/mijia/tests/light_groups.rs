@@ -25,7 +25,12 @@ fn malformed_panel_split_invalidates_the_directory_snapshot() {
     ] {
         let record = json!({"did":"alias","model":"xiaomi.controller.86v1",
             "spec_type":urn,"isOnline":true,"extra":{"split":split}});
-        assert!(read_catalog(vec![response(catalog_page(vec![record], false, None))]).is_err());
+        assert_eq!(
+            read_catalog(vec![response(catalog_page(vec![record], false, None))])
+                .unwrap_err()
+                .kind(),
+            &CloudErrorKind::Protocol
+        );
     }
 }
 
@@ -610,8 +615,17 @@ fn device_catalog_marks_malformed_group_membership_as_failed() {
         cases.push((label.into(), record(member_list)));
     }
 
-    for (label, record) in cases {
-        let catalog = read_catalog(vec![response(catalog_page(vec![record], false, None))])
+    let count = cases.len();
+    let mut responses = cases
+        .iter()
+        .map(|(_, device)| response(catalog_page(vec![device.clone()], false, None)))
+        .collect::<Vec<_>>();
+    responses.push(response(catalog_page(vec![record(valid)], false, None)));
+    let (base, requests) = mock_server(responses);
+    let client = MijiaClient::for_test(&base, Duration::from_secs(1));
+    let session = session();
+    for (label, _) in cases {
+        let catalog = block_on(client.get_device_catalog(&session))
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert_eq!(
             group_status(&catalog, "group-x"),
@@ -619,17 +633,16 @@ fn device_catalog_marks_malformed_group_membership_as_failed() {
             "{label}"
         );
     }
-
-    let catalog = read_catalog(vec![response(catalog_page(
-        vec![record(valid)],
-        false,
-        None,
-    ))])
-    .unwrap();
-    assert!(matches!(
-        group_status(&catalog, "group-x"),
-        CloudGroupStatus::Confirmed(_)
-    ));
+    let catalog = block_on(client.get_device_catalog(&session)).unwrap();
+    assert_eq!(
+        confirmed(&catalog, "group-x"),
+        CloudGroupMembership {
+            group_did: "group-x".into(),
+            is_physical: true,
+            members: vec!["member-1".into()]
+        }
+    );
+    assert_eq!(requests.try_iter().count(), count + 1);
 }
 
 #[test]

@@ -211,9 +211,16 @@ fn home_device_info_does_not_return_earlier_pages_or_batches_when_later_work_fai
 fn home_device_info_rejects_invalid_requested_members_before_http() {
     let (base, requests) = mock_server(vec![response(json!({}))]);
     let cloud = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-    for dids in [vec![""], vec!["bad\n"], vec!["target", "target"]] {
+    let home = home(["target"]);
+    for requested in [
+        vec![""],
+        vec!["bad\n"],
+        vec!["target", "target"],
+        vec!["foreign"],
+    ] {
+        let dids = requested.into_iter().map(str::to_owned).collect::<Vec<_>>();
         assert_eq!(
-            future::block_on(get_home_devices(&cloud, "token", &home(dids)))
+            future::block_on(cloud.get_home_devices(&token_session("token"), &home, &dids))
                 .unwrap_err()
                 .kind(),
             &CloudErrorKind::InvalidInput
@@ -242,23 +249,6 @@ fn home_device_info_limits_requests_and_strict_validation_to_selected_members() 
     let request = requests.recv().unwrap();
     let body: Value = form_data(&request.body);
     assert_eq!(body["dids"], json!(["target", "missing"]));
-}
-
-#[test]
-fn home_device_info_rejects_requested_devices_outside_the_selected_home() {
-    let (base, requests) = mock_server(vec![response(json!({}))]);
-    let cloud = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-    assert_eq!(
-        future::block_on(cloud.get_home_devices(
-            &token_session("token"),
-            &home(["target"]),
-            &["foreign".into()]
-        ))
-        .unwrap_err()
-        .kind(),
-        &CloudErrorKind::InvalidInput
-    );
-    assert!(requests.try_recv().is_err());
 }
 
 #[test]

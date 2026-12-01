@@ -51,28 +51,3 @@ fn all_home_member_and_device_pages_are_scoped_and_preserve_group_relations() {
     assert_eq!(data(&captured[5])["start_did"], "group");
     assert!(requests.try_recv().is_err());
 }
-
-#[test]
-fn directory_rejects_bad_or_failed_later_page_instead_of_returning_partial() {
-    for (second, expected) in [
-        (
-            MockResponse::json(429, "{}"),
-            CloudErrorKind::HttpStatus(429),
-        ),
-        (
-            response(json!({"info":[],"has_more":true,"max_id":"cursor"})),
-            CloudErrorKind::Protocol,
-        ),
-    ] {
-        let (base, requests) = mock_server(vec![
-            response(
-                json!({"homelist":[{"uid":123,"id":9,"dids":["one"],"roomlist":[]}],"has_more":true,"max_id":"cursor"}),
-            ),
-            second,
-        ]);
-        let client = client(&base, Duration::from_secs(1));
-        let error = block_on(client.get_owned_homes(&session())).unwrap_err();
-        assert_eq!(error.kind(), &expected);
-        assert_eq!(requests.try_iter().count(), 2);
-    }
-}
