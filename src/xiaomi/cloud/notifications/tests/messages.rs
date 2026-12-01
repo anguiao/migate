@@ -127,7 +127,6 @@ fn received_property_invalidation_keeps_ready_subscriptions_and_online_delivery(
                         .await
                         .unwrap();
                     assert!(handle.shared.queue.borrow().is_empty());
-                    assert_eq!(handle.shared.outstanding.get(), 0);
                     resume.send(()).unwrap();
                     completion.recv_async().await.unwrap();
                     assert_eq!(
@@ -202,7 +201,8 @@ fn received_property_invalidation_keeps_a_pending_suback_current() {
                         handle.shared.registrations.borrow()[topic].generation,
                         generation
                     );
-                    assert_eq!(handle.shared.outstanding.get(), 1);
+                    let mut pending = std::pin::pin!(pending);
+                    assert!(future::poll_once(pending.as_mut()).await.is_none());
                     resume.send(()).unwrap();
                     pending.await.unwrap();
                     assert!(handle.shared.registrations.borrow()[topic].ready);

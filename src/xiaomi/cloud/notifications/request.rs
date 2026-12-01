@@ -113,7 +113,7 @@ pub(super) struct Shared {
     pub(super) registrations: RefCell<HashMap<String, Registration>>,
     known_topics: RefCell<HashMap<String, Target>>,
     generation: Cell<u64>,
-    pub(super) outstanding: Cell<usize>,
+    outstanding: Cell<usize>,
     pub(super) event: Event,
     pub(super) closed: Cell<bool>,
 }

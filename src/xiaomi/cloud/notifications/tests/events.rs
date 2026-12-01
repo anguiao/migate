@@ -275,7 +275,6 @@ fn cloud_device_unsubscription_includes_events_and_rejection_stays_isolated() {
                 handle.subscribe_online("target").await.unwrap();
                 handle.unsubscribe_device("target").await.unwrap();
                 assert!(handle.shared.registrations.borrow().is_empty());
-                assert_eq!(handle.shared.outstanding.get(), 0);
                 handle.close();
             })
             .await;
@@ -287,51 +286,48 @@ fn cloud_device_unsubscription_includes_events_and_rejection_stays_isolated() {
 
 #[test]
 fn cloud_event_requests_validate_input_bound_capacity_and_cancel_on_close() {
-    let (finished, done) = flume::bounded(1);
-    future::block_on(exercise(
+    let (handle, driver) = NotificationDriver::new(
+        Box::new(futures_lite::io::Cursor::new(Vec::new())),
+        mqtt::Frames::default(),
+        "account".into(),
         timing(),
-        move |mut broker| async move {
-            broker.setup().await;
-            done.recv_async().await.unwrap();
-        },
-        move |handle, driver| async move {
-            for (did, binding) in [
-                ("target", EventBinding { siid: 0, eiid: 1 }),
-                ("target", EventBinding { siid: 2, eiid: 0 }),
-                ("bad/#", EVENT),
-            ] {
-                assert_eq!(
-                    handle.subscribe_event_unobserved(did, binding).await,
-                    Err(NotificationError::InvalidInput)
-                );
-            }
-            let pending = (1..=super::super::LIMIT)
-                .map(|eiid| {
-                    handle.subscribe_event_unobserved(
-                        "target",
-                        EventBinding {
-                            siid: 2,
-                            eiid: eiid as u32,
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
+        mqtt::MAX_FRAME_SIZE,
+    );
+    future::block_on(async {
+        for (did, binding) in [
+            ("target", EventBinding { siid: 0, eiid: 1 }),
+            ("target", EventBinding { siid: 2, eiid: 0 }),
+            ("bad/#", EVENT),
+        ] {
             assert_eq!(
-                handle.subscribe_event_unobserved("other", EVENT).await,
-                Err(NotificationError::QueueFull)
+                handle.subscribe_event_unobserved(did, binding).await,
+                Err(NotificationError::InvalidInput)
             );
-            drop(driver);
-            for request in pending {
-                assert_eq!(request.await, Err(NotificationError::Cancelled));
-            }
-            assert_eq!(handle.shared.outstanding.get(), 0);
-            assert_eq!(
-                handle.subscribe_event_unobserved("target", EVENT).await,
-                Err(NotificationError::Cancelled)
-            );
-            finished.send(()).unwrap();
-        },
-    ));
+        }
+        let pending = (1..=super::super::LIMIT)
+            .map(|eiid| {
+                handle.subscribe_event_unobserved(
+                    "target",
+                    EventBinding {
+                        siid: 2,
+                        eiid: eiid as u32,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            handle.subscribe_event_unobserved("other", EVENT).await,
+            Err(NotificationError::QueueFull)
+        );
+        drop(driver);
+        for request in pending {
+            assert_eq!(request.await, Err(NotificationError::Cancelled));
+        }
+        assert_eq!(
+            handle.subscribe_event_unobserved("target", EVENT).await,
+            Err(NotificationError::Cancelled)
+        );
+    });
 }
 
 #[test]

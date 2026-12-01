@@ -37,7 +37,6 @@ fn exhausted_unacknowledged_subscriptions_close_the_connection() {
             };
             let (result, ()) = future::zip(driver.run(|_| {}), work).await;
             assert_eq!(result, Err(NotificationError::Timeout));
-            assert_eq!(handle.shared.outstanding.get(), 0);
             finished.send(()).unwrap();
         },
     ));
@@ -87,7 +86,6 @@ fn mismatched_subscription_ack_finishes_the_request_before_disconnecting() {
                 let (driver_result, request_result) = future::zip(driver.run(|_| {}), work).await;
                 assert_eq!(driver_result, Err(NotificationError::Protocol));
                 assert_eq!(request_result, Err(NotificationError::Protocol));
-                assert_eq!(handle.shared.outstanding.get(), 0);
                 finished.send(()).unwrap();
             },
         ));
@@ -233,7 +231,7 @@ fn retiring_queued_subscriptions_keeps_the_request_queue_bounded() {
         timing(),
         mqtt::MAX_FRAME_SIZE,
     );
-    for siid in 1..=64 {
+    for siid in 1..=super::super::LIMIT as u32 {
         drop(handle.subscribe_property_unobserved("target", PropertyBinding { siid, piid: 1 }));
     }
     assert_eq!(
@@ -242,18 +240,24 @@ fn retiring_queued_subscriptions_keeps_the_request_queue_bounded() {
     );
     drop(handle.unsubscribe_device("target"));
     assert_eq!(handle.shared.queue.borrow().len(), 1);
-    assert_eq!(handle.shared.outstanding.get(), 1);
-    for siid in 1..64 {
-        drop(handle.subscribe_property_unobserved("other", PropertyBinding { siid, piid: 1 }));
+    for siid in 1..super::super::LIMIT as u32 {
+        let request =
+            handle.subscribe_property_unobserved("other", PropertyBinding { siid, piid: 1 });
+        assert!(
+            future::block_on(future::poll_once(request)).is_none(),
+            "slot {siid}"
+        );
     }
-    assert_eq!(handle.shared.queue.borrow().len(), 64);
-    assert_eq!(handle.shared.outstanding.get(), 64);
+    assert_eq!(handle.shared.queue.borrow().len(), super::super::LIMIT);
     assert_eq!(
         future::block_on(handle.subscribe_property_unobserved("full", POWER)),
         Err(NotificationError::QueueFull)
     );
     drop(driver);
-    assert_eq!(handle.shared.outstanding.get(), 0);
+    assert_eq!(
+        future::block_on(handle.subscribe_online("new")),
+        Err(NotificationError::Cancelled)
+    );
 }
 
 #[test]
