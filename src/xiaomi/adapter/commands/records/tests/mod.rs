@@ -9,6 +9,7 @@ fn dropping_the_consumer_scope_closes_the_operation_and_late_results_do_not_repl
     let first = commands.begin("one", "main", binding, true, Instant::now());
     first.0.submitted(PathKind::Local);
     let first_sent = first.0.sent_at.get();
+    assert!(first_sent.is_some());
     let late = first.0.clone();
     drop(first);
     let first_status = commands.snapshot("one", ["main".into()].into_iter());
@@ -30,8 +31,16 @@ fn dropping_the_consumer_scope_closes_the_operation_and_late_results_do_not_repl
     assert_eq!(last.actual_path, Some(PathKind::Cloud));
     assert_eq!(last.result, Some(Ok(())));
     assert!(status[0].inflight.is_none());
+    let superseded = commands.begin("one", "main", binding, true, Instant::now());
+    let pending = commands.begin("one", "main", binding, false, Instant::now());
+    superseded.0.finish(Err(CommandError::Timeout));
+    let snapshot = commands.snapshot("one", ["main".into()].into_iter());
+    assert_eq!(
+        snapshot[0].inflight.as_ref().unwrap().id,
+        pending.0.status.borrow().id
+    );
     commands.remove("one");
-    second.0.finish(Err(CommandError::Timeout));
+    pending.0.finish(Ok(()));
     assert!(
         commands.snapshot("one", ["main".into()].into_iter())[0]
             .last

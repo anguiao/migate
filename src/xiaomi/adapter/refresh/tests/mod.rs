@@ -37,10 +37,24 @@ fn dirty_again_produces_exactly_one_follow_up_read() {
     let mut state = RefreshState::default();
     let binding = PropertyBinding { siid: 2, piid: 1 };
     let key = super::super::observations::key("main", binding);
-    state.dirty_again.insert(key.clone());
+    state.request("main", binding);
+    let (_read, _flight) = state
+        .reserve(
+            Duration::ZERO,
+            |_, _| Some(cloud_path()),
+            ReadQueue::Cloud,
+            ReadKind::Any,
+        )
+        .unwrap();
+    for _ in 0..3 {
+        assert!(!state.request_dirty("main", binding));
+    }
+    assert!(state.pending.is_empty());
     assert!(state.finish_dirty_input("main", ReadInput::Property(binding)));
     assert!(!state.dirty_again.contains(&key));
     assert_eq!(state.pending.len(), 1);
+    assert!(!state.pending[0].periodic);
+    assert_eq!(state.pending[0].input.property(), Some(binding));
     assert!(!state.finish_dirty_input("main", ReadInput::Property(binding)));
     assert_eq!(state.pending.len(), 1);
 }
@@ -52,6 +66,18 @@ fn periodic_read_uses_the_selected_route_and_yields_to_foreground_reads() {
     let other = PropertyBinding { siid: 2, piid: 2 };
     assert!(state.request_poll("main", binding));
     state.request("main", other);
+    for queue in [ReadQueue::Local, ReadQueue::Direct] {
+        assert!(
+            state
+                .reserve(
+                    Duration::ZERO,
+                    |_, _| Some(cloud_path()),
+                    queue,
+                    ReadKind::Any
+                )
+                .is_none()
+        );
+    }
     let (foreground, _) = state
         .reserve(
             Duration::ZERO,
@@ -61,6 +87,7 @@ fn periodic_read_uses_the_selected_route_and_yields_to_foreground_reads() {
         )
         .unwrap();
     assert_eq!(foreground.input.property(), Some(other));
+    assert!(!foreground.periodic);
     let (periodic, _) = state
         .reserve(
             Duration::ZERO,
@@ -324,13 +351,10 @@ fn returned_ordinary_demand_survives_a_pending_baseline(drop_lease: bool) {
 }
 
 #[test]
-fn a_returned_ordinary_read_keeps_priority_over_a_pending_baseline() {
-    returned_ordinary_demand_survives_a_pending_baseline(false);
-}
-
-#[test]
-fn a_returned_ordinary_lease_keeps_priority_over_a_pending_baseline() {
-    returned_ordinary_demand_survives_a_pending_baseline(true);
+fn a_returned_read_or_dropped_lease_keeps_priority_over_a_pending_baseline() {
+    for drop_lease in [false, true] {
+        returned_ordinary_demand_survives_a_pending_baseline(drop_lease);
+    }
 }
 
 impl RefreshState {

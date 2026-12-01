@@ -46,7 +46,6 @@ fn only_accepted_properties_survive_completion_and_permit_release() {
     let mut feedback = LightFeedback::default();
     feedback.sent(&[(BRIGHTNESS, json!(20)), (TEMPERATURE, json!(3000))]);
     feedback.complete([TEMPERATURE].into_iter(), Duration::ZERO);
-    feedback.cancel();
     assert!(!feedback.matches(BRIGHTNESS, &json!(20), Duration::ZERO));
     assert!(feedback.matches(TEMPERATURE, &json!(3000), Duration::ZERO));
     feedback.sent(&[(BRIGHTNESS, json!(40))]);
