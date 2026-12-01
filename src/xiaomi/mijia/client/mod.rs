@@ -6,7 +6,7 @@ use crate::xiaomi::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
 use isahc::{
-    AsyncReadResponseExt, HttpClient, Request,
+    AsyncReadResponseExt, HttpClient, HttpClientBuilder, Request,
     config::{Configurable as _, RedirectPolicy},
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -29,16 +29,20 @@ pub(in crate::xiaomi) struct MijiaClient {
 
 impl MijiaClient {
     pub(in crate::xiaomi) fn new() -> Result<Self, CloudError> {
-        Self::build(MIJIA_BASE_URL, READ_TIMEOUT)
+        Self::build(MIJIA_BASE_URL, READ_TIMEOUT, HttpClient::builder())
     }
 
-    fn build(base_url: &str, timeout: Duration) -> Result<Self, CloudError> {
+    fn build(
+        base_url: &str,
+        timeout: Duration,
+        builder: HttpClientBuilder,
+    ) -> Result<Self, CloudError> {
         let operation = "configure Mijia client";
         let url = Url::parse(base_url).map_err(|_| CloudError::input(operation))?;
         if url.cannot_be_a_base() || url.query().is_some() || url.fragment().is_some() {
             return Err(CloudError::input(operation));
         }
-        let client = HttpClient::builder()
+        let client = builder
             .timeout(timeout)
             .redirect_policy(RedirectPolicy::None)
             .build()
