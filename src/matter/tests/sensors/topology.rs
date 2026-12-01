@@ -3,77 +3,6 @@
 use super::*;
 
 #[test]
-fn mixed_light_children_publish_their_real_light_profiles() {
-    use crate::device::{LightProfile, TemperatureInterval};
-    let interval = TemperatureInterval::new(2700, 6500).unwrap();
-    for (profile, device_type, expected_clusters) in [
-        (LightProfile::OnOff, 0x0100, vec![6]),
-        (LightProfile::Dimmable, 0x0101, vec![6, 8]),
-        (
-            LightProfile::ColorTemperature(interval),
-            0x010c,
-            vec![6, 8, 0x300],
-        ),
-        (
-            LightProfile::ExtendedColor(interval),
-            0x010d,
-            vec![6, 8, 0x300],
-        ),
-    ] {
-        let (device, _) = PhysicalDevice::new(
-            PhysicalDeviceDescription::new(
-                DeviceKey::new("xiaomi", "mixed"),
-                "Mixed",
-                vec![
-                    FunctionDescription {
-                        id: "main".into(),
-                        label: "Light".into(),
-                        kind: FunctionKind::Light(profile),
-                    },
-                    FunctionDescription {
-                        id: "temperature".into(),
-                        label: "Temperature".into(),
-                        kind: FunctionKind::Temperature(
-                            MeasurementRange::new(-30.0, 100.0).unwrap(),
-                        ),
-                    },
-                ],
-            )
-            .unwrap(),
-        );
-        let matter = crate::matter::tests::support::test_matter();
-        let handler = model_handler(
-            &matter,
-            vec![entry(&device, 2, &[("main", 3), ("temperature", 4)])],
-        );
-        handler.access(|node| {
-            let light = node
-                .endpoints
-                .iter()
-                .find(|endpoint| endpoint.id == 3)
-                .unwrap();
-            assert_eq!(
-                light
-                    .device_types
-                    .iter()
-                    .map(|kind| kind.dtype)
-                    .collect::<Vec<_>>(),
-                [device_type]
-            );
-            for cluster in [6, 8, 0x300] {
-                assert_eq!(
-                    light.clusters.iter().any(|metadata| metadata.id == cluster),
-                    expected_clusters.contains(&cluster)
-                );
-            }
-            assert!(!light.clusters.iter().any(|cluster| cluster.id == 0x39));
-            assert!(light.clusters.iter().any(|cluster| cluster.id == 0x1d));
-            assert!(light.clusters.iter().any(|cluster| cluster.id == 3));
-        });
-    }
-}
-
-#[test]
 fn sensor_publishes_parent_and_two_measurement_child_endpoints() {
     setup!(device, handler, _im);
     handler.access(|node| {
@@ -279,12 +208,18 @@ fn a_member_with_hidden_control_lists_only_visible_measurement_endpoints_for_sha
         .unwrap()
         .with_battery(),
     );
-    setup!(_baseline, _model, im);
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::storage::Store::open(dir.path()).unwrap();
     let matter = crate::matter::tests::support::test_matter();
-    let handler = model_handler(&matter, vec![entry(&device, 2, &[("illuminance", 4)])]);
+    let buffers: MatterBuffers = MatterBuffers::new();
+    let state: InteractionModelState = InteractionModelState::new();
+    let crypto = default_crypto(rand::rng(), DAC_PRIVKEY);
+    let kv = matter.kv(StoreAdapter::new(store.matter()));
+    let handler = model_handler(&matter, vec![entry(&device, 2, &[("illuminance", 5)])]);
+    let im = InteractionModel::new(&matter, &crypto, &buffers, &handler, &kv, &state);
     handler.access(|node| {
         assert!(node.endpoints.iter().any(|endpoint| endpoint.id == 2));
-        assert!(node.endpoints.iter().any(|endpoint| endpoint.id == 4));
+        assert!(node.endpoints.iter().any(|endpoint| endpoint.id == 5));
         assert!(!node.endpoints.iter().any(|endpoint| endpoint.id == 3));
     });
     block_on(async {
@@ -296,7 +231,7 @@ fn a_member_with_hidden_control_lists_only_visible_measurement_endpoints_for_sha
                 .iter()
                 .map(|value| value.unwrap().u16().unwrap())
                 .collect::<Vec<_>>(),
-            [2, 4]
+            [2, 5]
         );
         let parts = Context::at(&im, 2, 0x1d, 3);
         assert_eq!(
@@ -306,7 +241,7 @@ fn a_member_with_hidden_control_lists_only_visible_measurement_endpoints_for_sha
                 .iter()
                 .map(|value| value.unwrap().u16().unwrap())
                 .collect::<Vec<_>>(),
-            [4]
+            [5]
         );
     });
 }

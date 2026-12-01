@@ -3,7 +3,7 @@ use super::*;
 use crate::configuration::{
     self, CommittedConfiguration, Plan, PlanInput, Scope, SourceDevice, SourceFacts,
 };
-use crate::xiaomi::capability::tests::source::SourceFixture;
+use crate::xiaomi::capability::RawDescription;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -31,9 +31,17 @@ fn instance(composite: bool) -> Value {
 
 fn plan(current: &CommittedConfiguration, value: Value) -> Plan {
     let key = DeviceKey::new("xiaomi", "composite");
-    let mut source = SourceFixture::new("composite", "example.composite", value);
-    source.raw.name = Some("Composite".into());
-    let description = source.into();
+    let description = RawDescription::new(
+        key.clone(),
+        "example.composite".into(),
+        Some("Composite".into()),
+        value["type"].as_str().unwrap().into(),
+        value,
+        None,
+    )
+    .unwrap()
+    .recognize(false)
+    .unwrap();
     let derived = current.derive();
     let facts = SourceFacts {
         relay_modes: Default::default(),

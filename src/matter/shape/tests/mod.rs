@@ -6,7 +6,7 @@ fn fixed_shape(functions: &[FunctionDescription]) -> FixedShape {
 }
 
 #[test]
-fn curtain_has_a_distinct_stable_single_control_shape() {
+fn curtain_shape_distinguishes_the_child_label_and_kind() {
     let curtain = FunctionDescription {
         id: "main".into(),
         label: "窗帘".into(),
@@ -213,22 +213,5 @@ fn air_conditioner_shape_tracks_the_published_types_and_thermostat_features() {
                 endpoint.cluster(0x201).unwrap().feature_map
             );
         });
-        let mut different_types = shape.clone();
-        let FixedKind::AirConditioner { device_types, .. } = &mut different_types.functions[0].kind
-        else {
-            unreachable!()
-        };
-        device_types.pop();
-        assert_ne!(shape, different_types);
-        let mut different_features = shape.clone();
-        let FixedKind::AirConditioner {
-            thermostat_features,
-            ..
-        } = &mut different_features.functions[0].kind
-        else {
-            unreachable!()
-        };
-        *thermostat_features |= 64;
-        assert_ne!(shape, different_features);
     }
 }

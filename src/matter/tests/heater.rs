@@ -166,14 +166,18 @@ fn reads_only_real_heating_values_and_writes_each_target_separately() {
             request.step_accepted().unwrap();
             request.accept().unwrap();
             write.await.unwrap();
+            assert_eq!(
+                function.snapshot().heater().unwrap().power.value,
+                Some(false)
+            );
         }
 
         let mut context = Context::new(&im, 0x201, 18);
-        context.data = TLVElement::new(&[0x01, 0xc4, 0x09]);
+        context.data = TLVElement::new(&[0x01, 0x28, 0x0a]);
         let mut write = pin!(handler.write(&context));
         assert!(poll_once(write.as_mut()).await.is_none());
         let request = next_heater(&mut receiver).await;
-        assert_eq!(request.step(), HeaterStep::Temperature(25));
+        assert_eq!(request.step(), HeaterStep::Temperature(26));
         request.mark_sent().unwrap();
         request.step_accepted().unwrap();
         request.accept().unwrap();

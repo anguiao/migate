@@ -3,37 +3,7 @@
 use super::*;
 
 #[test]
-fn unrepresentable_temperature_keeps_native_state_and_reports_unsupported_mapping() {
-    let (device, _) = PhysicalDevice::new(
-        PhysicalDeviceDescription::new(
-            DeviceKey::new("xiaomi", "wide"),
-            "Wide temperature",
-            vec![FunctionDescription {
-                id: "temperature".into(),
-                label: "Temperature".into(),
-                kind: FunctionKind::Temperature(MeasurementRange::new(-300.0, 500.0).unwrap()),
-            }],
-        )
-        .unwrap(),
-    );
-    let function = &device.functions()[0];
-    function.observe_measurement(400.0, None, 1).unwrap();
-    let matter = crate::matter::tests::support::test_matter();
-    let handler = model_handler(&matter, vec![entry(&device, 2, &[("temperature", 3)])]);
-    handler.access(|node| assert!(node.endpoints.iter().any(|endpoint| endpoint.id == 3)));
-    assert_eq!(
-        function.snapshot().measurement().unwrap().value,
-        Some(400.0)
-    );
-    assert!(measurement_mapping_issue(function).is_some());
-}
-
-#[test]
 fn an_unsupported_measurement_range_has_a_stable_version_and_no_value_reports() {
-    use crate::matter::sensors::TemperatureHandler;
-    use rs_matter::dm::{Dataver, clusters::decl::temperature_measurement::ClusterHandler};
-
-    setup!(_baseline, _model, im);
     let range = MeasurementRange::new(-300.0, 500.0).unwrap();
     let (physical, _) = PhysicalDevice::new(
         PhysicalDeviceDescription::new(
@@ -47,22 +17,25 @@ fn an_unsupported_measurement_range_has_a_stable_version_and_no_value_reports() 
         )
         .unwrap(),
     );
-    let function = &physical.functions()[0];
-    let handler = TemperatureHandler::new(function.clone(), range, 3, Dataver::new(100));
+    setup!(@device device, handler, im, physical);
+    let function = &device.functions()[0];
+    handler.access(|node| assert!(node.endpoint(3).is_some()));
     block_on(async {
         let ctx = Context::at(&im, 3, 0x402, 0);
-        let mut run = pin!(ClusterHandler::run(&handler, &ctx));
+        let mut run = pin!(handler.run(&ctx));
         assert!(poll_once(run.as_mut()).await.is_none());
-        let version = ClusterHandler::dataver(&handler);
-        for (value, received) in [(10.0, 1), (20.0, 2)] {
+        let min = Context::at(&im, 3, 0x402, 0xfffd);
+        let version = report_dataver(&read_bytes(&handler, &min).await.unwrap());
+        for (value, received) in [(10.0, 1), (400.0, 2)] {
             function.observe_measurement(value, None, received).unwrap();
             assert!(poll_once(run.as_mut()).await.is_none());
-            assert_eq!(ClusterHandler::dataver(&handler), version);
+            assert_eq!(
+                report_dataver(&read_bytes(&handler, &min).await.unwrap()),
+                version
+            );
             assert!(ctx.changes.borrow().is_empty());
             assert_eq!(
-                ClusterHandler::measured_value(&handler, &ctx)
-                    .unwrap_err()
-                    .code(),
+                read_bytes(&handler, &ctx).await.unwrap_err().code(),
                 ErrorCode::ConstraintError
             );
             assert_eq!(
@@ -149,21 +122,13 @@ fn measured_values_are_nullable_and_projected_with_nearest_half_away_from_zero()
                 .unwrap(),
             4550
         );
-    });
-}
-
-#[test]
-fn measurement_attributes_are_read_only() {
-    setup!(device, handler, im);
-    block_on(async {
-        device.functions()[0]
-            .observe_measurement(21.0, Some(1), 2)
-            .unwrap();
         for (endpoint, cluster) in [(3, 0x402), (4, 0x405)] {
-            let mut ctx = Context::at(&im, endpoint, cluster, 0);
-            ctx.data = TLVElement::new(&[0x15, 0x18]);
-            let error = handler.write(&ctx).await.unwrap_err();
-            assert_eq!(error.code(), ErrorCode::AttributeNotFound);
+            for attribute in 0..=2 {
+                let mut ctx = Context::at(&im, endpoint, cluster, attribute);
+                ctx.data = TLVElement::new(&[0x15, 0x18]);
+                let error = handler.write(&ctx).await.unwrap_err();
+                assert_eq!(error.code(), ErrorCode::AttributeNotFound);
+            }
         }
     });
 }
@@ -181,7 +146,7 @@ fn measurement_changes_bump_versions_and_notify_only_projected_value_edges() {
 
         temperature.observe_measurement(0.124, Some(1), 2).unwrap();
         assert!(poll_once(run.as_mut()).await.is_none());
-        assert!(ctx.changes.borrow().contains(&(3, 0x402, 0)));
+        assert_eq!(ctx.changes.borrow().as_slice(), [(3, 0x402, 0)]);
         let version = {
             let bytes = read_bytes(&handler, &ctx).await.unwrap();
             report_dataver(&bytes)
@@ -194,9 +159,10 @@ fn measurement_changes_bump_versions_and_notify_only_projected_value_edges() {
         let bytes = read_bytes(&handler, &ctx).await.unwrap();
         assert_eq!(report_dataver(&bytes), version);
 
+        ctx.changes.borrow_mut().clear();
         temperature.observe_measurement(1.0, Some(3), 4).unwrap();
         assert!(poll_once(run.as_mut()).await.is_none());
-        assert!(ctx.changes.borrow().contains(&(3, 0x402, 0)));
+        assert_eq!(ctx.changes.borrow().as_slice(), [(3, 0x402, 0)]);
         assert_ne!(
             report_dataver(&read_bytes(&handler, &ctx).await.unwrap()),
             version
@@ -205,8 +171,7 @@ fn measurement_changes_bump_versions_and_notify_only_projected_value_edges() {
         ctx.changes.borrow_mut().clear();
         humidity.observe_measurement(50.0, Some(4), 5).unwrap();
         assert!(poll_once(run.as_mut()).await.is_none());
-        assert!(ctx.changes.borrow().contains(&(4, 0x405, 0)));
-        assert!(!ctx.changes.borrow().contains(&(3, 0x402, 0)));
+        assert_eq!(ctx.changes.borrow().as_slice(), [(4, 0x405, 0)]);
     });
 }
 
@@ -250,16 +215,30 @@ fn availability_changes_report_reachable_on_the_parent_not_measurement_edges() {
         let ctx = Context::at(&im, 2, 0x39, 17);
         let mut run = pin!(handler.run(&ctx));
         assert!(poll_once(run.as_mut()).await.is_none());
-        ctx.changes.borrow_mut().clear();
-        device.set_availability(Availability::Available);
+        device.functions()[0]
+            .observe_measurement(21.0, Some(1), 2)
+            .unwrap();
+        device.functions()[1]
+            .observe_measurement(51.0, Some(1), 2)
+            .unwrap();
         assert!(poll_once(run.as_mut()).await.is_none());
-        assert!(ctx.changes.borrow().contains(&(2, 0x39, 17)));
-        assert!(ctx.events.borrow().contains(&(2, 0x39, 3)));
-        assert!(
-            !ctx.changes
-                .borrow()
-                .iter()
-                .any(|(_, cluster, _)| *cluster == 0x402)
-        );
+        for state in [
+            Availability::Available,
+            Availability::Unavailable("disconnected".into()),
+            Availability::Available,
+        ] {
+            ctx.changes.borrow_mut().clear();
+            ctx.events.borrow_mut().clear();
+            device.set_availability(state);
+            assert!(poll_once(run.as_mut()).await.is_none());
+            assert_eq!(ctx.changes.borrow().as_slice(), [(2, 0x39, 17)]);
+            assert_eq!(ctx.events.borrow().as_slice(), [(2, 0x39, 3)]);
+            for (function, expected) in device.functions().iter().zip([21.0, 51.0]) {
+                assert_eq!(
+                    function.snapshot().measurement().unwrap().value,
+                    Some(expected)
+                );
+            }
+        }
     });
 }

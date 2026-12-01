@@ -130,6 +130,24 @@ fn state_clusters_publish_exact_types_features_and_read_only_attribute_surface()
             );
         }
         for endpoint in [4, 5] {
+            let function = &device.functions()[usize::from(endpoint - 3)];
+            let occupancy = Context::at(&im, endpoint, 0x406, 0);
+            for active in [true, false] {
+                function
+                    .observe_state(
+                        Some(active),
+                        StateInput::Property(serde_json::json!(active)),
+                        None,
+                        1,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    report_value(&read_bytes(&handler, &occupancy).await.unwrap())
+                        .u8()
+                        .unwrap(),
+                    u8::from(active)
+                );
+            }
             for (attribute, expected) in [(1, 0), (2, 1)] {
                 let ctx = Context::at(&im, endpoint, 0x406, attribute);
                 assert_eq!(
@@ -174,10 +192,12 @@ fn state_clusters_publish_exact_types_features_and_read_only_attribute_surface()
 fn state_semantic_edges_report_unknown_and_known_without_native_or_timestamp_false_edges() {
     setup!(@device device, handler, im, state_device(&[("motion",FunctionKind::Motion)],false));
     block_on(async {
+        device.set_availability(Availability::Available);
         let function = &device.functions()[0];
         let ctx = Context::at(&im, 3, 0x406, 0);
         let mut run = pin!(handler.run(&ctx));
         assert!(poll_once(run.as_mut()).await.is_none());
+        assert_eq!(ctx.changes.replace(Vec::new()), [(2, 0x39, 17)]);
         function
             .observe_state(
                 Some(true),
@@ -221,8 +241,10 @@ fn state_semantic_edges_report_unknown_and_known_without_native_or_timestamp_fal
             )
             .unwrap();
         assert!(poll_once(run.as_mut()).await.is_none());
-        assert_eq!(ctx.changes.borrow().len(), 2);
+        assert_eq!(ctx.changes.borrow().as_slice(), [(3, 0x406, 0); 2]);
+        let previous = version;
         let version = report_dataver(&read_bytes(&handler, &ctx).await.unwrap());
+        assert_ne!(version, previous);
         function
             .observe_state(
                 Some(false),
@@ -237,24 +259,30 @@ fn state_semantic_edges_report_unknown_and_known_without_native_or_timestamp_fal
             report_dataver(&read_bytes(&handler, &ctx).await.unwrap()),
             version
         );
+        device.set_availability(Availability::Unavailable("lost source".into()));
+        assert!(poll_once(run.as_mut()).await.is_none());
+        assert_eq!(
+            report_value(&read_bytes(&handler, &ctx).await.unwrap())
+                .u8()
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            report_dataver(&read_bytes(&handler, &ctx).await.unwrap()),
+            version
+        );
+        assert_eq!(
+            ctx.changes.replace(Vec::new()),
+            [(3, 0x406, 0), (3, 0x406, 0), (2, 0x39, 17)]
+        );
         function
             .observe_state(None, StateInput::Property(serde_json::json!(2)), None, 6)
             .unwrap();
         assert!(poll_once(run.as_mut()).await.is_none());
-        assert_eq!(ctx.changes.borrow().len(), 3);
+        assert_eq!(ctx.changes.borrow().as_slice(), [(3, 0x406, 0)]);
         assert_eq!(
             read_bytes(&handler, &ctx).await.unwrap_err().code(),
             ErrorCode::Failure
-        );
-        device.set_availability(Availability::Unavailable("lost source".into()));
-        assert!(poll_once(run.as_mut()).await.is_none());
-        assert_eq!(
-            ctx.changes
-                .borrow()
-                .iter()
-                .filter(|(_, cluster, _)| *cluster == 0x406)
-                .count(),
-            3
         );
         assert!(
             ctx.events

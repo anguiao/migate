@@ -147,19 +147,7 @@ fn write_failures_and_timeouts_are_returned_to_the_caller() {
 
 #[test]
 fn on_off_commands_remain_independent_and_toggle_requires_observation() {
-    let instance = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/dmaker-p5c.json"
-    ))
-    .unwrap();
-    let parsed = crate::xiaomi::capability::parse_device_for_model(
-        crate::device::DeviceKey::new("xiaomi", "fan-command"),
-        "dmaker.fan.p5c",
-        &instance,
-    )
-    .unwrap();
-    let (device, mut receivers) =
-        crate::device::PhysicalDevice::new(parsed.physical_description("Fan"));
-    let mut receiver = receivers.remove(0);
+    let (device, mut receiver) = fan_device("fan-command", true);
     device.set_availability(Availability::Available);
     fan_model!(&device, handler, im);
     let function = &device.functions()[0];

@@ -458,6 +458,40 @@ fn thermal_and_fan_reports_follow_observation_not_receipt() {
             report_dataver(&read_bytes(&handler, &ctx).await.unwrap()),
             initial
         );
+        let fan = Context::new(&im, 0x202, 0);
+        let version = report_dataver(&read_bytes(&handler, &fan).await.unwrap());
+        let action = function
+            .begin_air_conditioner(AirConditionerCommand::Speed(Speed::High))
+            .unwrap();
+        let DeviceRequest::AirConditioner(request) = receiver.next_operation().await.unwrap()
+        else {
+            panic!("expected a fan-speed request")
+        };
+        request.mark_sent(Step::Speed(Speed::High)).unwrap();
+        request.step_accepted(Step::Speed(Speed::High)).unwrap();
+        request.accept().unwrap();
+        action.accepted().await.unwrap();
+        assert!(poll_once(run.as_mut()).await.is_none());
+        assert!(ctx.changes.borrow().is_empty());
+        assert_eq!(
+            report_dataver(&read_bytes(&handler, &fan).await.unwrap()),
+            version
+        );
+        function.observe_air_conditioner(Value::Speed(Speed::High), Some(3), 3);
+        assert!(poll_once(run.as_mut()).await.is_none());
+        assert_eq!(
+            ctx.changes.borrow().as_slice(),
+            [
+                (2, 0x202, 0),
+                (2, 0x202, 2),
+                (2, 0x202, 3),
+                (2, 0x202, 5),
+                (2, 0x202, 6)
+            ]
+        );
+        let bytes = read_bytes(&handler, &fan).await.unwrap();
+        assert_eq!(report_value(&bytes).u8().unwrap(), 3);
+        assert_ne!(report_dataver(&bytes), version);
     });
 }
 

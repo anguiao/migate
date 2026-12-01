@@ -16,53 +16,6 @@ mod metadata;
 mod reports;
 
 #[test]
-fn fan_endpoint_publishes_confirmed_device_type_cluster_and_shape() {
-    for swing in [false, true] {
-        let device = fan_device("fan", swing).0;
-        let matter = crate::matter::tests::support::test_matter();
-        let model = model_handler(&matter, vec![single_entry(&device)]);
-        model.access(|node| {
-            let endpoint = node.endpoint(2).unwrap();
-            assert!(
-                endpoint
-                    .device_types
-                    .iter()
-                    .any(|device| device.dtype == 0x2b && device.drev == 4)
-            );
-            let parent = node.endpoint(3).unwrap();
-            assert!(
-                parent
-                    .device_types
-                    .iter()
-                    .any(|device| device.dtype == 0x13)
-            );
-            assert!(parent.cluster(0x39).is_some());
-            assert!(parent.cluster(0x202).is_none());
-            assert_eq!(
-                endpoint
-                    .clusters
-                    .iter()
-                    .map(|cluster| cluster.id)
-                    .collect::<Vec<_>>(),
-                [0x1d, 4, 3, 6, 0x202]
-            );
-            let cluster = endpoint.cluster(0x202).unwrap();
-            assert_eq!(cluster.revision, 6);
-            assert_eq!(cluster.feature_map, if swing { 5 } else { 1 });
-            for id in 0..=6 {
-                assert!(cluster.attribute(id).is_some());
-            }
-            for id in [7, 8] {
-                assert_eq!(cluster.attribute(id).is_some(), swing);
-            }
-            for id in [9, 10, 11] {
-                assert!(cluster.attribute(id).is_none());
-            }
-            assert!(cluster.command(0).is_none());
-        });
-    }
-}
-#[test]
 fn fan_read_projection_uses_power_and_retained_speed_only() {
     let device = fan_device("fan", true).0;
     fan_model!(&device, handler, im);
@@ -129,8 +82,13 @@ fn fan_read_projection_uses_power_and_retained_speed_only() {
             report_dataver(&read_bytes(&handler, &ctx).await.unwrap()),
             before
         );
-        let mut run = pin!(handler.run(&ctx));
-        assert!(poll_once(run.as_mut()).await.is_none());
+        assert_eq!(function.snapshot().fan().unwrap().speed.value, Some(70));
+        let power = Context::new(&im, 6, 0);
+        assert!(
+            !report_value(&read_bytes(&handler, &power).await.unwrap())
+                .bool()
+                .unwrap()
+        );
     });
 }
 
@@ -187,4 +145,49 @@ fn matter_fan_reports_real_levels_and_mode_sequence() {
             }
         });
     }
+}
+
+#[test]
+fn confirmed_on_without_speed_still_fails_until_observed() {
+    let device = fan_device("fan", true).0;
+    fan_model!(&device, handler, im);
+    let function = &device.functions()[0];
+    function.observe_fan(FanValue::Power(true), Some(1), 1);
+    function.observe_fan(FanValue::Swing(true), Some(1), 1);
+    block_on(async {
+        for id in [0, 2, 3, 5, 6] {
+            let ctx = Context::new(&im, 0x202, id);
+            assert_eq!(
+                read_bytes(&handler, &ctx).await.unwrap_err().code(),
+                ErrorCode::Failure
+            );
+        }
+        let swing = Context::new(&im, 0x202, 8);
+        assert_eq!(
+            report_value(&read_bytes(&handler, &swing).await.unwrap())
+                .u8()
+                .unwrap(),
+            1
+        );
+        function.observe_fan(FanValue::Power(false), Some(2), 2);
+        for id in [0, 2, 3, 5, 6] {
+            let ctx = Context::new(&im, 0x202, id);
+            assert_eq!(
+                report_value(&read_bytes(&handler, &ctx).await.unwrap())
+                    .u8()
+                    .unwrap(),
+                0
+            );
+        }
+        assert_eq!(function.snapshot().fan().unwrap().speed.value, None);
+        function.observe_fan(FanValue::Power(true), Some(3), 3);
+        function.observe_fan(FanValue::Speed(40), Some(3), 3);
+        let speed = Context::new(&im, 0x202, 6);
+        assert_eq!(
+            report_value(&read_bytes(&handler, &speed).await.unwrap())
+                .u8()
+                .unwrap(),
+            40
+        );
+    });
 }

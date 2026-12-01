@@ -1,4 +1,4 @@
-use super::super::{bridged_info::BridgedHandler, model::basic_info, storage::StoreAdapter};
+use super::super::{model::basic_info, storage::StoreAdapter};
 use super::support::{
     Context, entry, model_handler, read_bytes, report_dataver, report_value, single_entry,
 };
@@ -13,13 +13,12 @@ use rs_matter::{
     MATTER_PORT, Matter,
     crypto::default_crypto,
     dm::{
-        AsyncHandler, Dataver, HandlerContext, InvokeReplyInstance, Metadata, ReadReplyInstance,
-        clusters::decl::bridged_device_basic_information::{self as bridged, ClusterHandler as _},
+        AsyncHandler, HandlerContext, InvokeReplyInstance, Metadata, ReadReplyInstance,
         devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM},
     },
     error::{Error, ErrorCode},
     im::{InteractionModel, InteractionModelState},
-    tlv::{TLVElement, TLVTag, TLVWrite, TLVWriteParent, Utf8StrBuilder},
+    tlv::{TLVElement, TLVTag, TLVWrite},
     transport::exchange::MatterBuffers,
     utils::storage::WriteBuf,
 };
@@ -66,9 +65,12 @@ fn actual_handler_waits_for_acceptance_reads_unknown_and_reports_shared_values()
             ));
             assert!(poll_once(invoke.as_mut()).await.is_none());
             assert_eq!(device.functions()[0].snapshot(), before);
-            device.functions()[0].observe(power);
-            receiver.next_power().await.unwrap().accept().unwrap();
+            let request = receiver.next_power().await.unwrap();
+            assert_eq!(request.target, power);
+            request.accept().unwrap();
             invoke.await.unwrap();
+            assert_eq!(device.functions()[0].snapshot(), before);
+            device.functions()[0].observe(power);
             assert_eq!(
                 device.functions()[0]
                     .snapshot()
@@ -150,80 +152,6 @@ fn actual_handler_waits_for_acceptance_reads_unknown_and_reports_shared_values()
                 .unwrap()
         );
     });
-}
-
-#[test]
-fn bridged_label_is_persisted_and_invalid_writes_preserve_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let identity = store.load_identity().unwrap();
-    let source = AppSource::new(&store, Some(super::test_device().0.description()));
-    let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-    let device = source.physical.as_ref().unwrap();
-    let info = basic_info(&identity);
-    let matter = Matter::new(&info, TEST_DEV_COMM, &TEST_DEV_ATT, MATTER_PORT);
-    let buffers: MatterBuffers = MatterBuffers::new();
-    let state: InteractionModelState = InteractionModelState::new();
-    let crypto = default_crypto(rand::rng(), DAC_PRIVKEY);
-    let kv = matter.kv(StoreAdapter::new(store.matter()));
-    let entry = app.matter_configuration().entries.remove(0);
-    let stored = app
-        .current()
-        .configuration
-        .device(device.key())
-        .unwrap()
-        .clone();
-    let bridged = BridgedHandler::new(
-        device.clone(),
-        Dataver::new(1),
-        &entry.identity,
-        app.clone(),
-    );
-    let handler =
-        crate::matter::model::handler_from(&matter, vec![entry], rand::rng(), app.clone());
-    let im = InteractionModel::new(&matter, &crypto, &buffers, &handler, &kv, &state);
-    let ctx = Context::new(&im, 57, bridged::AttributeId::NodeLabel as _);
-    assert!(!bridged.reachable(&ctx).unwrap());
-    device.set_availability(Availability::Available);
-    assert!(bridged.reachable(&ctx).unwrap());
-    bridged.set_node_label(&ctx, "Study Outlet").unwrap();
-    assert_eq!(
-        Store::open(dir.path())
-            .unwrap()
-            .devices()
-            .load_configuration()
-            .unwrap()
-            .device(device.key())
-            .cloned()
-            .unwrap()
-            .label,
-        "Study Outlet"
-    );
-    let count = ctx.changes.borrow().len();
-    bridged.set_node_label(&ctx, "Study Outlet").unwrap();
-    assert_eq!(ctx.changes.borrow().len(), count);
-    assert!(bridged.set_node_label(&ctx, &"x".repeat(33)).is_err());
-    let mut bytes = [0; 64];
-    let mut writer = WriteBuf::new(&mut bytes);
-    bridged
-        .node_label(
-            &ctx,
-            Utf8StrBuilder::new(TLVWriteParent::new((), &mut writer), &TLVTag::Anonymous),
-        )
-        .unwrap();
-    assert_eq!(
-        TLVElement::new(writer.as_slice()).utf8().unwrap(),
-        "Study Outlet"
-    );
-    let renamed = store
-        .devices()
-        .load_configuration()
-        .unwrap()
-        .device(device.key())
-        .cloned()
-        .unwrap();
-    assert_eq!(renamed.unique_id, stored.unique_id);
-    assert_eq!(renamed.endpoint, stored.endpoint);
 }
 
 #[test]
@@ -362,12 +290,9 @@ fn frozen_topology_and_replacement_instances_keep_independent_channels() {
                 ));
                 assert!(poll_once(invoke.as_mut()).await.is_none());
                 multi.functions()[index].observe(true);
-                receivers[index]
-                    .next_power()
-                    .await
-                    .unwrap()
-                    .accept()
-                    .unwrap();
+                let request = receivers[index].next_power().await.unwrap();
+                assert!(request.target);
+                request.accept().unwrap();
                 invoke.await.unwrap();
                 assert!(
                     report_value(&read_bytes(&handler, &command).await.unwrap())
@@ -435,12 +360,9 @@ fn frozen_topology_and_replacement_instances_keep_independent_channels() {
             ));
             assert!(poll_once(invoke.as_mut()).await.is_none());
             rejoined.functions()[0].observe(true);
-            replacement_receivers[0]
-                .next_power()
-                .await
-                .unwrap()
-                .accept()
-                .unwrap();
+            let request = replacement_receivers[0].next_power().await.unwrap();
+            assert!(request.target);
+            request.accept().unwrap();
             invoke.await.unwrap();
             assert!(poll_once(run.as_mut()).await.is_none());
             assert!(ctx.changes.borrow().contains(&(2, 6, 0)));
@@ -577,6 +499,22 @@ fn dynamic_device_names_are_isolated_and_write_failure_preserves_names() {
             .await
             .unwrap();
         assert_eq!(report_value(&bytes).utf8().unwrap(), "Renamed first");
+        let version = report_dataver(&bytes);
+        write_label(&handler, &im, first_stored.endpoint, "Renamed first")
+            .await
+            .unwrap();
+        let bytes = read_bytes(&handler, &Context::at(&im, first_stored.endpoint, 0x39, 5))
+            .await
+            .unwrap();
+        assert_eq!(report_dataver(&bytes), version);
+        let renamed = Store::open(dir.path())
+            .unwrap()
+            .devices()
+            .load_configuration()
+            .unwrap();
+        let renamed = renamed.device(first.key()).unwrap();
+        assert_eq!(renamed.unique_id, first_stored.unique_id);
+        assert_eq!(renamed.endpoint, first_stored.endpoint);
         assert_eq!(first.label(), "Renamed first");
         assert_eq!(first.description().label(), "Renamed first");
         assert_eq!(second.label(), second_stored.label);

@@ -135,6 +135,16 @@ fn battery_attributes_are_nullable_shared_and_fail_before_the_first_value() {
                 .collect::<Vec<_>>(),
             [2, 3, 4]
         );
+        for attribute in [0, 1, 2, 12, 14, 15, 16, 31] {
+            let mut ctx = Context::at(&im, 2, 0x002f, attribute);
+            ctx.data = TLVElement::new(&[0x15, 0x18]);
+            let error = handler.write(&ctx).await.unwrap_err();
+            assert_eq!(
+                error.code(),
+                ErrorCode::AttributeNotFound,
+                "attribute {attribute}"
+            );
+        }
     });
 }
 
@@ -179,24 +189,6 @@ fn battery_thresholds_and_adjacent_percentages_share_one_value() {
 }
 
 #[test]
-fn battery_attributes_are_read_only() {
-    setup!(device, handler, im, true);
-    block_on(async {
-        device.observe_battery(55.0, Some(1), 2).unwrap();
-        for attribute in [0, 1, 2, 12, 14, 15, 16, 31] {
-            let mut ctx = Context::at(&im, 2, 0x002f, attribute);
-            ctx.data = TLVElement::new(&[0x15, 0x18]);
-            let error = handler.write(&ctx).await.unwrap_err();
-            assert_eq!(
-                error.code(),
-                ErrorCode::AttributeNotFound,
-                "attribute {attribute}"
-            );
-        }
-    });
-}
-
-#[test]
 fn battery_changes_bump_versions_and_notify_projected_attribute_edges_only() {
     setup!(device, handler, im, true);
     block_on(async {
@@ -205,35 +197,32 @@ fn battery_changes_bump_versions_and_notify_projected_attribute_edges_only() {
         assert!(poll_once(run.as_mut()).await.is_none());
         ctx.changes.borrow_mut().clear();
 
-        device.observe_battery(10.0, Some(1), 2).unwrap();
-        assert!(poll_once(run.as_mut()).await.is_none());
-        for attribute in [12, 14, 15] {
-            assert!(ctx.changes.borrow().contains(&(2, 0x002f, attribute)));
+        let mut version = report_dataver(&read_bytes(&handler, &ctx).await.unwrap());
+        for (index, (percent, attributes)) in [
+            (11.0, &[12, 14, 15][..]),
+            (10.0, &[12, 14]),
+            (9.0, &[12]),
+            (9.1, &[]),
+            (9.1, &[]),
+            (5.0, &[12, 14, 15]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ctx.changes.borrow_mut().clear();
+            device
+                .observe_battery(percent, Some(index as i64), index as i64)
+                .unwrap();
+            assert!(poll_once(run.as_mut()).await.is_none());
+            let expected = attributes
+                .iter()
+                .map(|id| (2, 0x002f, *id))
+                .collect::<Vec<_>>();
+            assert_eq!(*ctx.changes.borrow(), expected);
+            let next = report_dataver(&read_bytes(&handler, &ctx).await.unwrap());
+            assert_eq!(next != version, !attributes.is_empty());
+            version = next;
         }
-        let version = {
-            let bytes = read_bytes(&handler, &ctx).await.unwrap();
-            report_dataver(&bytes)
-        };
-        let count = ctx.changes.borrow().len();
-        // A timestamp-only update must not fabricate a report or bump dataver.
-        device.observe_battery(10.0, Some(2), 3).unwrap();
-        assert!(poll_once(run.as_mut()).await.is_none());
-        assert_eq!(ctx.changes.borrow().len(), count);
-        assert_eq!(
-            report_dataver(&read_bytes(&handler, &ctx).await.unwrap()),
-            version
-        );
-
-        ctx.changes.borrow_mut().clear();
-        device.observe_battery(5.0, Some(3), 4).unwrap();
-        assert!(poll_once(run.as_mut()).await.is_none());
-        for attribute in [12, 14, 15] {
-            assert!(ctx.changes.borrow().contains(&(2, 0x002f, attribute)));
-        }
-        assert_ne!(
-            report_dataver(&read_bytes(&handler, &ctx).await.unwrap()),
-            version
-        );
     });
 }
 

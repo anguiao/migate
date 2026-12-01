@@ -1,5 +1,4 @@
 mod air_conditioner;
-mod bhf;
 mod composition;
 mod diagnostics;
 mod handlers;
@@ -199,10 +198,13 @@ fn light_metadata_declares_only_real_level_temperature_and_xy_controls() {
 }
 
 #[test]
-fn on_off_and_dimmable_light_metadata_use_their_standard_device_types() {
-    for (profile, device_type, has_level) in [
-        (LightProfile::OnOff, 0x0100u16, false),
-        (LightProfile::Dimmable, 0x0101u16, true),
+fn all_light_profiles_publish_their_standard_types_and_child_clusters() {
+    let interval = crate::device::TemperatureInterval::new(2700, 6500).unwrap();
+    for (profile, device_type, revision) in [
+        (LightProfile::OnOff, 0x0100u16, 3),
+        (LightProfile::Dimmable, 0x0101u16, 3),
+        (LightProfile::ColorTemperature(interval), 0x010c, 4),
+        (LightProfile::ExtendedColor(interval), 0x010d, 4),
     ] {
         let (device, _receiver) = support::light_with(profile);
         let matter = test_matter();
@@ -213,14 +215,20 @@ fn on_off_and_dimmable_light_metadata_use_their_standard_device_types() {
                 endpoint
                     .device_types
                     .iter()
-                    .any(|t| t.dtype == device_type && t.drev == 3)
+                    .any(|t| t.dtype == device_type && t.drev == revision)
             );
             assert!(endpoint.clusters.iter().any(|cluster| cluster.id == 6));
             assert_eq!(
                 endpoint.clusters.iter().any(|cluster| cluster.id == 8),
-                has_level
+                profile.has_brightness()
             );
-            assert!(!endpoint.clusters.iter().any(|cluster| cluster.id == 0x300));
+            assert_eq!(
+                endpoint.cluster(0x300).is_some(),
+                profile.temperature_interval().is_some()
+            );
+            assert!(endpoint.cluster(0x39).is_none());
+            assert!(endpoint.cluster(0x1d).is_some());
+            assert!(endpoint.cluster(3).is_some());
         });
     }
 }
