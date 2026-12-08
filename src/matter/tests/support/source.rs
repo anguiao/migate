@@ -20,7 +20,7 @@ use rs_matter::{
     error::ErrorCode,
     im::{InteractionModel, InteractionModelState},
     tlv::{TLVElement, TLVTag, TLVWrite},
-    transport::exchange::MatterBuffers,
+    transport::MatterBuffers,
     utils::storage::WriteBuf,
 };
 use std::{future::Future, pin::Pin, rc::Rc};
@@ -285,7 +285,7 @@ impl PublishedRelayModel {
 
     pub(crate) async fn power(&self, endpoint: u16) -> Result<bool, rs_matter::error::Error> {
         let bytes = self.read(endpoint, 6, 0).await?;
-        report_value(&bytes).bool()
+        report_value(&bytes).bool().map_err(Into::into)
     }
 
     pub(crate) async fn parts(&self, endpoint: u16) -> Vec<u16> {

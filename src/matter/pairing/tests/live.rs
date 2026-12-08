@@ -13,7 +13,7 @@ use rs_matter::{
     dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT},
     im::{InteractionModel, InteractionModelState},
     pairing::BasicCommData,
-    transport::{exchange::MatterBuffers, network::MatterLocalService},
+    transport::{MatterBuffers, network::MatterLocalService},
     utils::timers::Duration,
 };
 use std::cell::{Cell, RefCell};

@@ -30,7 +30,8 @@ use rs_matter::{
     sc::ExchangeInitiator,
     tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, ToTLV},
     transport::{
-        exchange::{Exchange, MatterBuffers},
+        MatterBuffers,
+        exchange::Exchange,
         network::{Address, NetworkReceive, NetworkSend, NoNetwork},
         session::{NocCatIds, ReservedSession, SessionMode},
     },
@@ -258,7 +259,10 @@ async fn write_status(
                     .unwrap()
                     .path(2, cluster, attribute)
                     .unwrap()
-                    .data(|writer| value.to_tlv(&TLVTag::Context(AttrDataTag::Data as u8), writer))
+                    .data(|writer| {
+                        value.to_tlv(&TLVTag::Context(AttrDataTag::Data as u8), writer)?;
+                        Ok(())
+                    })
                     .unwrap()
                     .end()
                     .unwrap()
@@ -306,10 +310,11 @@ async fn invoke_status(client: &Matter<'_>, command: u32, valid: bool, expected:
                         let tag = TLVTag::Context(CmdDataTag::Data as u8);
                         if valid {
                             writer.start_struct(&tag)?;
-                            writer.end_container()
+                            writer.end_container()?;
                         } else {
-                            writer.bool(&tag, true)
+                            writer.bool(&tag, true)?;
                         }
+                        Ok(())
                     })
                     .unwrap()
                     .end()
@@ -463,7 +468,8 @@ async fn group_request(client: &Matter<'_>, add: bool) {
                             writer.start_array(&TLVTag::Context(0))?;
                             writer.end_container()?;
                         }
-                        writer.end_container()
+                        writer.end_container()?;
+                        Ok(())
                     })
                     .unwrap()
                     .end()

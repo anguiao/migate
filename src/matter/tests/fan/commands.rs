@@ -94,7 +94,7 @@ fn invalid_writes_are_rejected_without_queueing_or_changing_observations() {
             (2, &[0x14][..], ErrorCode::InvalidInState),
             (5, &[0x14][..], ErrorCode::InvalidInState),
             (2, &[0x04, 101][..], ErrorCode::ConstraintError),
-            (5, &[0x04, 255][..], ErrorCode::ConstraintError),
+            (5, &[0x04, 255][..], ErrorCode::TLVUnexpectedNull),
             (8, &[0x04, 2][..], ErrorCode::ConstraintError),
             (8, &[0x04, 4][..], ErrorCode::ConstraintError),
             (8, &[0x04, 0x80][..], ErrorCode::ConstraintError),

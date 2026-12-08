@@ -19,7 +19,7 @@ use rs_matter::{
     error::{Error, ErrorCode},
     im::{InteractionModel, InteractionModelState},
     tlv::{TLVElement, TLVTag, TLVWrite},
-    transport::exchange::MatterBuffers,
+    transport::MatterBuffers,
     utils::storage::WriteBuf,
 };
 use std::{pin::pin, rc::Rc};

@@ -107,7 +107,7 @@ fn real_light_handler_checks_unknown_state_and_published_surface() {
             ctx.data = TLVElement::new(&[0x04, 255]);
             assert_eq!(
                 handler.write(&ctx).await.unwrap_err().code(),
-                ErrorCode::ConstraintError
+                ErrorCode::TLVUnexpectedNull
             );
             assert!(poll_once(receiver.next_operation()).await.is_none());
         });

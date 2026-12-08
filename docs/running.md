@@ -451,7 +451,7 @@ RUST_LOG=info,migate=debug ./target/release/migate --data-dir "$HOME/.migate"
 
 Matter 属性读取失败日志显示端点、簇和属性编号及处理阶段，不包含属性值。排查中枢请求超时时，可用 `RUST_LOG=info,migate::xiaomi::central::session::dispatch=debug` 启动，在 `Gateway request completed` 中查看操作、设备、请求编号及阶段。
 
-排查 Home 重启恢复时，可用 `RUST_LOG=info,rs_matter_im=debug` 启动，核对订阅的 `max_int_secs` 和 `primed` 日志。控制回执与状态订阅分别检查：从 Home 操作后核对米家状态，再从米家改变状态，观察 Home 是否自行更新。
+排查网桥重启后 Home 的状态更新时，可用 `RUST_LOG=info,rs_matter_im=debug` 启动，核对订阅的 `max_int_secs` 和 `primed` 日志。若恢复旧订阅时出现 `too large to keep`，检查 Home 是否重新建立订阅并收到首份报告。可从 Home 操作一次并核对米家状态，再从米家改变状态，观察 Home 是否自行更新。
 
 若默认端口被占用，可通过 `MIGATE_MATTER_PORT` 设置其他端口；设为 `0` 时由系统分配，启动日志会显示实际端口。运行多个网桥时，分别使用独立数据目录和不同端口。
 

@@ -47,10 +47,10 @@ if-addrs = "0.15"
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rs-matter = { git = "https://github.com/project-chip/rs-matter.git", rev = "c86233d310902503995738b3137884a3a7dc1764", features = ["astro-dnssd", "groups", "persistent-subscriptions"] }
+rs-matter = { version = "0.5.1", features = ["astro-dnssd", "groups", "persistent-subscriptions"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rs-matter = { git = "https://github.com/project-chip/rs-matter.git", rev = "c86233d310902503995738b3137884a3a7dc1764", features = ["groups", "persistent-subscriptions", "zbus"] }
+rs-matter = { version = "0.5.1", features = ["groups", "persistent-subscriptions", "zbus"] }
 
 [dev-dependencies]
 flume = { version = "0.12", default-features = false, features = ["async"] }

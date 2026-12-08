@@ -57,7 +57,7 @@ macro_rules! fan_model {
             crypto::default_crypto,
             dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM},
             im::{InteractionModel, InteractionModelState},
-            transport::exchange::MatterBuffers,
+            transport::MatterBuffers,
         };
         use $crate::{matter::storage::StoreAdapter, storage::Store};
         let directory = tempfile::tempdir().unwrap();

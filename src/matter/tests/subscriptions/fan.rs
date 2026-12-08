@@ -100,6 +100,7 @@ fn fan_live_subscription_reports_only_changed_projections() {
                         (0, &[0x04, 255][..], IMStatusCode::ConstraintError),
                         (2, &[0x14][..], IMStatusCode::InvalidInState),
                         (5, &[0x04, 101][..], IMStatusCode::ConstraintError),
+                        (5, &[0x04, 255][..], IMStatusCode::ConstraintError),
                         (8, &[0x04, 0x80][..], IMStatusCode::ConstraintError),
                     ] {
                         assert_eq!(

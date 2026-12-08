@@ -35,7 +35,7 @@ use rs_matter::{
     },
     im::{InteractionModel, InteractionModelState},
     tlv::TLVElement,
-    transport::exchange::MatterBuffers,
+    transport::MatterBuffers,
 };
 use std::{
     cell::Cell,

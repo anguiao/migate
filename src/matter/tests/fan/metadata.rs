@@ -70,7 +70,7 @@ fn two_independent_fan_endpoints_keep_speed_max_two_and_off_low_high() {
         crypto::default_crypto,
         dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM},
         im::{InteractionModel, InteractionModelState},
-        transport::exchange::MatterBuffers,
+        transport::MatterBuffers,
     };
 
     let (physical, _) = crate::device::PhysicalDevice::new(

@@ -18,7 +18,7 @@ use rs_matter::{
     error::ErrorCode,
     im::{InteractionModel, InteractionModelState},
     tlv::TLVElement,
-    transport::exchange::MatterBuffers,
+    transport::MatterBuffers,
     utils::storage::WriteBuf,
 };
 use std::pin::pin;

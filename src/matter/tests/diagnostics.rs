@@ -14,7 +14,7 @@ use rs_matter::{
     error::ErrorCode,
     im::{InteractionModel, InteractionModelState},
     tlv::Nullable,
-    transport::exchange::MatterBuffers,
+    transport::MatterBuffers,
     utils::storage::WriteBuf,
 };
 use std::sync::Mutex;

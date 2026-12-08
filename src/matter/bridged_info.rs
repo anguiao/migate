@@ -100,7 +100,7 @@ impl bridged::ClusterHandler for BridgedHandler {
         _ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
     ) -> Result<P, Error> {
-        builder.set(&self.identity)
+        builder.set(&self.identity).map_err(Into::into)
     }
 
     fn node_label<P: TLVBuilderParent>(
@@ -108,15 +108,14 @@ impl bridged::ClusterHandler for BridgedHandler {
         _ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
     ) -> Result<P, Error> {
-        match &self.relay {
-            Some((scope, key)) => builder.set(
-                &self
-                    .renamer
-                    .relay_label(scope, key)
-                    .expect("a published relay keeps its saved label"),
-            ),
-            None => builder.set(&self.device.label()),
-        }
+        let label = match &self.relay {
+            Some((scope, key)) => self
+                .renamer
+                .relay_label(scope, key)
+                .expect("a published relay keeps its saved label"),
+            None => self.device.label(),
+        };
+        builder.set(&label).map_err(Into::into)
     }
 
     /// Frozen for this instance: exactly the committed endpoint version.

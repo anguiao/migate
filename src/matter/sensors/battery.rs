@@ -112,7 +112,7 @@ impl power_source::ClusterHandler for BatteryHandler {
         _ctx: impl ReadContext,
         out: Utf8StrBuilder<P>,
     ) -> Result<P, Error> {
-        out.set("Battery")
+        out.set("Battery").map_err(Into::into)
     }
     fn bat_percent_remaining(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
         Ok(Nullable::new(self.sync_version().percent))
@@ -156,6 +156,7 @@ impl power_source::ClusterHandler for BatteryHandler {
             }
             ArrayAttributeRead::ReadNone(builder) => builder.end(),
         }
+        .map_err(Into::into)
     }
     async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
         let mut changes = self.physical.subscribe_battery();

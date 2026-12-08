@@ -2,15 +2,15 @@ use rs_matter::{
     crypto::Crypto,
     dm::{
         AsyncHandler, AttrChangeNotifier, AttrDetails, CmdDetails, EventEmitter, EventNumber,
-        EventTLVWrite, HandlerContext, IMBuffer, ImStats, InvokeContext, LifecycleOp, MatchContext,
-        Metadata, OperationContext, OwnAttrChangeNotifier, OwnEventEmitter, ReadContext,
-        TransactionId, WriteContext,
+        EventTLVWrite, HandlerContext, ImStats, InvokeContext, LifecycleOp, MatchContext, Metadata,
+        OperationContext, OwnAttrChangeNotifier, OwnEventEmitter, ReadContext, TransactionId,
+        WriteContext,
     },
     error::Error,
     im::encoding::EventPriority,
     persist::KvBlobStoreAccess,
     tlv::TLVElement,
-    utils::{epoch::UtcTime, storage::pooled::Buffers, sync::blocking::Mutex},
+    utils::{epoch::UtcTime, storage::pooled::ByteBuffers, sync::blocking::Mutex},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -65,7 +65,7 @@ impl<H: HandlerContext> HandlerContext for Context<'_, H> {
     fn handler(&self) -> impl AsyncHandler + '_ {
         self.base.handler()
     }
-    fn buffers(&self) -> impl Buffers<IMBuffer> + '_ {
+    fn buffers(&self) -> impl ByteBuffers + '_ {
         self.base.buffers()
     }
     fn im_stats(&self) -> impl ImStats + '_ {

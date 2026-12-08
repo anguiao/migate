@@ -16,7 +16,7 @@ use rs_matter::{
     error::Error,
     im::{InteractionModel, InteractionModelState},
     respond::DefaultResponder,
-    transport::{MATTER_SOCKET_BIND_ADDR, exchange::MatterBuffers},
+    transport::{MATTER_SOCKET_BIND_ADDR, MatterBuffers},
     utils::timers::Instant,
 };
 use std::{future::Future, net::UdpSocket, rc::Rc, task::Poll};
