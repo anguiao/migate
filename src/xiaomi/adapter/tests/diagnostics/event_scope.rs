@@ -478,16 +478,18 @@ fn removal_releases_the_baseline_without_processing_other_device_history() {
             .latest_description
             .clone()
             .unwrap();
-        c.context
-            .directory
-            .borrow_mut()
-            .devices
-            .get_mut("one")
-            .unwrap()
-            .latest_description
-            .as_mut()
-            .unwrap()
-            .native = None;
+        {
+            let mut directory = c.context.directory.borrow_mut();
+            let candidate = directory
+                .devices
+                .get_mut("one")
+                .unwrap()
+                .latest_description
+                .as_mut()
+                .unwrap();
+            candidate.native = None;
+            candidate.raw.diagnostic = Some("No supported capabilities".into());
+        }
         pending_offline(&c, "two");
         let plan = c.publication.plan().unwrap().unwrap();
         assert!(

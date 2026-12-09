@@ -84,7 +84,9 @@ impl From<QueryError> for DatabaseFailure {
                 | DatabaseErrorKind::NotNullViolation,
                 _,
             ) => Self::Constraint,
-            QueryError::DeserializationError(_) => Self::InvalidRecord,
+            QueryError::DeserializationError(_) | QueryError::SerializationError(_) => {
+                Self::InvalidRecord
+            }
             QueryError::NotFound => Self::MissingRecord,
             QueryError::RollbackErrorOnCommit { .. }
             | QueryError::RollbackTransaction

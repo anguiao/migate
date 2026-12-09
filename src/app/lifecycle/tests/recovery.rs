@@ -63,7 +63,7 @@ fn a_configuration_prepare_or_apply_failure_retries_the_same_pending_change() {
                 ),
                 (
                     "Apply retry",
-                    "CREATE TRIGGER reject_save BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END",
+                    "CREATE TRIGGER reject_save BEFORE UPDATE ON device_admission BEGIN SELECT RAISE(ABORT, 'injected'); END",
                     "DROP TRIGGER reject_save",
                 ),
             ] {

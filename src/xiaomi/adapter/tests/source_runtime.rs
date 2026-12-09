@@ -44,7 +44,7 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
         .collect();
     let mut db = open_database(rig.store.path());
     db.batch_execute(
-        "CREATE TRIGGER block_withdrawal BEFORE UPDATE ON bridge_configuration
+        "CREATE TRIGGER block_withdrawal BEFORE DELETE ON device_admission
         BEGIN SELECT RAISE(ABORT, 'injected'); END;",
     )
     .unwrap();

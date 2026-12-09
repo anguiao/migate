@@ -16,10 +16,7 @@ fn list_and_status_show_the_derived_mcn02_direct_patch() {
         configuration.descriptions.push(source.raw.clone());
         record.native = Some(source.native);
         configuration.devices.push(record);
-        store
-            .devices()
-            .commit_configuration(&configuration, &[])
-            .unwrap();
+        crate::storage::tests::fixtures::save(&store, &configuration);
         let (physical, _receivers) = PhysicalDevice::new(description);
         devices.push(physical);
 

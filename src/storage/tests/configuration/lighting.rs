@@ -58,28 +58,19 @@ fn corrupted_ls2307_binding_or_mode_conversion_cannot_be_restored() {
         &store,
         vec![fixture("light", "devcea.light.ls2307", LS2307)],
     );
-    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
+    let valid: Value = native_document(&store, "light");
     for (pointer, replacement) in [
+        ("/functions/0/lighting/color/property/piid", json!(8)),
+        ("/functions/0/lighting/mode/rgb_value", json!(9)),
         (
-            "/devices/0/native/functions/0/lighting/color/property/piid",
-            json!(8),
-        ),
-        (
-            "/devices/0/native/functions/0/lighting/mode/rgb_value",
-            json!(9),
-        ),
-        (
-            "/devices/0/native/instance_type",
+            "/instance_type",
             json!("urn:miot-spec-v2:device:light:0000A001:unknown-v1:1"),
         ),
-        (
-            "/devices/0/native/functions/0/lighting/brightness/step",
-            json!(0),
-        ),
+        ("/functions/0/lighting/brightness/step", json!(0)),
     ] {
         let mut changed = valid.clone();
         *changed.pointer_mut(pointer).unwrap() = replacement;
-        corrupt(&store, &changed);
+        set_native_document(&store, "light", &changed);
         assert!(store.devices().load_configuration().is_err(), "{pointer}");
     }
 }
@@ -109,10 +100,9 @@ fn ls2307_identity_does_not_discard_an_independent_outlet() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     seed(&store, vec![fixture("wrong", "cuco.plug.v3", OUTLET)]);
-    let mut encoded: Value = serde_json::from_str(&raw(&store)).unwrap();
-    encoded["devices"][0]["native"]["model"] = json!("devcea.light.ls2307");
-    encoded["descriptions"][0]["model"] = json!("devcea.light.ls2307");
-    corrupt(&store, &encoded);
+    let mut encoded: Value = native_document(&store, "wrong");
+    encoded["model"] = json!("devcea.light.ls2307");
+    super::set_native_with_matching_metadata(&store, "wrong", &encoded);
     let restored = load(&store);
     let native = restored.devices[0].native.as_ref().unwrap();
     assert_eq!(native.device().functions()[0].id(), "outlet:2");
@@ -127,20 +117,18 @@ fn stored_lighting_rejects_invalid_bindings_and_unrepresentable_mired_ranges() {
         &store,
         vec![fixture("light", "xiaomi.light.ceil04", CEILING)],
     );
-    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
+    let valid: Value = native_document(&store, "light");
     let mut invalid = valid.clone();
-    invalid["devices"][0]["native"]["functions"][0]["lighting"]["brightness"]["property"]["siid"] =
-        json!(40);
-    corrupt(&store, &invalid);
+    invalid["functions"][0]["lighting"]["brightness"]["property"]["siid"] = json!(40);
+    set_native_document(&store, "light", &invalid);
     assert!(store.devices().load_configuration().is_err());
     for range in [[4500, 4501, 1], [10, 6500, 1]] {
         let mut encoded = valid.clone();
-        let temperature =
-            &mut encoded["devices"][0]["native"]["functions"][0]["lighting"]["temperature"];
+        let temperature = &mut encoded["functions"][0]["lighting"]["temperature"];
         temperature["min"] = json!(range[0]);
         temperature["max"] = json!(range[1]);
         temperature["step"] = json!(range[2]);
-        corrupt(&store, &encoded);
+        set_native_document(&store, "light", &encoded);
         assert!(store.devices().load_configuration().is_err());
     }
 }

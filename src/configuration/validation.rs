@@ -1,6 +1,5 @@
 use super::CommittedConfiguration;
-use crate::device::DeviceKey;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 impl CommittedConfiguration {
     /// Structural and boundary validation, called when a record crosses the
@@ -10,20 +9,24 @@ impl CommittedConfiguration {
         if self.root_version == 0 {
             return Err("Root configuration version is invalid");
         }
+        if !(1..=65534).contains(&self.max_endpoint) {
+            return Err("Maximum allocated endpoint is invalid");
+        }
         if let Some(scope) = &self.scope {
             validate_text(&scope.uid)?;
             validate_text(&scope.home_id)?;
-        } else if self.devices.iter().any(|device| device.native.is_some())
+        } else if !self.devices.is_empty()
             || !self.descriptions.is_empty()
             || !self.groups.is_empty()
             || !self.split_devices.is_empty()
-            || !self.temperature_bindings.is_empty()
+            || !self.relay_channels.is_empty()
+            || !self.sensor_bindings.is_empty()
         {
             return Err("Committed configuration has facts without a home scope");
         }
         let mut keys = BTreeSet::new();
         let mut unique_ids = BTreeSet::new();
-        let mut endpoints: BTreeMap<u16, DeviceKey> = BTreeMap::new();
+        let mut endpoints = BTreeSet::new();
         for device in &self.devices {
             validate_text(&device.key.source)?;
             validate_text(&device.key.id)?;
@@ -36,7 +39,10 @@ impl CommittedConfiguration {
             {
                 return Err("Committed device unique id is invalid or duplicated");
             }
-            if !(2..=65534).contains(&device.endpoint) || device.configuration_version == 0 {
+            if !(2..=self.max_endpoint).contains(&device.endpoint)
+                || !endpoints.insert(device.endpoint)
+                || device.configuration_version == 0
+            {
                 return Err("Committed device identity is invalid");
             }
             if device.label.len() > 32 {
@@ -46,21 +52,15 @@ impl CommittedConfiguration {
                 return Err("Committed device function set is empty");
             }
             let mut ids = BTreeSet::new();
-            let mut own_endpoints = BTreeSet::new();
             for function in &device.functions {
                 validate_text(&function.id)?;
                 if !ids.insert(function.id.as_str())
-                    || !(2..=65534).contains(&function.endpoint)
-                    || !own_endpoints.insert(function.endpoint)
+                    || !(2..=self.max_endpoint).contains(&function.endpoint)
+                    || !endpoints.insert(function.endpoint)
                 {
                     return Err("Committed device function is invalid");
                 }
-                reserve_endpoint(&mut endpoints, function.endpoint, &device.key)?;
             }
-            if own_endpoints.contains(&device.endpoint) {
-                return Err("Committed device endpoint does not match its function topology");
-            }
-            reserve_endpoint(&mut endpoints, device.endpoint, &device.key)?;
             if let Some(native) = &device.native {
                 if native.device().key() != &device.key {
                     return Err("Committed native facts belong to another device");
@@ -77,13 +77,9 @@ impl CommittedConfiguration {
             }
         }
         let mut channel_keys = BTreeSet::new();
-        let mut channel_endpoints = BTreeSet::new();
         for channel in &self.relay_channels {
-            validate_text(&channel.scope.uid)?;
-            validate_text(&channel.scope.home_id)?;
-            if !channel_keys.insert((&channel.scope.uid, &channel.scope.home_id, &channel.key))
-                || !channel_endpoints.insert(channel.endpoint)
-                || !(2..=65534).contains(&channel.endpoint)
+            if self.scope.as_ref() != Some(&channel.scope)
+                || !channel_keys.insert(&channel.key)
                 || channel.configuration_version == 0
                 || channel.label.len() > 32
                 || !uuid::Uuid::parse_str(&channel.unique_id)
@@ -101,23 +97,16 @@ impl CommittedConfiguration {
                 .find(|function| function.id == channel.key.id)
                 .ok_or("Relay function identity is missing")?;
             if channel.endpoint != function.endpoint {
-                if endpoints.contains_key(&channel.endpoint) {
-                    return Err("Committed relay endpoint is duplicated");
-                }
-                reserve_endpoint(&mut endpoints, channel.endpoint, &channel.key.device)?;
+                return Err("Committed relay endpoint differs from its reservation");
             }
-            if self.scope.as_ref() == Some(&channel.scope)
-                && device.native.as_ref().is_some_and(|native| {
-                    native
-                        .device()
-                        .functions()
-                        .iter()
-                        .find(|function| function.id() == channel.key.id)
-                        .is_some_and(|function| {
-                            function.kind() != crate::device::FunctionKind::Relay
-                        })
-                })
-            {
+            if device.native.as_ref().is_some_and(|native| {
+                native
+                    .device()
+                    .functions()
+                    .iter()
+                    .find(|function| function.id() == channel.key.id)
+                    .is_some_and(|function| function.kind() != crate::device::FunctionKind::Relay)
+            }) {
                 return Err("Committed relay function type is invalid");
             }
         }
@@ -144,20 +133,20 @@ impl CommittedConfiguration {
         {
             return Err("Committed source description is missing");
         }
-        for (target, source) in &self.temperature_bindings {
+        for (target, source) in &self.sensor_bindings {
             for (key, is_target) in [(target, true), (source, false)] {
                 validate_text(&key.device.source)?;
                 validate_text(&key.device.id)?;
                 validate_text(&key.id)?;
                 let Some(device) = self.device(&key.device) else {
-                    return Err("Temperature binding device identity is missing");
+                    return Err("Sensor binding device identity is missing");
                 };
                 if !device
                     .functions
                     .iter()
                     .any(|function| function.id == key.id)
                 {
-                    return Err("Temperature binding function identity is missing");
+                    return Err("Sensor binding function identity is missing");
                 }
                 if let Some(native) = &device.native {
                     let function = native
@@ -172,7 +161,7 @@ impl CommittedConfiguration {
                             _ => false,
                         });
                     if !valid {
-                        return Err("Temperature binding function type is invalid");
+                        return Err("Sensor binding function type is invalid");
                     }
                 }
             }
@@ -235,21 +224,6 @@ impl CommittedConfiguration {
             }
         }
         Ok(())
-    }
-}
-
-fn reserve_endpoint(
-    endpoints: &mut BTreeMap<u16, DeviceKey>,
-    endpoint: u16,
-    key: &DeviceKey,
-) -> Result<(), &'static str> {
-    match endpoints.get(&endpoint) {
-        Some(owner) if owner != key => Err("Committed endpoint is duplicated"),
-        Some(_) => Ok(()),
-        None => {
-            endpoints.insert(endpoint, key.clone());
-            Ok(())
-        }
     }
 }
 

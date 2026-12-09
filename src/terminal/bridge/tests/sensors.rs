@@ -289,12 +289,9 @@ fn ambient_status_resolves_source_diagnostics_and_reports_values_outside_matter_
         let sensor = &source.functions()[0];
         let mut configuration = store.devices().load_configuration().unwrap();
         configuration
-            .temperature_bindings
+            .sensor_bindings
             .insert(target.function_key().clone(), sensor.function_key().clone());
-        store
-            .devices()
-            .commit_configuration(&configuration, &[])
-            .unwrap();
+        crate::storage::tests::fixtures::save(&store, &configuration);
         target.set_ambient_temperature_source(Some((
             sensor.function_key().clone(),
             Some(sensor.clone()),

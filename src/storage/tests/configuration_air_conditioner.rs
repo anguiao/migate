@@ -1,4 +1,6 @@
-use super::configuration::{corrupt, fixture, load, next, raw, save, scope};
+use super::configuration::{
+    fixture, load, native_document, next, save, scope, set_native_document,
+};
 use crate::{
     configuration::CommittedConfiguration,
     device::{DeviceKey, PhysicalDevice, Power},
@@ -54,28 +56,19 @@ fn standard_air_conditioner_round_trips_identity_bindings_and_unknown_state() {
         ),
         (None, None, None, None)
     );
-    let valid: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
+    let valid: serde_json::Value = native_document(&store, "ac");
     for (pointer, replacement) in [
         (
-            "/devices/0/native/functions/0/mode/codes",
+            "/functions/0/mode/codes",
             serde_json::json!([0, 0, 2, 3, 4]),
         ),
-        (
-            "/devices/0/native/functions/0/speed/codes",
-            serde_json::json!([0, 1, 2]),
-        ),
-        (
-            "/devices/0/native/functions/0/temperature/step",
-            serde_json::json!(0),
-        ),
-        (
-            "/devices/0/native/functions/0/swing/siid",
-            serde_json::json!(3),
-        ),
+        ("/functions/0/speed/codes", serde_json::json!([0, 1, 2])),
+        ("/functions/0/temperature/step", serde_json::json!(0)),
+        ("/functions/0/swing/siid", serde_json::json!(3)),
     ] {
         let mut invalid = valid.clone();
         *invalid.pointer_mut(pointer).unwrap() = replacement;
-        corrupt(&store, &invalid);
+        set_native_document(&store, "ac", &invalid);
         assert!(store.devices().load_configuration().is_err(), "{pointer}");
     }
 }
@@ -96,8 +89,8 @@ fn mcn04_patch_round_trips_bindings_without_restoring_observations() {
     )
     .configuration;
     save(&store, &planned);
-    let wire: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
-    let patch = &wire["devices"][0]["native"]["functions"][0]["mcn04"];
+    let wire: serde_json::Value = native_document(&store, "ac");
+    let patch = &wire["functions"][0]["mcn04"];
     assert_eq!(
         patch,
         &serde_json::json!({"state":{"siid":8,"piid":7},"range":{"siid":8,"piid":6}})
@@ -135,8 +128,8 @@ fn mcn04_patch_round_trips_bindings_without_restoring_observations() {
         ("range", serde_json::json!({"siid":9,"piid":6})),
     ] {
         let mut invalid = wire.clone();
-        invalid["devices"][0]["native"]["functions"][0]["mcn04"][field] = value;
-        corrupt(&store, &invalid);
+        invalid["functions"][0]["mcn04"][field] = value;
+        set_native_document(&store, "ac", &invalid);
         assert!(store.devices().load_configuration().is_err(), "{field}");
     }
 }
@@ -157,15 +150,18 @@ fn mcn02_direct_profile_is_derived_when_reopening_current_configuration() {
     )
     .configuration;
     save(&store, &planned);
-    let stored = raw(&store);
+    let stored = super::database::native_text(&mut store.connection(), "ac");
     assert!(!stored.contains("lumi.mcn02.legacy-miio"));
     let wire: serde_json::Value = serde_json::from_str(&stored).unwrap();
-    assert!(wire["devices"][0]["native"].get("legacy_profile").is_none());
+    assert!(wire.get("legacy_profile").is_none());
     drop(store);
     let reopened = crate::storage::Store::open(directory.path()).unwrap();
     let restored = load(&reopened);
     assert_eq!(restored, planned);
-    assert_eq!(raw(&reopened), stored);
+    assert_eq!(
+        super::database::native_text(&mut reopened.connection(), "ac"),
+        stored
+    );
     assert_eq!(
         restored.devices[0]
             .native

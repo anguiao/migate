@@ -2,15 +2,39 @@
 
 use super::StorageError;
 use diesel::{prelude::*, sql_query, sql_types::BigInt, sqlite::SqliteConnection};
-use std::path::Path;
+use std::path::{self, Path};
+use url::Url;
 
 /// Current application schema version.
-pub(super) const CURRENT_VERSION: i64 = 13;
+pub(super) const CURRENT_VERSION: i64 = 14;
 
 pub(super) const SCHEMA: &str = include_str!("schema.sql");
+pub(super) const FILE_NAME: &str = "state.db";
+
+pub(super) fn file_url(path: &Path) -> Result<Url, StorageError> {
+    let absolute = path::absolute(path)
+        .map_err(|error| StorageError::new(path, "resolve database path", error))?;
+    Url::from_file_path(absolute)
+        .map_err(|()| StorageError::new(path, "open database", "invalid SQLite file path"))
+}
+
+/// Inspect only the saved format before SQLite can recover a journal or the
+/// caller can change permissions. The format never changes during normal use.
+pub(super) fn validate_file(path: &Path) -> Result<(), StorageError> {
+    let mut url = file_url(path)?;
+    url.query_pairs_mut().append_pair("immutable", "1");
+    let mut db = SqliteConnection::establish(url.as_str()).map_err(|_| {
+        StorageError::new(
+            path,
+            "validate database schema",
+            "Database version cannot be read",
+        )
+    })?;
+    validate(&mut db, path)
+}
 
 /// Accept only the current schema version; reject other formats untouched.
-pub(super) fn validate(connection: &mut SqliteConnection, path: &Path) -> Result<(), StorageError> {
+fn validate(connection: &mut SqliteConnection, path: &Path) -> Result<(), StorageError> {
     #[derive(QueryableByName)]
     struct Version {
         #[diesel(sql_type = BigInt)]
@@ -108,9 +132,98 @@ diesel::table! {
 }
 
 diesel::table! {
-    bridge_configuration (id) {
+    configuration_metadata (id) {
         id -> BigInt,
-        json -> Text,
+        uid -> Nullable<Text>,
+        home_id -> Nullable<Text>,
+        waiting_for_home -> BigInt,
+        root_version -> BigInt,
+        max_endpoint -> BigInt,
+    }
+}
+
+diesel::table! {
+    device_identity (source, device_id) {
+        source -> Text,
+        device_id -> Text,
+        unique_id -> Text,
+        endpoint -> BigInt,
+        label -> Text,
+        configuration_version -> BigInt,
+    }
+}
+
+diesel::table! {
+    function_reservation (source, device_id, function_id) {
+        source -> Text,
+        device_id -> Text,
+        function_id -> Text,
+        endpoint -> BigInt,
+    }
+}
+
+diesel::table! {
+    relay_channel (source, device_id, function_id) {
+        source -> Text,
+        device_id -> Text,
+        function_id -> Text,
+        unique_id -> Text,
+        label -> Text,
+        configuration_version -> BigInt,
+        device_type -> Text,
+        mode -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    device_admission (source, device_id) {
+        source -> Text,
+        device_id -> Text,
+        model -> Text,
+        name -> Nullable<Text>,
+        instance_type -> Text,
+        diagnostic -> Nullable<Text>,
+        instance_json -> Text,
+        native_json -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    light_group (group_did) {
+        group_did -> Text,
+        record_did -> Text,
+        model -> Text,
+        instance_type -> Nullable<Text>,
+        is_physical -> BigInt,
+        active -> BigInt,
+        error -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    light_group_member (group_did, member_did) {
+        group_did -> Text,
+        member_did -> Text,
+    }
+}
+
+diesel::table! {
+    split_device (did) {
+        did -> Text,
+        parent_did -> Text,
+        siid -> BigInt,
+        name -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    sensor_binding (target_source, target_device_id, target_function_id) {
+        target_source -> Text,
+        target_device_id -> Text,
+        target_function_id -> Text,
+        sensor_source -> Text,
+        sensor_device_id -> Text,
+        sensor_function_id -> Text,
     }
 }
 

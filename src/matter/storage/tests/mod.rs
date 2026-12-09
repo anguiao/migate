@@ -46,7 +46,13 @@ fn discarding_subscriptions_preserves_other_protocol_records() {
     let configuration = database.devices().load_configuration().unwrap();
     database
         .devices()
-        .commit_configuration_with_reset(&configuration, &[], Some(subscription_keys()))
+        .commit_configuration(
+            &configuration,
+            &configuration,
+            &Default::default(),
+            &[],
+            Some(subscription_keys()),
+        )
         .unwrap();
     for slot in 0..DEFAULT_MAX_SUBSCRIPTIONS {
         assert!(

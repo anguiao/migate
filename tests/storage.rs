@@ -31,6 +31,20 @@ fn initializes_and_restores_independent_identities() {
         name: String,
     }
 
+    #[derive(QueryableByName)]
+    struct Metadata {
+        #[diesel(sql_type = BigInt)]
+        root_version: i64,
+        #[diesel(sql_type = BigInt)]
+        max_endpoint: i64,
+        #[diesel(sql_type = BigInt)]
+        waiting_for_home: i64,
+        #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+        uid: Option<String>,
+        #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+        home_id: Option<String>,
+    }
+
     let root = tempfile::tempdir().unwrap();
     let empty = root.path().join("empty%3F?cache=private#fragment");
     for dir in [root.path().join("new"), empty.clone()] {
@@ -44,17 +58,21 @@ fn initializes_and_restores_independent_identities() {
                 .get_result::<Version>(&mut db)
                 .unwrap()
                 .user_version,
-            13
+            14
         );
         let identity = store.load_identity().unwrap();
         assert_eq!(identity.bridge_id.len(), 32);
-        assert_eq!(
-            sql_query("SELECT count(*) AS count FROM bridge_configuration")
-                .get_result::<Count>(&mut db)
-                .unwrap()
-                .count,
-            1
-        );
+        let metadata = sql_query(
+            "SELECT root_version, max_endpoint, waiting_for_home, uid, home_id
+             FROM configuration_metadata WHERE id = 1",
+        )
+        .get_result::<Metadata>(&mut db)
+        .unwrap();
+        assert_eq!(metadata.root_version, 1);
+        assert_eq!(metadata.max_endpoint, 1);
+        assert_eq!(metadata.waiting_for_home, 0);
+        assert_eq!(metadata.uid, None);
+        assert_eq!(metadata.home_id, None);
         let columns = sql_query("SELECT name FROM pragma_table_info('identity') ORDER BY cid")
             .load::<Column>(&mut db)
             .unwrap()
@@ -255,7 +273,7 @@ fn uses_final_config_directory_and_reports_io_failure() {
 }
 
 #[test]
-fn unsupported_schema_is_rejected_without_modifying_data_or_permissions() {
+fn schema_13_is_rejected_without_modifying_data_or_permissions() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("data");
     fs::create_dir(&dir).unwrap();
@@ -267,9 +285,9 @@ fn unsupported_schema_is_rejected_without_modifying_data_or_permissions() {
     let path = dir.join("state.db");
     let mut db = open_database(&path);
     db.batch_execute(
-        "PRAGMA user_version = 99;
-         CREATE TABLE marker (value TEXT);
-         INSERT INTO marker VALUES ('keep');",
+        "PRAGMA user_version = 13;
+         CREATE TABLE bridge_configuration (id INTEGER PRIMARY KEY, json TEXT NOT NULL) STRICT;
+         INSERT INTO bridge_configuration VALUES (1, '{\"saved\":true}');",
     )
     .unwrap();
     drop(db);
@@ -290,7 +308,7 @@ fn unsupported_schema_is_rejected_without_modifying_data_or_permissions() {
     );
     // A rejected database must be left byte-for-byte and permission-for-
     // permission untouched: no journal, no chmod, no schema rewrite.
-    assert_eq!(directory_snapshot(&dir), before);
+    assert!(directory_snapshot(&dir) == before);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -302,6 +320,37 @@ fn unsupported_schema_is_rejected_without_modifying_data_or_permissions() {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o644
         );
+    }
+    for existing_lock in [false, true] {
+        if existing_lock {
+            fs::write(dir.join("instance.lock"), b"old lock").unwrap();
+        }
+        let before = directory_snapshot(&dir);
+        for arguments in [&[][..], &["auth", "logout"][..]] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_migate"))
+                .arg("--data-dir")
+                .arg(&dir)
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("Choose a new data directory")
+            );
+            assert!(directory_snapshot(&dir) == before);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                    0o755
+                );
+                assert_eq!(
+                    fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                    0o644
+                );
+            }
+        }
     }
 }
 

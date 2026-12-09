@@ -28,10 +28,7 @@ fn previously_unsupported_cached_source_can_gain_its_first_function_on_startup()
     previous.descriptions[0].name = Some("Cached outlet name".into());
     previous.descriptions[0].diagnostic =
         Some("previous rules did not recognize this source".into());
-    rig.store
-        .devices()
-        .commit_configuration(&previous, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(&rig.store, &previous);
     let (restored, _) = rig.reopen_adapter();
     let app = crate::app::App::open(restored.source_handle(), rig.store.clone());
     assert_eq!(app.matter_configuration().entries.len(), 1);
@@ -329,10 +326,7 @@ fn startup_reparses_cached_source_before_committing_new_capabilities() {
         "../../../../tests/fixtures/miot/miaomiaoce-t6.json"
     ))
     .unwrap();
-    rig.store
-        .devices()
-        .commit_configuration(&before, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(&rig.store, &before);
     let (restored, _) = rig.reopen_adapter();
     let identity = before.device(&key).unwrap();
     assert!(
@@ -396,10 +390,7 @@ fn failed_startup_recomputation_keeps_committed_bindings_and_revocation_overlay(
         .find(|device| device.key == key)
         .unwrap()
         .native = Some(sensor_native_without_battery("sensor").native);
-    rig.store
-        .devices()
-        .commit_configuration(&before, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(&rig.store, &before);
     rig.store
         .devices()
         .record_revocations(&[crate::configuration::Revocation {
@@ -436,7 +427,7 @@ fn failed_startup_recomputation_keeps_committed_bindings_and_revocation_overlay(
             .is_none()
     );
     let mut db = open_database(rig.store.path());
-    db.batch_execute("CREATE TRIGGER fail_startup BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+    db.batch_execute("CREATE TRIGGER fail_startup BEFORE UPDATE ON device_admission BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
     let prepared = app.prepare(plan);
     assert!(app.apply(prepared).is_err());
     assert_eq!(rig.store.devices().load_configuration().unwrap(), before);
@@ -482,11 +473,12 @@ fn restored_topology_is_the_selected_scope_and_published_intersection() {
     let mut kept_record = identity(&kept.physical_description("saved name"), 2);
     kept_record.native = Some(kept.native);
     let configuration = crate::configuration::CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope(&tls.credentials.uid)),
         root_version: 1,
+        max_endpoint: 11,
         descriptions: vec![kept.raw],
         devices: vec![
             kept_record,
@@ -496,10 +488,7 @@ fn restored_topology_is_the_selected_scope_and_published_intersection() {
         ],
         groups: Vec::new(),
     };
-    store
-        .devices()
-        .commit_configuration(&configuration, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(&store, &configuration);
     let (base, requests) = dynamic_mock_server(1, |_| MockResponse::json(503, "{}"));
     let cloud = CloudClient::for_test(&base, Duration::from_secs(1)).unwrap();
     let (_events, receiver) = flume::unbounded();
@@ -524,10 +513,7 @@ fn restored_topology_is_the_selected_scope_and_published_intersection() {
     drop(source);
     let mut foreign_scope = configuration;
     foreign_scope.scope = Some(scope("foreign-account"));
-    store
-        .devices()
-        .commit_configuration(&foreign_scope, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(&store, &foreign_scope);
     let (_events, receiver) = flume::unbounded();
     let (discovery, _driver) = Discovery::with_events(receiver);
     let (foreign, ready) = XiaomiAdapter::new(store, cloud, discovery).unwrap();
@@ -561,10 +547,7 @@ fn cached_sources_are_not_classified_as_groups_by_names_or_models() {
         state.devices.push(device);
         groups.push(group);
     }
-    rig.store
-        .devices()
-        .commit_configuration(&state, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(&rig.store, &state);
     {
         let (source, ready) = rig.reopen_adapter();
         block_on(poll_once(ready.wait())).unwrap().unwrap();
@@ -712,7 +695,7 @@ fn invalid_certificate_keeps_account_and_topology_while_corrupt_topology_fails()
                 .unwrap();
         } else {
             database
-                .batch_execute("UPDATE bridge_configuration SET json=json_set(json, '$.devices[0].native.functions', json('[]'))")
+                .batch_execute("UPDATE device_admission SET native_json=json_set(native_json, '$.functions', json('[]'))")
                 .unwrap();
         }
         drop(database);

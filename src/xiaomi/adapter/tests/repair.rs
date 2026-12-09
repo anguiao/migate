@@ -541,7 +541,7 @@ fn repaired_group_downgrade_after_commit_and_failed_save_keeps_old_plan() {
         // A failed save keeps the committed repair plan.
         let mut db = open_database(c.store.path());
         db.batch_execute(
-            "CREATE TRIGGER fail_config BEFORE UPDATE ON bridge_configuration
+            "CREATE TRIGGER fail_config BEFORE UPDATE ON device_admission
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
         .unwrap();

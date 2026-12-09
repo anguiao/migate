@@ -42,10 +42,7 @@ pub(super) fn add_device(store: &Store, description: &PhysicalDeviceDescription)
     device.native = Some(native.native);
     configuration.devices.push(device);
     configuration.scope = Some(crate::storage::tests::fixtures::scope());
-    store
-        .devices()
-        .commit_configuration(&configuration, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(store, &configuration);
 }
 
 pub(super) fn rename(store: &Store, key: &DeviceKey, label: &str) {
@@ -56,10 +53,7 @@ pub(super) fn rename(store: &Store, key: &DeviceKey, label: &str) {
         .find(|device| &device.key == key)
         .unwrap()
         .label = label.into();
-    store
-        .devices()
-        .commit_configuration(&configuration, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(store, &configuration);
 }
 
 pub(super) fn saved_description(store: &Store, key: &DeviceKey) -> PhysicalDeviceDescription {

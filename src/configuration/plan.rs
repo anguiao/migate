@@ -27,9 +27,22 @@ pub(crate) fn plan<Shape: PartialEq>(
     let Some(scope) = facts.scope else {
         return Err(PlanError::InvalidInput("The current home scope is missing"));
     };
-    facts
+    let same_scope = current.scope.as_ref() == Some(&scope);
+    let retained_admissions = current
+        .descriptions
+        .iter()
+        .map(|raw| &raw.key)
+        .collect::<BTreeSet<_>>();
+    facts.devices.retain(|device| {
+        let key = &device.description.raw.key;
+        device.fresh || (same_scope && retained_admissions.contains(key) && !revoked.contains(key))
+    });
+    let confirmed_admissions = facts
         .devices
-        .retain(|device| !revoked.contains(&device.description.raw.key) || device.fresh);
+        .iter()
+        .filter(|device| device.fresh)
+        .map(|device| device.description.raw.key.clone())
+        .collect();
     // Equivalent directory reordering must not change the committed configuration.
     facts
         .devices
@@ -45,23 +58,13 @@ pub(crate) fn plan<Shape: PartialEq>(
     let mut identities = current
         .devices
         .iter()
+        .filter(|_| same_scope)
         .cloned()
         .map(|device| (device.key.clone(), device))
         .collect::<BTreeMap<_, _>>();
-    let mut reserved = BTreeSet::new();
-    for device in identities.values() {
-        reserved.insert(device.endpoint);
-        for function in &device.functions {
-            reserved.insert(function.endpoint);
-        }
-    }
-    reserved.extend(
-        current
-            .relay_channels
-            .iter()
-            .map(|channel| channel.endpoint),
-    );
-    let mut allocator = Allocator::new(reserved);
+    let mut allocator = Allocator {
+        max_endpoint: current.max_endpoint,
+    };
     let clear_revocations = facts
         .devices
         .iter()
@@ -133,12 +136,14 @@ pub(crate) fn plan<Shape: PartialEq>(
     }
     next_devices.sort_by(|a, b| a.key.cmp(&b.key));
 
-    let temperature_bindings = if current.scope.as_ref() == Some(&scope) {
-        current.temperature_bindings.clone()
+    let (sensor_bindings, mut relay_channels) = if same_scope {
+        (
+            current.sensor_bindings.clone(),
+            current.relay_channels.clone(),
+        )
     } else {
-        BTreeMap::new()
+        (BTreeMap::new(), Vec::new())
     };
-    let mut relay_channels = current.relay_channels.clone();
     for device in &next_devices {
         let Some(native) = &device.native else {
             continue;
@@ -160,20 +165,12 @@ pub(crate) fn plan<Shape: PartialEq>(
                 }
                 continue;
             }
-            let reserved_endpoint = device
+            let endpoint = device
                 .functions
                 .iter()
                 .find(|item| item.id == key.id)
                 .unwrap()
                 .endpoint;
-            let endpoint = if relay_channels
-                .iter()
-                .any(|channel| channel.endpoint == reserved_endpoint)
-            {
-                allocator.allocate(&device.key)?
-            } else {
-                reserved_endpoint
-            };
             let (panel_label, multi_key) = panel.get_or_insert_with(|| {
                 let raw = descriptions
                     .iter()
@@ -215,19 +212,24 @@ pub(crate) fn plan<Shape: PartialEq>(
             });
         }
     }
+    relay_channels.sort_by(|a, b| a.key.cmp(&b.key));
     let mut configuration = CommittedConfiguration {
         scope: Some(scope),
         root_version: current.root_version,
+        max_endpoint: allocator.max_endpoint,
         devices: next_devices,
         descriptions,
         groups: facts.relations,
         split_devices: facts.split_devices,
         relay_channels,
-        temperature_bindings,
+        sensor_bindings,
     };
     let derived = configuration.derive();
-    let mut root_changed = (current.scope != configuration.scope
-        && (!current_derived.published_relays.is_empty() || !derived.published_relays.is_empty()))
+    let mut root_changed = (!same_scope
+        && (!current_derived.published.is_empty()
+            || !derived.published.is_empty()
+            || !current_derived.published_relays.is_empty()
+            || !derived.published_relays.is_empty()))
         || current_derived.published != derived.published
         || current_derived.published_relays != derived.published_relays;
     for channel in &mut configuration.relay_channels {
@@ -251,7 +253,7 @@ pub(crate) fn plan<Shape: PartialEq>(
         }
     }
     for device in &mut configuration.devices {
-        if current.device(&device.key).is_none() {
+        if !same_scope || current.device(&device.key).is_none() {
             continue;
         }
         let old_pub = current_derived.published.contains(&device.key);
@@ -301,12 +303,12 @@ pub(crate) fn plan<Shape: PartialEq>(
         &derived,
         &configuration,
         &clear_revocations,
-        current.scope != configuration.scope,
+        !same_scope,
     );
     let instances_changed = operations
         .iter()
         .any(|operation| !matches!(operation.kind, OperationKind::Reused));
-    let rebuild = current.scope != configuration.scope
+    let rebuild = !same_scope
         || current_derived.published != derived.published
         || current_derived.published_relays != derived.published_relays
         || current_derived.rules != derived.rules
@@ -316,6 +318,7 @@ pub(crate) fn plan<Shape: PartialEq>(
         configuration,
         derived: std::rc::Rc::new(derived),
         operations,
+        confirmed_admissions,
         clear_revocations,
         rebuild,
         changed,
@@ -392,23 +395,15 @@ fn operations(
 }
 
 struct Allocator {
-    next: u16,
+    max_endpoint: u16,
 }
 
 impl Allocator {
-    fn new(reserved: BTreeSet<u16>) -> Self {
-        let next = reserved.iter().next_back().copied().unwrap_or(1);
-        Self {
-            next: next.saturating_add(1),
-        }
-    }
-
     fn allocate(&mut self, key: &DeviceKey) -> Result<u16, PlanError> {
-        let endpoint = self.next;
-        if endpoint > 65534 {
+        if self.max_endpoint >= 65534 {
             return Err(PlanError::EndpointExhausted { key: key.clone() });
         }
-        self.next = endpoint.saturating_add(1);
-        Ok(endpoint)
+        self.max_endpoint += 1;
+        Ok(self.max_endpoint)
     }
 }

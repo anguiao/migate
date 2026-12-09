@@ -121,7 +121,7 @@ fn failed_preparation_reuses_only_the_latest_member_temperature_shape() {
         let subscription_key = rs_matter::persist::PERSISTENT_SUBSCRIPTIONS_START;
         c.store.matter().put(subscription_key, &[1, 2, 3]).unwrap();
         db.batch_execute(
-            "CREATE TRIGGER fail_config BEFORE UPDATE ON bridge_configuration
+            "CREATE TRIGGER fail_config BEFORE UPDATE ON device_admission
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
         .unwrap();

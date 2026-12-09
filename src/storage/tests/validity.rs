@@ -3,32 +3,20 @@
 //! load without being repaired.
 
 use super::{
-    database::{configuration_json, overwrite_configuration_json},
-    fixtures::{native, planned},
+    configuration::{
+        assert_corruption_preserved, native_document, set_native_document,
+        set_native_with_matching_metadata,
+    },
+    database::open_database,
+    fixtures::{native, planned, save},
 };
 use crate::storage::Store;
+use diesel::connection::SimpleConnection;
 use serde_json::{Value, json};
 
 const OUTLET: &str = include_str!("../../../tests/fixtures/miot/outlet.json");
 const MULTI: &str = include_str!("../../../tests/fixtures/miot/cuco-cp7pd.json");
 const CEILING: &str = include_str!("../../../tests/fixtures/miot/xiaomi-light-ceil04.json");
-
-fn stored(store: &Store) -> Value {
-    serde_json::from_str(&configuration_json(&mut store.connection())).unwrap()
-}
-
-fn overwrite(store: &Store, value: &Value) {
-    overwrite_configuration_json(&mut store.connection(), value.to_string());
-}
-
-fn index_of(value: &Value, id: &str) -> usize {
-    value["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|device| device["device_id"] == id)
-        .unwrap()
-}
 
 fn outlet(store: &Store) {
     planned(
@@ -65,19 +53,18 @@ fn stored_core_function_must_belong_to_its_own_device() {
     let store = Store::open(dir.path()).unwrap();
     outlet_and_light(&store);
     let valid = store.devices().load_configuration().unwrap();
-    let mut changed = stored(&store);
-    let outlet = index_of(&changed, "outlet");
-    let light = index_of(&changed, "light");
-    let light_id = changed["devices"][light]["native"]["functions"][0]["id"].clone();
+    let mut outlet = native_document(&store, "outlet");
+    let light = native_document(&store, "light");
+    let light_id = light["functions"][0]["id"].clone();
     assert_eq!(light_id, "light:2");
-    let original = changed["devices"][outlet]["native"]["recognition"]["core"][0].clone();
+    let original = outlet["recognition"]["core"][0].clone();
     assert_eq!(original, "outlet:2");
-    changed["devices"][outlet]["native"]["recognition"]["core"][0] = light_id;
-    overwrite(&store, &changed);
+    outlet["recognition"]["core"][0] = light_id;
+    set_native_document(&store, "outlet", &outlet);
     assert!(store.devices().load_configuration().is_err());
 
-    changed["devices"][outlet]["native"]["recognition"]["core"][0] = original;
-    overwrite(&store, &changed);
+    outlet["recognition"]["core"][0] = original;
+    set_native_document(&store, "outlet", &outlet);
     assert_eq!(store.devices().load_configuration().unwrap(), valid);
 }
 
@@ -93,32 +80,21 @@ fn stored_cp7pd_needs_its_exact_type_trigger_and_channel_bindings() {
             serde_json::from_str(MULTI).unwrap(),
         )],
     );
-    let valid = stored(&store);
+    let valid = native_document(&store, "multi");
     assert!(store.devices().load_configuration().is_ok());
-    assert_eq!(
-        valid["devices"][0]["native"]["functions"][0]["id"],
-        "outlet:3"
-    );
+    assert_eq!(valid["functions"][0]["id"], "outlet:3");
     for (pointer, value) in [
-        ("/devices/0/native/model", json!("vendor.plug")),
+        ("/model", json!("vendor.plug")),
         (
-            "/devices/0/native/instance_type",
+            "/instance_type",
             json!("urn:miot-spec-v2:device:outlet:0000A002:test-v1:1"),
         ),
-        ("/devices/0/native/refresh_trigger", Value::Null),
-        ("/devices/0/native/functions/0/power/piid", json!(2)),
+        ("/refresh_trigger", Value::Null),
+        ("/functions/0/power/piid", json!(2)),
     ] {
         let mut changed = valid.clone();
-        if let Some(field @ ("model" | "instance_type")) =
-            pointer.strip_prefix("/devices/0/native/")
-        {
-            changed["descriptions"][0][field] = value.clone();
-            if field == "instance_type" {
-                changed["descriptions"][0]["instance"]["type"] = value.clone();
-            }
-        }
         *changed.pointer_mut(pointer).unwrap() = value;
-        overwrite(&store, &changed);
+        set_native_with_matching_metadata(&store, "multi", &changed);
         assert!(
             store.devices().load_configuration().is_err(),
             "{pointer} must fail"
@@ -143,7 +119,7 @@ fn cp7pd_channel_validity_does_not_depend_on_diagnostic_text() {
     let original = native("multi", "cuco.plug.cp7pd", instance);
     assert!(original.device().refresh_trigger().is_none());
     planned(&store, vec![original.clone()]);
-    let saved = stored(&store);
+    let saved = native_document(&store, "multi");
 
     for diagnostics in [
         vec![],
@@ -153,9 +129,8 @@ fn cp7pd_channel_validity_does_not_depend_on_diagnostic_text() {
         }],
     ] {
         let mut encoded = saved.clone();
-        encoded["devices"][0]["native"]["recognition"]["diagnostics"] =
-            serde_json::to_value(&diagnostics).unwrap();
-        overwrite(&store, &encoded);
+        encoded["recognition"]["diagnostics"] = serde_json::to_value(&diagnostics).unwrap();
+        set_native_document(&store, "multi", &encoded);
         let loaded = store
             .devices()
             .load_configuration()
@@ -171,45 +146,28 @@ fn cp7pd_channel_validity_does_not_depend_on_diagnostic_text() {
         );
     }
     let mut encoded = saved;
-    encoded["devices"][0]["native"]["recognition"]["diagnostics"] = json!([]);
-    encoded["devices"][0]["native"]["recognition"]["patches"]
+    encoded["recognition"]["diagnostics"] = json!([]);
+    encoded["recognition"]["patches"]
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"cuco.cp7pd.refresh", "target":"outlet:3", "stage":"feedback"}));
-    overwrite(&store, &encoded);
+    set_native_document(&store, "multi", &encoded);
     assert!(store.devices().load_configuration().is_err());
 }
 
 #[test]
-fn missing_required_fields_are_rejected() {
+fn missing_required_native_fields_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    outlet_and_light(&store);
-    let valid = stored(&store);
-    for pointer in [
-        "/scope",
-        "/descriptions/0/name",
-        "/root_version",
-        "/devices",
-        "/groups",
-        "/split_devices",
-        "/devices/0/native",
-        "/devices/0/functions",
-        "/devices/0/native/recognition",
-        "/devices/0/unique_id",
-    ] {
+    outlet(&store);
+    let valid = native_document(&store, "outlet");
+    for field in ["functions", "recognition", "model", "instance_type"] {
         let mut changed = valid.clone();
-        let (parent, field) = pointer.rsplit_once('/').unwrap();
-        let parent = if parent.is_empty() {
-            &mut changed
-        } else {
-            changed.pointer_mut(parent).unwrap()
-        };
-        parent.as_object_mut().unwrap().remove(field);
-        overwrite(&store, &changed);
+        changed.as_object_mut().unwrap().remove(field);
+        set_native_document(&store, "outlet", &changed);
         assert!(
             store.devices().load_configuration().is_err(),
-            "missing {pointer} must fail"
+            "missing {field} must fail"
         );
     }
 }
@@ -218,35 +176,30 @@ fn missing_required_fields_are_rejected() {
 fn stored_split_records_require_valid_unique_aliases_and_channels() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    outlet_and_light(&store);
-    let valid = stored(&store);
-    for splits in [
-        json!([{"did":"a","parent_did":"panel","siid":0,"name":"Left"}]),
-        json!([{"did":"panel","parent_did":"panel","siid":2,"name":"Left"}]),
-        json!([{"did":"a","parent_did":"panel","siid":2,"name":" "}]),
-        json!([{"did":"a","parent_did":"panel","siid":2,"name":null}, {"did":"a","parent_did":"panel","siid":3,"name":null}]),
-        json!([{"did":"a","parent_did":"panel","siid":2,"name":null}, {"did":"b","parent_did":"panel","siid":2,"name":null}]),
+    outlet(&store);
+    let mut db = open_database(store.path());
+    db.batch_execute("INSERT INTO split_device VALUES ('a', 'panel', 2, 'Left')")
+        .unwrap();
+
+    for sql in [
+        "INSERT INTO split_device VALUES ('zero', 'panel', 0, 'Left')",
+        "INSERT INTO split_device VALUES ('panel', 'panel', 2, 'Left')",
+        "INSERT INTO split_device VALUES ('a', 'panel', 3, NULL)",
+        "INSERT INTO split_device VALUES ('b', 'panel', 2, NULL)",
     ] {
-        let mut changed = valid.clone();
-        changed["split_devices"] = splits;
-        overwrite(&store, &changed);
-        assert!(store.devices().load_configuration().is_err());
+        assert!(db.batch_execute(sql).is_err(), "{sql}");
     }
+    assert!(store.devices().load_configuration().is_ok());
+    assert_corruption_preserved(&store, "UPDATE split_device SET name = ' '");
 }
 
 #[test]
-fn unknown_fields_are_rejected_in_configuration_scope_device_native_and_function_records() {
+fn unknown_fields_are_rejected_in_native_and_function_documents() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    outlet_and_light(&store);
-    let valid = stored(&store);
-    for pointer in [
-        "",
-        "/scope",
-        "/devices/0",
-        "/devices/0/native",
-        "/devices/0/native/functions/0",
-    ] {
+    outlet(&store);
+    let valid = native_document(&store, "outlet");
+    for pointer in ["", "/functions/0"] {
         let mut changed = valid.clone();
         changed
             .pointer_mut(pointer)
@@ -254,7 +207,7 @@ fn unknown_fields_are_rejected_in_configuration_scope_device_native_and_function
             .as_object_mut()
             .unwrap()
             .insert("unexpected".into(), Value::Bool(true));
-        overwrite(&store, &changed);
+        set_native_document(&store, "outlet", &changed);
         assert!(
             store.devices().load_configuration().is_err(),
             "unknown field at {pointer} must fail"
@@ -263,34 +216,27 @@ fn unknown_fields_are_rejected_in_configuration_scope_device_native_and_function
 }
 
 #[test]
-fn duplicated_identity_and_endpoint_are_rejected() {
+fn identity_keys_unique_ids_and_endpoints_are_enforced() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     outlet_and_light(&store);
-    let valid = stored(&store);
-    let mut changed = valid.clone();
-    changed["devices"]
-        .as_array_mut()
-        .unwrap()
-        .push(valid["devices"][0].clone());
-    overwrite(&store, &changed);
-    assert!(store.devices().load_configuration().is_err());
-
-    let mut changed = valid.clone();
-    let endpoint = changed["devices"][0]["endpoint"].clone();
-    changed["devices"][1]["endpoint"] = endpoint;
-    overwrite(&store, &changed);
-    assert!(store.devices().load_configuration().is_err());
-
-    let mut changed = valid.clone();
-    let unique_id = changed["devices"][0]["unique_id"].clone();
-    changed["devices"][1]["unique_id"] = unique_id;
-    overwrite(&store, &changed);
-    assert!(store.devices().load_configuration().is_err());
+    let mut db = open_database(store.path());
+    for sql in [
+        "INSERT INTO device_identity SELECT * FROM device_identity WHERE device_id = 'light'",
+        "UPDATE device_identity SET endpoint = (SELECT endpoint FROM device_identity WHERE device_id = 'light')
+          WHERE device_id = 'outlet'",
+        "UPDATE device_identity SET unique_id = (SELECT unique_id FROM device_identity WHERE device_id = 'light')
+          WHERE device_id = 'outlet'",
+        "UPDATE function_reservation SET endpoint = (SELECT endpoint FROM function_reservation WHERE device_id = 'light')
+          WHERE device_id = 'outlet'",
+    ] {
+        assert!(db.batch_execute(sql).is_err(), "{sql}");
+    }
+    assert!(store.devices().load_configuration().is_ok());
 }
 
 #[test]
-fn duplicated_group_members_are_rejected() {
+fn duplicated_and_orphaned_group_members_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     outlet(&store);
@@ -307,17 +253,17 @@ fn duplicated_group_members_are_rejected() {
             error: None,
             members: vec!["outlet".into()],
         });
-    store
-        .devices()
-        .commit_configuration(&configuration, &[])
-        .unwrap();
+    save(&store, &configuration);
+    let mut db = open_database(store.path());
+    assert!(
+        db.batch_execute("INSERT INTO light_group_member VALUES ('group-1', 'outlet')")
+            .is_err()
+    );
     assert!(store.devices().load_configuration().is_ok());
-    // A stored duplicate member is rejected at the load boundary rather than
-    // silently collapsed.
-    let mut encoded = stored(&store);
-    encoded["groups"][0]["members"] = serde_json::json!(["outlet", "outlet"]);
-    overwrite(&store, &encoded);
-    assert!(store.devices().load_configuration().is_err());
+    assert_corruption_preserved(
+        &store,
+        "UPDATE light_group_member SET group_did = 'missing'",
+    );
 }
 
 #[test]
@@ -325,25 +271,15 @@ fn invalid_tagged_profiles_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     outlet_and_light(&store);
-    let valid = stored(&store);
-    let index = index_of(&valid, "light");
+    let valid = native_document(&store, "light");
     for (pointer, value) in [
-        (
-            format!("/devices/{index}/native/functions/0/lighting/profile"),
-            json!("unknown"),
-        ),
-        (
-            format!("/devices/{index}/native/functions/0/lighting/temperature"),
-            Value::Null,
-        ),
-        (
-            format!("/devices/{index}/native/functions/0/lighting/brightness/step"),
-            json!(0),
-        ),
+        ("/functions/0/lighting/profile", json!("unknown")),
+        ("/functions/0/lighting/temperature", Value::Null),
+        ("/functions/0/lighting/brightness/step", json!(0)),
     ] {
         let mut changed = valid.clone();
-        *changed.pointer_mut(&pointer).unwrap() = value;
-        overwrite(&store, &changed);
+        *changed.pointer_mut(pointer).unwrap() = value;
+        set_native_document(&store, "light", &changed);
         assert!(
             store.devices().load_configuration().is_err(),
             "{pointer} must fail"
@@ -356,14 +292,14 @@ fn stored_source_keys_must_match_their_real_bindings_without_rewriting() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     outlet(&store);
-    let valid = stored(&store);
+    let valid = native_document(&store, "outlet");
     for id in ["main", "outlet:9"] {
         let mut changed = valid.clone();
-        changed["devices"][0]["functions"][0]["id"] = json!(id);
-        changed["devices"][0]["native"]["functions"][0]["id"] = json!(id);
-        changed["devices"][0]["native"]["recognition"]["core"][0] = json!(id);
-        overwrite(&store, &changed);
-        assert!(store.devices().load_configuration().is_err(), "{id}");
-        assert_eq!(stored(&store), changed);
+        changed["functions"][0]["id"] = json!(id);
+        changed["recognition"]["core"][0] = json!(id);
+        set_native_document(&store, "outlet", &changed);
+        let sql = format!("UPDATE function_reservation SET function_id = '{id}'");
+        assert_corruption_preserved(&store, &sql);
+        assert_eq!(native_document(&store, "outlet"), changed);
     }
 }

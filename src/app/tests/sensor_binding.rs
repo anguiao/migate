@@ -3,14 +3,14 @@ use crate::storage::tests::database::open_database;
 use crate::{
     app::App,
     device::{
-        DeviceKey, FunctionDescription, FunctionKind, MeasurementRange, PhysicalDeviceDescription,
-        TemperatureGrid,
+        DeviceKey, FunctionDescription, FunctionKey, FunctionKind, MeasurementRange,
+        PhysicalDeviceDescription, TemperatureGrid,
     },
     storage::{Store, tests::fixtures},
     terminal::bridge::Context,
     xiaomi::{adapter::tests::app_source::AppSource, capability::tests::model_fixture::native_for},
 };
-use diesel::connection::SimpleConnection;
+use diesel::{connection::SimpleConnection, prelude::*, sql_query, sql_types::Text};
 use futures_lite::future::block_on;
 use std::rc::Rc;
 
@@ -77,6 +77,57 @@ fn setup_with_sensor_range(store: &Store, sensor_range: MeasurementRange) -> App
     let source = AppSource::new(store, None);
     source.confirm_all();
     source
+}
+
+#[test]
+fn changing_a_temperature_binding_updates_only_its_target_row() {
+    #[derive(QueryableByName)]
+    struct Written {
+        #[diesel(sql_type = Text)]
+        target: String,
+        #[diesel(sql_type = Text)]
+        sensor: String,
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let source = setup(&store);
+    let app = App::open(source.handle, store.clone());
+    let target = FunctionKey::new(DeviceKey::new("xiaomi", "ac"), "air-conditioner:3");
+    let other = FunctionKey::new(DeviceKey::new("xiaomi", "ac2"), "air-conditioner:3");
+    let sensor = FunctionKey::new(DeviceKey::new("xiaomi", "sensor"), "temperature:3:1001");
+    let replacement = FunctionKey::new(DeviceKey::new("xiaomi", "sensor2"), "temperature:3:1001");
+    assert!(app.bind_sensor(target.clone(), sensor.clone()).unwrap());
+    assert!(app.bind_sensor(other.clone(), sensor.clone()).unwrap());
+
+    let mut db = open_database(store.path());
+    db.batch_execute(
+        "CREATE TABLE writes (target TEXT NOT NULL, sensor TEXT NOT NULL) STRICT;
+         CREATE TRIGGER audit_binding AFTER UPDATE ON sensor_binding
+           BEGIN INSERT INTO writes VALUES (NEW.target_device_id, NEW.sensor_device_id); END;
+         CREATE TRIGGER reject_binding_insert BEFORE INSERT ON sensor_binding
+           BEGIN SELECT RAISE(ABORT, 'new binding'); END;
+         CREATE TRIGGER reject_binding_delete BEFORE DELETE ON sensor_binding
+           BEGIN SELECT RAISE(ABORT, 'deleted binding'); END;
+         CREATE TRIGGER reject_description BEFORE UPDATE ON device_admission
+           BEGIN SELECT RAISE(ABORT, 'description rewrite'); END;
+         CREATE TRIGGER reject_metadata BEFORE UPDATE ON configuration_metadata
+           BEGIN SELECT RAISE(ABORT, 'metadata rewrite'); END;",
+    )
+    .unwrap();
+    assert!(
+        app.bind_sensor(target.clone(), replacement.clone())
+            .unwrap()
+    );
+    let rows = sql_query("SELECT target, sensor FROM writes")
+        .load::<Written>(&mut db)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].target, "ac");
+    assert_eq!(rows[0].sensor, "sensor2");
+    let saved = store.devices().load_configuration().unwrap();
+    assert_eq!(saved.sensor_bindings[&target], replacement);
+    assert_eq!(saved.sensor_bindings[&other], sensor);
 }
 
 #[test]
@@ -284,7 +335,8 @@ fn validation_multiple_targets_and_failed_saves_preserve_existing_projections() 
         source.allow("sensor2");
         // A failed write leaves the old relation live; repeated same-source binding is a no-op.
         open_database(store.path()).batch_execute(
-            "CREATE TRIGGER reject_binding AFTER UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected binding failure'); END;"
+            "CREATE TRIGGER reject_binding AFTER UPDATE ON sensor_binding BEGIN SELECT RAISE(ABORT, 'injected binding failure'); END;
+             CREATE TRIGGER reject_unbinding AFTER DELETE ON sensor_binding BEGIN SELECT RAISE(ABORT, 'injected unbinding failure'); END;"
         ).unwrap();
         let before = app.current();
         let committed = app.committed.listen();
@@ -384,7 +436,7 @@ fn replacing_a_temperature_source_restores_its_binding_on_readmission() {
         );
         source.remove("sensor2");
         let plan = app.plan().unwrap().unwrap();
-        assert_eq!(plan.configuration.temperature_bindings.len(), 1);
+        assert_eq!(plan.configuration.sensor_bindings.len(), 1);
         app.apply(app.prepare(plan)).unwrap();
         let output = run(&terminal, "status ac").await;
         assert!(
@@ -418,7 +470,7 @@ fn replacing_a_temperature_source_restores_its_binding_on_readmission() {
                 .contains("unbound")
         );
         open_database(store.path()).batch_execute(
-            "CREATE TRIGGER reject_repeat AFTER UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'unexpected write'); END;"
+            "CREATE TRIGGER reject_repeat AFTER DELETE ON sensor_binding BEGIN SELECT RAISE(ABORT, 'unexpected write'); END;"
         ).unwrap();
         assert!(
             run(&terminal, "unbind-sensor ac air-conditioner:3")
@@ -511,15 +563,15 @@ fn bindings_survive_restart_and_directory_changes_but_not_a_scope_change() {
         )
         .await;
         let saved = store.devices().load_configuration().unwrap();
-        let target = saved.temperature_bindings.keys().next().unwrap().clone();
+        let target = saved.sensor_bindings.keys().next().unwrap().clone();
         let identity = saved.device(&target.device).unwrap().clone();
         source.directory_name(&DeviceKey::new("xiaomi", "sensor"), "New name");
         let plan = app.plan().unwrap().unwrap();
         assert!(!plan.rebuild);
         app.apply(app.prepare(plan)).unwrap();
         assert_eq!(
-            app.current().configuration.temperature_bindings,
-            saved.temperature_bindings
+            app.current().configuration.sensor_bindings,
+            saved.sensor_bindings
         );
         assert_eq!(
             app.current().configuration.device(&target.device).unwrap(),
@@ -555,7 +607,7 @@ fn bindings_survive_restart_and_directory_changes_but_not_a_scope_change() {
         ] {
             source.scope(scope);
             let plan = app.plan().unwrap().unwrap();
-            assert!(plan.configuration.temperature_bindings.is_empty());
+            assert!(plan.configuration.sensor_bindings.is_empty());
         }
     });
 }

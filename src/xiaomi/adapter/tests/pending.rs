@@ -57,10 +57,7 @@ fn version_exhausted_rig() -> Rig {
     let mut configuration = rig.store.devices().load_configuration().unwrap();
     configuration.devices[0].configuration_version = u32::MAX;
     configuration.devices[0].label = "Saved outlet name".into();
-    rig.store
-        .devices()
-        .commit_configuration(&configuration, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(&rig.store, &configuration);
     let (source, ready) = rig.reopen_adapter();
     rig.source = source;
     rig.ready = ready;
@@ -420,7 +417,7 @@ fn pending_removed_device_version_overflow_survives_without_a_slot_until_readmis
 }
 
 #[test]
-fn pending_version_overflow_does_not_disclose_the_previous_home_name() {
+fn a_new_home_scope_ignores_the_previous_homes_exhausted_device_version() {
     let rig = version_exhausted_rig();
     let source = rig.source.source_handle();
     let app = crate::app::App::open(source, rig.store.clone());
@@ -439,14 +436,11 @@ fn pending_version_overflow_does_not_disclose_the_previous_home_name() {
         &BTreeSet::new(),
     );
     assert!(rig.source.context.diagnostics().pending.is_empty());
-    assert!(app.plan().is_err());
+    let plan = app.plan().unwrap().unwrap();
+    assert!(plan.configuration.devices.is_empty());
+    app.apply(app.prepare(plan)).unwrap();
     let status = rig.source.context.diagnostics();
-    assert_eq!(pending(&status, "one").name, "one");
-    assert_reasons(
-        &status,
-        "one",
-        &["Device configuration version is exhausted for one"],
-    );
+    assert!(status.pending.is_empty());
     assert!(status.devices.is_empty());
     assert!(rig.source.context.directory.borrow().devices.is_empty());
 }

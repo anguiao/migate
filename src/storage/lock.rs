@@ -1,4 +1,4 @@
-use super::{StorageError, directory::prepare_directory};
+use super::{StorageError, directory::prepare_directory, schema};
 use std::{
     fs::{File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
@@ -26,8 +26,14 @@ impl InstanceLock {
     }
 
     pub fn try_acquire(directory: &Path) -> Result<Option<Self>, StorageError> {
-        prepare_directory(directory)?;
         let path = directory.join(FILE_NAME);
+        let existing = path
+            .try_exists()
+            .map_err(|error| StorageError::new(&path, "locate instance lock", error))?;
+        if !existing {
+            validate_database(directory)?;
+            prepare_directory(directory)?;
+        }
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -39,10 +45,16 @@ impl InstanceLock {
             .open(&path)
             .map_err(|error| StorageError::new(&path, "open instance lock", error))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self {
-                _file: file,
-                directory: directory.to_owned(),
-            })),
+            Ok(()) => {
+                if existing {
+                    validate_database(directory)?;
+                    prepare_directory(directory)?;
+                }
+                Ok(Some(Self {
+                    _file: file,
+                    directory: directory.to_owned(),
+                }))
+            }
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => {
                 Err(StorageError::new(&path, "lock data directory", error))
@@ -53,4 +65,15 @@ impl InstanceLock {
     pub(crate) fn directory(&self) -> &Path {
         &self.directory
     }
+}
+
+fn validate_database(directory: &Path) -> Result<(), StorageError> {
+    let database = directory.join(schema::FILE_NAME);
+    if database
+        .try_exists()
+        .map_err(|error| StorageError::new(&database, "locate database", error))?
+    {
+        schema::validate_file(&database)?;
+    }
+    Ok(())
 }

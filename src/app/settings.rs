@@ -3,7 +3,7 @@ use crate::{
     configuration::{CommittedConfiguration, RelayType, Scope, validate_label},
     device::{DeviceKey, FunctionKey, FunctionKind},
     matter::LabelWriter,
-    storage::StorageError,
+    storage::{DeviceStore, StorageError},
 };
 use std::rc::Rc;
 
@@ -13,6 +13,7 @@ impl App {
         &self,
         current: &EffectiveConfiguration,
         configuration: CommittedConfiguration,
+        persist: impl FnOnce(&DeviceStore) -> Result<(), StorageError>,
         install: impl FnOnce(&mut EffectiveConfiguration),
     ) -> Result<(), StorageError> {
         if self.is_stopped() {
@@ -22,9 +23,7 @@ impl App {
                 "Xiaomi account is no longer active",
             ));
         }
-        self.store
-            .devices()
-            .commit_configuration(&configuration, &[])?;
+        persist(&self.store.devices())?;
         let mut next = EffectiveConfiguration {
             configuration: Rc::new(configuration),
             derived: current.derived.clone(),
@@ -58,12 +57,17 @@ impl App {
                 )
             })?;
         device.label = label.to_owned();
-        self.commit_settings(&current, configuration, |next| {
-            self.source.set_label(key, label);
-            if let Some(served) = Rc::make_mut(&mut next.derived).served.get_mut(key) {
-                served.description.set_label(label);
-            }
-        })
+        self.commit_settings(
+            &current,
+            configuration,
+            |store| store.rename_device(key, label),
+            |next| {
+                self.source.set_label(key, label);
+                if let Some(served) = Rc::make_mut(&mut next.derived).served.get_mut(key) {
+                    served.description.set_label(label);
+                }
+            },
+        )
     }
 
     /// Save a mapping only after validating its current source authority.
@@ -111,8 +115,15 @@ impl App {
                 .ok_or("Root configuration version is exhausted.")?;
         }
         channel.device_type = device_type;
-        self.commit_settings(&current, configuration, |_| {})
-            .map_err(|error| error.to_string())?;
+        let channel = channel.clone();
+        let root_version = visible.then_some(configuration.root_version);
+        self.commit_settings(
+            &current,
+            configuration,
+            |store| store.map_relay(&channel, root_version),
+            |_| {},
+        )
+        .map_err(|error| error.to_string())?;
         if visible {
             self.rebuild_pending.set(true);
             self.pending.set(true);
@@ -158,6 +169,11 @@ impl LabelWriter for App {
                 )
             })?;
         channel.label = label.to_owned();
-        self.commit_settings(&current, configuration, |_| {})
+        self.commit_settings(
+            &current,
+            configuration,
+            |store| store.rename_relay(key, label),
+            |_| {},
+        )
     }
 }

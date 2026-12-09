@@ -1,4 +1,6 @@
-use super::configuration::{corrupt, fixture, load, next, raw, save, scope};
+use super::configuration::{
+    fixture, load, native_document, next, save, scope, set_native_document,
+};
 use crate::xiaomi::capability::tests::source::SourceFixture;
 use crate::{
     configuration::CommittedConfiguration,
@@ -60,47 +62,32 @@ fn corrupted_curtain_bindings_cannot_be_restored() {
     )
     .configuration;
     save(&store, &planned);
-    let valid: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
+    let valid: serde_json::Value = native_document(&store, "curtain");
     for field in ["motor", "status", "current", "target"] {
         let mut invalid = valid.clone();
-        invalid["devices"][0]["native"]["functions"][0]
+        invalid["functions"][0]
             .as_object_mut()
             .unwrap()
             .remove(field);
-        corrupt(&store, &invalid);
+        set_native_document(&store, "curtain", &invalid);
         assert!(
             store.devices().load_configuration().is_err(),
             "missing {field}"
         );
     }
     for (pointer, value) in [
-        (
-            "/devices/0/native/functions/0/target/min",
-            serde_json::json!(1),
-        ),
-        (
-            "/devices/0/native/functions/0/status/closing",
-            serde_json::json!(0),
-        ),
-        (
-            "/devices/0/native/functions/0/motor/property/piid",
-            serde_json::json!(0),
-        ),
-        (
-            "/devices/0/native/functions/0/current/property/piid",
-            serde_json::json!(4),
-        ),
-        (
-            "/devices/0/native/functions/0/status/property/siid",
-            serde_json::json!(40),
-        ),
+        ("/functions/0/target/min", serde_json::json!(1)),
+        ("/functions/0/status/closing", serde_json::json!(0)),
+        ("/functions/0/motor/property/piid", serde_json::json!(0)),
+        ("/functions/0/current/property/piid", serde_json::json!(4)),
+        ("/functions/0/status/property/siid", serde_json::json!(40)),
     ] {
         let mut invalid = valid.clone();
         *invalid.pointer_mut(pointer).unwrap() = value;
-        corrupt(&store, &invalid);
+        set_native_document(&store, "curtain", &invalid);
         assert!(store.devices().load_configuration().is_err(), "{pointer}");
     }
-    save(&store, &planned);
+    set_native_document(&store, "curtain", &valid);
     assert_eq!(load(&store), planned);
 }
 

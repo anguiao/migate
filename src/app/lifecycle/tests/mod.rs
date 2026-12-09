@@ -561,7 +561,7 @@ fn terminal_mapping_restarts_the_running_matter_instance_once() {
                 before.check_relay_type(endpoint, false);
                 let original_id = before.unique_id(endpoint).await;
                 let mut database = open_database(store.path());
-                database.batch_execute("CREATE TRIGGER fail_mapping BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+                database.batch_execute("CREATE TRIGGER fail_mapping BEFORE UPDATE OF root_version ON configuration_metadata BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
                 sender.write_all(b"map-type panel relay:2 light\n").await.unwrap();
                 let mut response = String::new();
                 replies.read_line(&mut response).await.unwrap();
@@ -657,7 +657,7 @@ fn withdrawal_while_startup_waits_is_excluded_when_configuration_save_fails() {
                 let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
                 open_database(store.path())
                     .batch_execute(
-                        "CREATE TRIGGER fail_withdrawal BEFORE UPDATE ON bridge_configuration
+                        "CREATE TRIGGER fail_withdrawal BEFORE DELETE ON device_admission
                          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
                     )
                     .unwrap();

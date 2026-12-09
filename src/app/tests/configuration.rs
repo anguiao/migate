@@ -4,7 +4,7 @@ use crate::{
     app::App, configuration::Revocation, storage::Store, terminal::bridge::Context,
     xiaomi::adapter::tests::app_source::AppSource,
 };
-use diesel::connection::SimpleConnection;
+use diesel::{connection::SimpleConnection, prelude::*, sql_query, sql_types::Text};
 use futures_lite::future::block_on;
 use std::rc::Rc;
 
@@ -32,6 +32,51 @@ fn apply_shares_the_saved_configuration_and_graph_with_the_source() {
         *current.configuration,
         store.devices().load_configuration().unwrap()
     );
+}
+
+#[test]
+fn directory_rename_writes_one_description_and_preserves_publication_versions() {
+    #[derive(QueryableByName)]
+    struct Written {
+        #[diesel(sql_type = Text)]
+        device_id: String,
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let source = AppSource::new(&store, Some(outlet()));
+    let app = App::open(source.handle.clone(), store.clone());
+    let before = app.current();
+    let mut db = open_database(store.path());
+    db.batch_execute(
+        "CREATE TABLE writes (device_id TEXT NOT NULL) STRICT;
+         CREATE TRIGGER audit_description AFTER UPDATE ON device_admission
+           BEGIN INSERT INTO writes VALUES (NEW.device_id); END;
+         CREATE TRIGGER reject_identity BEFORE UPDATE ON device_identity
+           BEGIN SELECT RAISE(ABORT, 'identity rewrite'); END;
+         CREATE TRIGGER reject_metadata BEFORE UPDATE ON configuration_metadata
+           BEGIN SELECT RAISE(ABORT, 'metadata rewrite'); END;",
+    )
+    .unwrap();
+    source.directory_name(outlet().key(), "Updated catalog name");
+    let plan = app.plan().unwrap().unwrap();
+    assert!(!plan.rebuild);
+    app.apply(app.prepare(plan)).unwrap();
+    let written = sql_query("SELECT device_id FROM writes")
+        .load::<Written>(&mut db)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.device_id)
+        .collect::<Vec<_>>();
+    assert_eq!(written, [outlet().key().id.clone()]);
+    let saved = store.devices().load_configuration().unwrap();
+    assert_eq!(saved, *app.current().configuration);
+    assert_eq!(saved.root_version, before.configuration.root_version);
+    assert_eq!(
+        saved.devices[0].configuration_version,
+        before.configuration.devices[0].configuration_version
+    );
+    assert!(app.plan().unwrap().is_none());
 }
 
 #[test]
@@ -107,7 +152,7 @@ fn failed_device_withdrawal_omits_the_retired_source_from_restored_reports() {
     source.remove(&outlet().key().id);
     let mut db = open_database(store.path());
     db.batch_execute(
-        "CREATE TRIGGER reject_removal BEFORE UPDATE ON bridge_configuration
+        "CREATE TRIGGER reject_removal BEFORE DELETE ON device_admission
          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
     )
     .unwrap();

@@ -14,16 +14,22 @@ impl App {
         source: FunctionKey,
     ) -> Result<bool, String> {
         let current = self.current();
-        if current.configuration.temperature_bindings.get(&target) == Some(&source) {
+        let previous = current.configuration.sensor_bindings.get(&target);
+        if previous == Some(&source) {
             return Ok(false);
         }
         self.validate_binding_function(&current, &target, true)?;
         self.validate_binding_function(&current, &source, false)?;
         let mut configuration = (*current.configuration).clone();
-        configuration.temperature_bindings.insert(target, source);
-        self.commit_settings(&current, configuration, |next| {
-            activate_temperature_bindings(&next.configuration, &next.entries);
-        })
+        configuration
+            .sensor_bindings
+            .insert(target.clone(), source.clone());
+        self.commit_settings(
+            &current,
+            configuration,
+            |store| store.bind_sensor(&target, &source, previous.is_some()),
+            |next| activate_temperature_bindings(&next.configuration, &next.entries),
+        )
         .map_err(|error| error.to_string())?;
         Ok(true)
     }
@@ -31,11 +37,7 @@ impl App {
     /// Existing relationships can be removed even after either device disappears.
     pub(crate) fn unbind_sensor(&self, target: &FunctionKey) -> Result<bool, String> {
         let current = self.current();
-        if !current
-            .configuration
-            .temperature_bindings
-            .contains_key(target)
-        {
+        if !current.configuration.sensor_bindings.contains_key(target) {
             let device = current
                 .configuration
                 .device(&target.device)
@@ -65,10 +67,13 @@ impl App {
             return Ok(false);
         }
         let mut configuration = (*current.configuration).clone();
-        configuration.temperature_bindings.remove(target);
-        self.commit_settings(&current, configuration, |next| {
-            activate_temperature_bindings(&next.configuration, &next.entries);
-        })
+        configuration.sensor_bindings.remove(target);
+        self.commit_settings(
+            &current,
+            configuration,
+            |store| store.unbind_sensor(target),
+            |next| activate_temperature_bindings(&next.configuration, &next.entries),
+        )
         .map_err(|error| error.to_string())?;
         Ok(true)
     }
@@ -122,7 +127,7 @@ pub(super) fn activate_temperature_bindings(
                 FunctionKind::AirConditioner { .. }
             ) {
                 let source = configuration
-                    .temperature_bindings
+                    .sensor_bindings
                     .get(function.function_key())
                     .map(|key| (key.clone(), installed_function(entries, key)));
                 function.set_ambient_temperature_source(source);

@@ -117,12 +117,13 @@ impl RelayType {
 pub(crate) struct CommittedConfiguration {
     pub scope: Option<Scope>,
     pub root_version: u32,
+    pub max_endpoint: u16,
     pub devices: Vec<CommittedDevice>,
     pub descriptions: Vec<RawDescription>,
     pub groups: Vec<GroupRelation>,
     pub split_devices: Vec<SplitDevice>,
     pub relay_channels: Vec<RelayChannel>,
-    pub temperature_bindings: BTreeMap<FunctionKey, FunctionKey>,
+    pub sensor_bindings: BTreeMap<FunctionKey, FunctionKey>,
 }
 
 impl Default for CommittedConfiguration {
@@ -156,7 +157,7 @@ pub(crate) struct DerivedConfiguration {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SourceDevice {
     pub description: SourceDescription,
-    /// This description comes from a currently confirmed admission and can clear its revocation.
+    /// Current home membership can establish admission or clear its revocation.
     pub fresh: bool,
 }
 
@@ -229,6 +230,7 @@ pub(crate) struct Plan {
     pub configuration: CommittedConfiguration,
     pub derived: std::rc::Rc<DerivedConfiguration>,
     pub operations: Vec<PlanOperation>,
+    pub confirmed_admissions: BTreeSet<DeviceKey>,
     pub clear_revocations: Vec<DeviceKey>,
     pub rebuild: bool,
     pub changed: bool,
@@ -257,12 +259,13 @@ impl CommittedConfiguration {
         Self {
             scope: None,
             root_version: 1,
+            max_endpoint: 1,
             devices: Vec::new(),
             descriptions: Vec::new(),
             groups: Vec::new(),
             split_devices: Vec::new(),
             relay_channels: Vec::new(),
-            temperature_bindings: BTreeMap::new(),
+            sensor_bindings: BTreeMap::new(),
         }
     }
 

@@ -57,7 +57,7 @@ fn fan_configuration_restores_shape_identity_and_unknown_state() {
 
 #[test]
 fn fan_stored_bindings_are_validated() {
-    use super::configuration::{corrupt, raw};
+    use super::configuration::{native_document, set_native_with_matching_metadata};
     let directory = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(directory.path()).unwrap();
     let fan = fixture(
@@ -72,56 +72,30 @@ fn fan_stored_bindings_are_validated() {
     )
     .configuration;
     save(&store, &planned);
-    let valid: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
+    let valid: serde_json::Value = native_document(&store, "fan");
     for (pointer, value) in [
+        ("/functions/0/mode/straight", serde_json::json!(3)),
+        ("/functions/0/mode/values", serde_json::json!([0, 0])),
+        ("/functions/0/speed/format", serde_json::json!("float")),
+        ("/functions/0/speed/property/piid", serde_json::json!(0)),
+        ("/functions/0/speed/encoding/max", serde_json::json!(50)),
+        ("/functions/0/mode/property/siid", serde_json::json!(40)),
+        ("/model", serde_json::json!("cuco.plug.v3")),
         (
-            "/devices/0/native/functions/0/mode/straight",
-            serde_json::json!(3),
-        ),
-        (
-            "/devices/0/native/functions/0/mode/values",
-            serde_json::json!([0, 0]),
-        ),
-        (
-            "/devices/0/native/functions/0/speed/format",
-            serde_json::json!("float"),
-        ),
-        (
-            "/devices/0/native/functions/0/speed/property/piid",
-            serde_json::json!(0),
-        ),
-        (
-            "/devices/0/native/functions/0/speed/encoding/max",
-            serde_json::json!(50),
-        ),
-        (
-            "/devices/0/native/functions/0/mode/property/siid",
-            serde_json::json!(40),
-        ),
-        ("/devices/0/native/model", serde_json::json!("cuco.plug.v3")),
-        (
-            "/devices/0/native/instance_type",
+            "/instance_type",
             serde_json::json!("urn:miot-spec-v2:device:fan:0000A005:other-vendor:1"),
         ),
     ] {
         let mut invalid = valid.clone();
-        if let Some(field @ ("model" | "instance_type")) =
-            pointer.strip_prefix("/devices/0/native/")
-        {
-            invalid["descriptions"][0][field] = value.clone();
-            if field == "instance_type" {
-                invalid["descriptions"][0]["instance"]["type"] = value.clone();
-            }
-        }
         *invalid.pointer_mut(pointer).unwrap() = value;
-        corrupt(&store, &invalid);
+        set_native_with_matching_metadata(&store, "fan", &invalid);
         assert!(store.devices().load_configuration().is_err(), "{pointer}");
     }
 }
 
 #[test]
 fn generic_fan_encodings_round_trip_and_invalid_mapping_is_rejected() {
-    use super::configuration::{corrupt, native, raw};
+    use super::configuration::{native, native_document, set_native_document};
     use serde_json::json;
     for (shape, expected, invalid_mapping) in [
         (
@@ -174,20 +148,14 @@ fn generic_fan_encodings_round_trip_and_invalid_mapping_is_rejected() {
         assert_eq!(binding.speed().count(), 3);
         assert_eq!(binding.speed().encode(2), expected);
         assert_eq!(binding.speed().read_value(&json!(expected)).unwrap(), 2);
-        let valid: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
+        let valid: serde_json::Value = native_document(&store, "fan");
         for (pointer, value) in [
-            (
-                "/devices/0/native/functions/0/speed/encoding",
-                invalid_mapping,
-            ),
-            (
-                "/devices/0/native/functions/0/speed/property/siid",
-                json!(9),
-            ),
+            ("/functions/0/speed/encoding", invalid_mapping),
+            ("/functions/0/speed/property/siid", json!(9)),
         ] {
             let mut invalid = valid.clone();
             *invalid.pointer_mut(pointer).unwrap() = value;
-            corrupt(&store, &invalid);
+            set_native_document(&store, "fan", &invalid);
             assert!(store.devices().load_configuration().is_err(), "{pointer}");
         }
     }

@@ -1,6 +1,6 @@
 use super::*;
-use crate::storage::tests::database::{configuration_json, open_database};
-use diesel::{prelude::*, sql_query, sql_types::Text};
+use crate::{configuration::SplitDevice, storage::tests::database::open_database};
+use diesel::connection::SimpleConnection;
 
 const PANEL: &str = "urn:miot-spec-v2:device:control-panel:0000A099:xiaomi-86v1:1";
 const SWITCH: &str = "urn:miot-spec-v2:device:switch:0000A003:zimi-dhkg05:1:0000C810";
@@ -25,8 +25,8 @@ fn alias(did: &str, parent: &str, siid: u32, name: &str) -> Value {
     )
 }
 
-fn stored_json(store: &Store) -> Value {
-    serde_json::from_str(&configuration_json(&mut open_database(store.path()))).unwrap()
+fn stored_splits(store: &Store) -> Vec<SplitDevice> {
+    store.devices().load_configuration().unwrap().split_devices
 }
 
 #[test]
@@ -170,25 +170,24 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
     block_on(rig.run(|c| async move {
         c.announce();
         until(|| c.publication.current().published_devices().len() >= 3).await;
-        let json = stored_json(&c.store);
-        let channels = json["split_devices"]
-            .as_array()
-            .expect("persisted split records");
+        let channels = stored_splits(&c.store);
         assert_eq!(channels.len(), 2);
-        assert!(channels.iter().any(|item| item["did"] == "left-alias"
-            && item["parent_did"] == "panel"
-            && item["siid"] == 10
-            && item["name"] == "Left load"));
-        assert!(channels.iter().any(|item| item["did"] == "middle-alias"
-            && item["parent_did"] == "panel"
-            && item["siid"] == 11
-            && item["name"] == "Middle load"));
+        assert!(channels.iter().any(|item| item.did == "left-alias"
+            && item.parent_did == "panel"
+            && item.siid == 10
+            && item.name.as_deref() == Some("Left load")));
+        assert!(channels.iter().any(|item| item.did == "middle-alias"
+            && item.parent_did == "panel"
+            && item.siid == 11
+            && item.name.as_deref() == Some("Middle load")));
         assert!(
-            json["descriptions"]
-                .as_array()
+            c.store
+                .devices()
+                .load_configuration()
                 .unwrap()
+                .descriptions
                 .iter()
-                .any(|item| item["device_id"] == "single" && item["name"] == "Single key")
+                .any(|item| item.key.id == "single" && item.name.as_deref() == Some("Single key"))
         );
         for did in ["left-alias", "middle-alias"] {
             assert!(!c.context.directory.borrow().devices.contains_key(did));
@@ -224,11 +223,9 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
         })
         .await;
         assert!(
-            stored_json(&c.store)["split_devices"]
-                .as_array()
-                .unwrap()
+            stored_splits(&c.store)
                 .iter()
-                .any(|item| item["did"] == "left-alias" && item["name"] == "Left load")
+                .any(|item| item.did == "left-alias" && item.name.as_deref() == Some("Left load"))
         );
         assert!(
             c.context
@@ -239,11 +236,9 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
         c.clock.advance(Duration::from_secs(3));
         c.context.request_sync();
         until(|| {
-            stored_json(&c.store)["split_devices"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["did"] == "left-alias" && item["name"] == "Renamed load")
+            stored_splits(&c.store).iter().any(|item| {
+                item.did == "left-alias" && item.name.as_deref() == Some("Renamed load")
+            })
         })
         .await;
     }));
@@ -253,13 +248,10 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
 fn cached_alias_never_restores_as_a_physical_device_even_when_catalog_is_offline() {
     let mut rig = Rig::new(true, &["panel", "left-alias", "other"]);
     let mut db = open_database(rig.store.path());
-    sql_query(
-        "UPDATE bridge_configuration SET json=json_set(json, '$.split_devices', json(?)) WHERE id=1",
+    db.batch_execute(
+        "INSERT INTO split_device (did, parent_did, siid, name)
+         VALUES ('left-alias', 'panel', 10, 'Left load')",
     )
-    .bind::<Text, _>(
-        json!([{"did":"left-alias","parent_did":"panel","siid":10,"name":"Left load"}]).to_string(),
-    )
-    .execute(&mut db)
     .unwrap();
     drop(db);
     rig.cloud.lock().unwrap().catalog_status = 503;
@@ -350,15 +342,14 @@ fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
     block_on(rig.run(|c| async move {
         c.announce();
         until(|| c.publication.current().published_devices().len() >= 2).await;
-        let json = stored_json(&c.store);
-        let channels = json["split_devices"].as_array().unwrap();
-        assert!(channels.iter().any(|item| item["did"] == "own-alias"));
+        let channels = stored_splits(&c.store);
+        assert!(channels.iter().any(|item| item.did == "own-alias"));
         assert!(
             channels
                 .iter()
-                .any(|item| item["did"] == "foreign-alias" && item["name"].is_null())
+                .any(|item| item.did == "foreign-alias" && item.name.is_none())
         );
-        assert!(!channels.iter().any(|item| item["did"] == "outside-alias"));
+        assert!(!channels.iter().any(|item| item.did == "outside-alias"));
         for did in [
             "own-alias",
             "foreign-alias",

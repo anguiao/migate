@@ -285,12 +285,13 @@ impl App {
         let current = self.current();
         let revoked = self.revoked_keys()?;
         let snapshot = self.source.snapshot(&current.configuration, &revoked);
+        let scope_changed = current.configuration.scope != snapshot.scope;
         let committed_derived = current.configuration.derive();
         let mut new_identities = BTreeMap::new();
         for device in &snapshot.devices {
             let description = &device.description;
             if description.native.is_some()
-                && current.configuration.device(&description.raw.key).is_none()
+                && (scope_changed || current.configuration.device(&description.raw.key).is_none())
             {
                 new_identities.insert(
                     description.raw.key.clone(),
@@ -351,9 +352,12 @@ impl App {
             // Subscriptions identify a Matter peer and requested paths. The new
             // model resolves those paths with current ACLs; a different Xiaomi
             // account or home must not inherit the previous scope's requests.
-            let scope_changed = self.current().configuration.scope != plan.configuration.scope;
-            if let Err(error) = self.store.devices().commit_configuration_with_reset(
+            let current = self.current();
+            let scope_changed = current.configuration.scope != plan.configuration.scope;
+            if let Err(error) = self.store.devices().commit_configuration(
+                &current.configuration,
                 &plan.configuration,
+                &plan.confirmed_admissions,
                 &plan.clear_revocations,
                 scope_changed.then(matter::subscription_keys),
             ) {

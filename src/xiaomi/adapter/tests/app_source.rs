@@ -120,7 +120,7 @@ impl AppSource {
                 identity.native = Some(native.native);
                 configuration.devices.push(identity);
             }
-            fixtures::save(store, &configuration);
+            configuration = fixtures::save(store, &configuration);
         }
         let adapter = adapter(store);
         let derived = configuration.derive();

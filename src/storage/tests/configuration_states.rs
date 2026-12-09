@@ -1,5 +1,5 @@
 //! Current state bindings persist atomically, independently of live observations.
-use super::configuration::{fixture, load, next, raw, save, scope};
+use super::configuration::{fixture, load, native_document, next, save, scope};
 use crate::configuration::CommittedConfiguration;
 use crate::xiaomi::capability::tests::source::SourceFixture;
 
@@ -67,7 +67,7 @@ fn restoring_state_devices_preserves_their_bindings_and_child_endpoints() {
 
 #[test]
 fn partial_motion_configuration_cannot_be_restored_or_published() {
-    use super::configuration::corrupt;
+    use super::configuration::set_native_document;
     let directory = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(directory.path()).unwrap();
     let native = fixture(
@@ -82,42 +82,36 @@ fn partial_motion_configuration_cannot_be_restored_or_published() {
     )
     .configuration;
     save(&store, &planned);
-    let valid: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
+    let valid: serde_json::Value = native_document(&store, "state");
     for field in ["event", "state", "arguments"] {
         let mut invalid = valid.clone();
-        invalid["devices"][0]["native"]["functions"][1]
+        invalid["functions"][1]
             .as_object_mut()
             .unwrap()
             .remove(field);
-        corrupt(&store, &invalid);
+        set_native_document(&store, "state", &invalid);
         assert!(store.devices().load_configuration().is_err(), "{field}");
     }
     for (pointer, value) in [
+        ("/functions/1/event/siid", serde_json::json!(10)),
+        ("/functions/1/event/eiid", serde_json::json!(0)),
         (
-            "/devices/0/native/functions/1/event/siid",
-            serde_json::json!(10),
-        ),
-        (
-            "/devices/0/native/functions/1/event/eiid",
-            serde_json::json!(0),
-        ),
-        (
-            "/devices/0/native/functions/1/state/mapping/format",
+            "/functions/1/state/mapping/format",
             serde_json::json!("float"),
         ),
     ] {
         let mut invalid = valid.clone();
         *invalid.pointer_mut(pointer).unwrap() = value;
-        corrupt(&store, &invalid);
+        set_native_document(&store, "state", &invalid);
         assert!(store.devices().load_configuration().is_err(), "{pointer}");
     }
-    save(&store, &planned);
+    set_native_document(&store, "state", &valid);
     assert_eq!(load(&store), planned);
 }
 
 #[test]
 fn a_missing_enumeration_mapping_cannot_be_restored_as_native_unknown() {
-    use super::configuration::corrupt;
+    use super::configuration::set_native_document;
     let directory = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(directory.path()).unwrap();
     let native = fixture(
@@ -132,11 +126,11 @@ fn a_missing_enumeration_mapping_cannot_be_restored_as_native_unknown() {
     )
     .configuration;
     save(&store, &planned);
-    let mut invalid: serde_json::Value = serde_json::from_str(&raw(&store)).unwrap();
-    invalid["devices"][0]["native"]["functions"][1]["state"]["mapping"]["values"][2]
+    let mut invalid: serde_json::Value = native_document(&store, "state");
+    invalid["functions"][1]["state"]["mapping"]["values"][2]
         .as_object_mut()
         .unwrap()
         .remove("active");
-    corrupt(&store, &invalid);
+    set_native_document(&store, "state", &invalid);
     assert!(store.devices().load_configuration().is_err());
 }

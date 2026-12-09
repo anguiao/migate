@@ -1,6 +1,9 @@
-use super::configuration::{corrupt, fixture, load, next, raw, save, scope, seed};
+use super::{
+    configuration::{fixture, load, next, save, scope, seed},
+    database::open_database,
+};
 use crate::device::{DeviceKey, FunctionKey};
-use serde_json::{Value, json};
+use diesel::connection::SimpleConnection;
 
 fn key(did: &str, id: &str) -> FunctionKey {
     FunctionKey::new(DeviceKey::new("xiaomi", did), id)
@@ -21,58 +24,42 @@ fn bindings_round_trip_validate_and_survive_withdrawal_of_the_source() {
         include_str!("../../../tests/fixtures/miot/miaomiaoce-t6.json"),
     );
     let mut initial = seed(&store, vec![ac.clone(), sensor.clone()]);
-    initial.temperature_bindings.insert(
+    initial.sensor_bindings.insert(
         key("ac", "air-conditioner:3"),
         key("sensor", "temperature:3:1001"),
     );
     save(&store, &initial);
     assert_eq!(load(&store), initial);
-    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
-    for (pointer, value) in [
-        (
-            "/temperature_bindings/0/target/function_id",
-            json!("missing"),
-        ),
-        ("/temperature_bindings/0/source/device_id", json!("missing")),
-        (
-            "/temperature_bindings/0/source/function_id",
-            json!("humidity:3:1008"),
-        ),
-        ("/temperature_bindings/0/source/source", json!("")),
+    let mut db = open_database(store.path());
+    db.batch_execute("PRAGMA foreign_keys = ON").unwrap();
+    for sql in [
+        "UPDATE sensor_binding SET target_function_id = 'missing'",
+        "UPDATE sensor_binding SET sensor_device_id = 'missing'",
+        "UPDATE sensor_binding SET sensor_source = ''",
+        "INSERT INTO sensor_binding SELECT * FROM sensor_binding",
     ] {
-        let mut invalid = valid.clone();
-        *invalid.pointer_mut(pointer).unwrap() = value;
-        corrupt(&store, &invalid);
-        assert!(store.devices().load_configuration().is_err(), "{pointer}");
+        assert!(db.batch_execute(sql).is_err(), "{sql}");
     }
-    let mut wrong_target = valid.clone();
-    wrong_target["temperature_bindings"][0]["target"] =
-        valid["temperature_bindings"][0]["source"].clone();
-    corrupt(&store, &wrong_target);
+    db.batch_execute("UPDATE sensor_binding SET sensor_function_id = 'humidity:3:1008'")
+        .unwrap();
     assert!(store.devices().load_configuration().is_err());
-    let mut duplicate = valid.clone();
-    let binding = duplicate["temperature_bindings"][0].clone();
-    duplicate["temperature_bindings"]
-        .as_array_mut()
-        .unwrap()
-        .push(binding);
-    corrupt(&store, &duplicate);
+    db.batch_execute(
+        "UPDATE sensor_binding SET sensor_function_id = 'temperature:3:1001',
+         target_device_id = 'sensor', target_function_id = 'temperature:3:1001'",
+    )
+    .unwrap();
     assert!(store.devices().load_configuration().is_err());
-    let mut missing = valid.clone();
-    missing
-        .as_object_mut()
-        .unwrap()
-        .remove("temperature_bindings");
-    corrupt(&store, &missing);
-    assert!(store.devices().load_configuration().is_err());
+    db.batch_execute(
+        "UPDATE sensor_binding SET target_device_id = 'ac', target_function_id = 'air-conditioner:3'",
+    ).unwrap();
+    assert_eq!(load(&store), initial);
 
-    corrupt(&store, &valid);
     let withdrawn = next(&initial, scope("account", "home"), vec![ac.clone()]).configuration;
-    assert_eq!(withdrawn.temperature_bindings, initial.temperature_bindings);
+    assert_eq!(withdrawn.sensor_bindings, initial.sensor_bindings);
     save(&store, &withdrawn);
     assert_eq!(load(&store), withdrawn);
     let restored = next(&withdrawn, scope("account", "home"), vec![ac, sensor]).configuration;
-    assert_eq!(restored.temperature_bindings, initial.temperature_bindings);
+    assert_eq!(restored.sensor_bindings, initial.sensor_bindings);
     assert_eq!(
         restored
             .device(&key("ac", "air-conditioner:3").device)
@@ -86,13 +73,13 @@ fn bindings_round_trip_validate_and_survive_withdrawal_of_the_source() {
     assert!(
         next(&restored, scope("another-account", "home"), vec![])
             .configuration
-            .temperature_bindings
+            .sensor_bindings
             .is_empty()
     );
     assert!(
         next(&restored, scope("account", "another-home"), vec![])
             .configuration
-            .temperature_bindings
+            .sensor_bindings
             .is_empty()
     );
 }

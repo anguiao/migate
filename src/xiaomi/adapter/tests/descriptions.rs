@@ -333,10 +333,7 @@ fn endpoint_exhaustion_is_pending_and_does_not_stop_cached_devices() {
             &historical.physical_description("History"),
             65533,
         ));
-    rig.store
-        .devices()
-        .commit_configuration(&configuration, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(&rig.store, &configuration);
     let (source, ready) = rig.reopen_adapter();
     rig.source = source;
     rig.ready = ready;
@@ -408,7 +405,7 @@ fn publication_database_failure_keeps_the_complete_cached_configuration() {
     let store = rig.store.clone();
     let before = store.devices().load_configuration().unwrap();
     rig.cloud.lock().unwrap().members = vec!["one".into(), "multi".into()];
-    open_database(store.path()).batch_execute("CREATE TRIGGER fail_multi BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT,'publication failed'); END;").unwrap();
+    open_database(store.path()).batch_execute("CREATE TRIGGER fail_multi BEFORE INSERT ON device_admission BEGIN SELECT RAISE(ABORT,'publication failed'); END;").unwrap();
     block_on(rig.run(|c| async move {
         c.announce();
         let control = &c;

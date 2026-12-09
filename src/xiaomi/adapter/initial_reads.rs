@@ -44,7 +44,7 @@ pub(super) fn ready(context: &Context, configuration: &CommittedConfiguration) -
                 }
             }
             let key = FunctionKey::new(device.clone(), &function.id);
-            if let Some(source) = configuration.temperature_bindings.get(&key)
+            if let Some(source) = configuration.sensor_bindings.get(&key)
                 && let Some(source_work) = current_work(&live, &source.device)
                 && !function_ready(source_work, &source.id)
             {

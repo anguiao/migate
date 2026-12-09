@@ -1,6 +1,8 @@
 //! Sensor capability persistence at the private codec boundary.
 
-use super::configuration::{corrupt, fixture, load, next, raw, save, scope, seed};
+use super::configuration::{
+    fixture, load, native_document, next, save, scope, seed, set_native_document,
+};
 use crate::configuration::tests::support::{sensor, without_battery};
 use crate::xiaomi::capability::tests::source::SourceFixture;
 use crate::{
@@ -133,8 +135,8 @@ fn sensor_bindings_round_trip_with_parent_and_child_endpoints() {
     assert_eq!(battery.format(), NumericFormat::Uint8);
     assert_eq!(battery.range().min(), 0.0);
     assert_eq!(battery.range().max(), 100.0);
-    let encoded: Value = serde_json::from_str(&raw(&store)).unwrap();
-    let functions = &encoded["devices"][0]["native"]["functions"];
+    let encoded: Value = native_document(&store, "sensor");
+    let functions = &encoded["functions"];
     assert_eq!(functions[0]["kind"], json!("temperature"));
     assert_eq!(functions[0]["measurement"]["format"], json!("float"));
     assert_eq!(functions[0]["measurement"]["unit"], json!("celsius"));
@@ -142,7 +144,7 @@ fn sensor_bindings_round_trip_with_parent_and_child_endpoints() {
     assert_eq!(functions[0]["measurement"]["max"], json!(100.0));
     assert_eq!(functions[1]["kind"], json!("humidity"));
     assert_eq!(functions[1]["measurement"]["unit"], json!("percentage"));
-    let battery = &encoded["devices"][0]["native"]["battery"];
+    let battery = &encoded["battery"];
     assert_eq!(battery["property"], json!({"siid": 2, "piid": 1003}));
     assert_eq!(battery["format"], json!("uint8"));
     assert_eq!(battery["unit"], json!("percentage"));
@@ -206,27 +208,27 @@ fn invalid_battery_storage_shapes_are_rejected_at_the_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(dir.path()).unwrap();
     seed(&store, vec![sensor("sensor")]);
-    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
+    let valid: Value = native_document(&store, "sensor");
     for (pointer, value) in [
-        ("/devices/0/native/battery/property/siid", json!(0)),
-        ("/devices/0/native/battery/format", json!("bool")),
-        ("/devices/0/native/battery/unit", json!("celsius")),
-        ("/devices/0/native/battery/min", json!(-1.0)),
-        ("/devices/0/native/battery/max", json!(101.0)),
-        ("/devices/0/native/battery/max", json!(0.0)),
+        ("/battery/property/siid", json!(0)),
+        ("/battery/format", json!("bool")),
+        ("/battery/unit", json!("celsius")),
+        ("/battery/min", json!(-1.0)),
+        ("/battery/max", json!(101.0)),
+        ("/battery/max", json!(0.0)),
     ] {
         let mut changed = valid.clone();
         *changed.pointer_mut(pointer).unwrap() = value;
-        corrupt(&store, &changed);
+        set_native_document(&store, "sensor", &changed);
         assert!(store.devices().load_configuration().is_err(), "{pointer}");
     }
     let mut changed = valid.clone();
-    changed["devices"][0]["native"]["battery"]["unknown"] = json!(true);
-    corrupt(&store, &changed);
+    changed["battery"]["unknown"] = json!(true);
+    set_native_document(&store, "sensor", &changed);
     assert!(store.devices().load_configuration().is_err());
     let mut changed = valid;
-    changed["devices"][0]["native"]["battery"]["property"] = json!({"siid": 3, "piid": 1001});
-    corrupt(&store, &changed);
+    changed["battery"]["property"] = json!({"siid": 3, "piid": 1001});
+    set_native_document(&store, "sensor", &changed);
     assert!(store.devices().load_configuration().is_err());
 }
 
@@ -235,33 +237,21 @@ fn invalid_sensor_measurement_ranges_are_rejected_at_the_storage_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(dir.path()).unwrap();
     seed(&store, vec![sensor("sensor")]);
-    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
+    let valid: Value = native_document(&store, "sensor");
     for (pointer, value) in [
-        (
-            "/devices/0/native/functions/0/measurement/min",
-            json!(100.0),
-        ),
-        (
-            "/devices/0/native/functions/0/measurement/max",
-            json!(-30.0),
-        ),
-        (
-            "/devices/0/native/functions/0/measurement/unit",
-            json!("fahrenheit"),
-        ),
-        (
-            "/devices/0/native/functions/0/measurement/format",
-            json!("bool"),
-        ),
+        ("/functions/0/measurement/min", json!(100.0)),
+        ("/functions/0/measurement/max", json!(-30.0)),
+        ("/functions/0/measurement/unit", json!("fahrenheit")),
+        ("/functions/0/measurement/format", json!("bool")),
     ] {
         let mut changed = valid.clone();
         *changed.pointer_mut(pointer).unwrap() = value;
-        corrupt(&store, &changed);
+        set_native_document(&store, "sensor", &changed);
         assert!(store.devices().load_configuration().is_err(), "{pointer}");
     }
     let mut changed = valid;
-    changed["devices"][0]["native"]["functions"][0]["kind"] = json!("humidity");
-    corrupt(&store, &changed);
+    changed["functions"][0]["kind"] = json!("humidity");
+    set_native_document(&store, "sensor", &changed);
     assert!(store.devices().load_configuration().is_err());
 }
 
@@ -278,8 +268,8 @@ fn native_measurement_metadata_is_preserved_without_a_battery_field() {
     .configuration;
     save(&store, &planned);
     let loaded = load(&store);
-    let wire: Value = serde_json::from_str(&raw(&store)).unwrap();
-    assert!(wire["devices"][0]["native"].get("battery").is_none());
+    let wire: Value = native_document(&store, "sensor");
+    assert!(wire.get("battery").is_none());
     let device = loaded.devices[0].native.as_ref().unwrap().device();
     assert!(device.battery().is_none());
     assert_eq!(device.battery_issue(), Some("battery service is missing"));
@@ -373,8 +363,8 @@ fn illuminance_configuration_preserves_identity_range_and_ignores_steps() {
         .configuration;
         planned.devices[0].label = "Room light level".into();
         save(&store, &planned);
-        let wire: Value = serde_json::from_str(&raw(&store)).unwrap();
-        let illuminance = wire["devices"][0]["native"]["functions"]
+        let wire: Value = native_document(&store, "illuminance");
+        let illuminance = wire["functions"]
             .as_array()
             .unwrap()
             .iter()

@@ -1,4 +1,4 @@
-use super::configuration::{corrupt, load, next, raw, save, scope};
+use super::configuration::{load, native_document, next, save, scope, set_native_document};
 use crate::{
     configuration::CommittedConfiguration,
     device::FunctionKind,
@@ -28,7 +28,7 @@ fn save_v13(store: &Store) -> CommittedConfiguration {
 }
 
 fn shared_binding<'a>(configuration: &'a mut Value, id: &str) -> &'a mut Value {
-    let function = configuration["devices"][0]["native"]["functions"]
+    let function = configuration["functions"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
@@ -109,8 +109,8 @@ fn v13_round_trips_two_shared_fans_and_their_low_speed_operations() {
         Some(crate::xiaomi::capability::PropertyBinding { siid: 3, piid: 5 })
     );
 
-    let raw: Value = serde_json::from_str(&raw(&store)).unwrap();
-    let fans = raw["devices"][0]["native"]["functions"]
+    let raw: Value = native_document(&store, "bath");
+    let fans = raw["functions"]
         .as_array()
         .unwrap()
         .iter()
@@ -161,8 +161,8 @@ fn restored_heater_feedback_uses_the_original_instance_enum_tables() {
     )
     .configuration;
     save(&store, &planned);
-    let wire: Value = serde_json::from_str(&raw(&store)).unwrap();
-    let record = wire["devices"][0]["native"]["functions"]
+    let wire: Value = native_document(&store, "bath");
+    let record = wire["functions"]
         .as_array()
         .unwrap()
         .iter()
@@ -195,7 +195,7 @@ fn stored_shared_fan_must_match_its_channel_and_cloud_binding() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     save_v13(&store);
-    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
+    let valid: Value = native_document(&store, "bath");
     for (field, value) in [
         ("channel", json!("ventilation")),
         ("cloud_action", json!({"siid": 4, "aiid": 5})),
@@ -203,7 +203,7 @@ fn stored_shared_fan_must_match_its_channel_and_cloud_binding() {
     ] {
         let mut invalid = valid.clone();
         shared_binding(&mut invalid, "fan:3:2")[field] = value;
-        corrupt(&store, &invalid);
+        set_native_document(&store, "bath", &invalid);
         assert!(store.devices().load_configuration().is_err(), "{field}");
     }
 }

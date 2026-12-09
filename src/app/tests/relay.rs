@@ -76,7 +76,7 @@ fn terminal_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_
         let query =
             |command: &'static str| async { terminal.handle_line(command).await.unwrap().unwrap() };
         let mut database = open_database(store.path());
-        database.batch_execute("CREATE TRIGGER fail_mapping BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        database.batch_execute("CREATE TRIGGER fail_mapping BEFORE UPDATE OF device_type ON relay_channel BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
         let before = app.current();
         let committed = app.committed.listen();
         let changed = app.listen();
@@ -238,7 +238,7 @@ fn mapping_rebuild_keeps_late_subscriptions_and_commits_new_source_facts() {
         .unwrap();
     database
         .batch_execute(
-            "CREATE TRIGGER reject_rewrite BEFORE UPDATE ON bridge_configuration
+            "CREATE TRIGGER reject_rewrite BEFORE UPDATE ON relay_channel
          BEGIN SELECT RAISE(ABORT, 'already committed'); END;",
         )
         .unwrap();
@@ -307,7 +307,7 @@ fn a_pending_mapping_cannot_carry_subscriptions_across_a_home_change() {
 
     let mut db = open_database(store.path());
     db.batch_execute(
-        "CREATE TRIGGER fail_scope AFTER UPDATE ON bridge_configuration
+        "CREATE TRIGGER fail_scope AFTER UPDATE ON configuration_metadata
         BEGIN SELECT RAISE(ABORT, 'injected'); END;",
     )
     .unwrap();

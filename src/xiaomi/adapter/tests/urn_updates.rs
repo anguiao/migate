@@ -428,7 +428,7 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
         let old_attributes = old_matter.read(endpoint).await;
         let mut db = open_database(c.store.path());
         db.batch_execute(
-            "CREATE TRIGGER fail_urn_commit BEFORE UPDATE ON bridge_configuration
+            "CREATE TRIGGER fail_urn_commit BEFORE UPDATE ON device_admission
              BEGIN SELECT RAISE(ABORT, 'injected URN commit failure'); END;",
         )
         .unwrap();

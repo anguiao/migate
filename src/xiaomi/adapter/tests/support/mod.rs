@@ -213,11 +213,12 @@ pub(super) fn scope(uid: &str) -> Scope {
 pub(super) fn commit_natives(store: &Store, uid: &str, natives: &[SourceFixture]) {
     use crate::configuration::{CommittedConfiguration, CommittedDevice, CommittedFunction};
     let mut configuration = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope(uid)),
         root_version: 1,
+        max_endpoint: 1,
         descriptions: Vec::new(),
         devices: Vec::new(),
         groups: Vec::new(),
@@ -248,10 +249,7 @@ pub(super) fn commit_natives(store: &Store, uid: &str, natives: &[SourceFixture]
         endpoint += native.device().functions().len() as u16 + 1;
     }
     configuration.devices.sort_by(|a, b| a.key.cmp(&b.key));
-    store
-        .devices()
-        .commit_configuration(&configuration, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(store, &configuration);
 }
 pub(super) struct TestClock {
     pub(super) unix_start: i64,

@@ -1,9 +1,6 @@
 use super::{StorageError, Store};
 
-/// Application storage for the committed bridge configuration and its
-/// revocations. The complete configuration value and its private codec live in
-/// `storage::configuration`; native facts and the derived group graph belong to
-/// the `configuration` model.
+/// Application storage for the committed bridge configuration and its revocations.
 #[derive(Clone)]
 pub struct DeviceStore {
     pub(super) store: Store,

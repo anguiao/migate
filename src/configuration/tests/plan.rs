@@ -260,7 +260,8 @@ fn group_member_resolution_preserves_other_controls_and_rejects_ambiguity() {
         members: vec!["member".into()],
     };
     let configuration = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 11,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -289,6 +290,7 @@ fn group_member_resolution_preserves_other_controls_and_rejects_ambiguity() {
     instance["services"].as_array_mut().unwrap().push(second);
     let ambiguous = SourceFixture::new("member", "vendor.light", instance);
     let configuration = CommittedConfiguration {
+        max_endpoint: 11,
         devices: vec![
             committed_at("member", ambiguous, "Member", 1, 2),
             committed_at("group", group, "Group", 1, 10),
@@ -316,7 +318,8 @@ fn native_rgb_stays_native_without_member_description() {
     .unwrap();
     let native = SourceFixture::new("group", "devcea.light.ls2307", instance);
     let configuration = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 3,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -411,7 +414,8 @@ fn new_identity_allocates_version_one_and_imports_a_bounded_label() {
 fn identical_facts_reuse_without_change() {
     let native = outlet_native("outlet", 2);
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 3,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -439,7 +443,8 @@ fn hidden_member_republishes_with_a_version_bump() {
     let group_native = ct_light_native("group-1", 2700, 6500);
     let member_native = ct_light_native("member", 2700, 6500);
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 7,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -543,7 +548,8 @@ fn urn_only_change_is_reused_without_rebuild_or_a_version_bump() {
 fn removed_device_unpublishes_and_bumps_its_version() {
     let native = outlet_native("outlet", 2);
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 3,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -572,7 +578,8 @@ fn removed_device_unpublishes_and_bumps_its_version() {
 #[test]
 fn endpoint_exhaustion_is_explicit() {
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 65534,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -603,7 +610,8 @@ fn version_overflow_is_explicit() {
     let mut device = committed("light", before, "Light", u32::MAX);
     device.configuration_version = u32::MAX;
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 3,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -632,7 +640,8 @@ fn stale_revoked_member_cannot_affect_candidate_group_profile_or_shape() {
         members: vec!["member".into()],
     };
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 7,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -704,7 +713,8 @@ fn member_reordering_is_canonical_and_does_not_rebuild() {
         members: members.iter().map(|member| (*member).to_owned()).collect(),
     };
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 9,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -746,7 +756,8 @@ fn member_reordering_is_canonical_and_does_not_rebuild() {
 fn fresh_revocation_clear_replaces_the_native_instance() {
     let native = outlet_native("outlet", 2);
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 3,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -789,7 +800,8 @@ fn fresh_revocation_clear_replaces_the_native_instance() {
 fn scope_change_replaces_the_native_instance_with_the_same_key() {
     let native = outlet_native("outlet", 2);
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 3,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -803,7 +815,15 @@ fn scope_change_replaces_the_native_instance_with_the_same_key() {
         vec![source("outlet", native, None)],
         Vec::new(),
     );
-    let plan = plan(current, facts, BTreeMap::new()).unwrap();
+    let next_id = unique("fresh-outlet");
+    let plan = plan(
+        current,
+        facts,
+        BTreeMap::from([(key("outlet"), next_id.clone())]),
+    )
+    .unwrap();
+    assert_eq!(plan.configuration.devices[0].unique_id, next_id);
+    assert_eq!(plan.configuration.devices[0].endpoint, 4);
     assert!(plan.rebuild);
     assert_eq!(
         plan.operations,
@@ -819,7 +839,7 @@ fn scope_change_replaces_the_native_instance_with_the_same_key() {
             .configuration_version,
         1
     );
-    assert_eq!(plan.configuration.root_version, 2);
+    assert_eq!(plan.configuration.root_version, 3);
 }
 
 #[test]
@@ -840,7 +860,8 @@ fn hidden_member_replacement_rebuilds_without_a_version_bump() {
         members: vec!["member".into()],
     };
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 7,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -899,7 +920,8 @@ fn group_directory_metadata_change_does_not_rebuild() {
     renamed.instance_type = Some(LIGHT_TYPE.replace(":vendor-v1:1", ":vendor-v2:2"));
     renamed.error = Some("catalog note".into());
     let current = CommittedConfiguration {
-        temperature_bindings: Default::default(),
+        max_endpoint: 7,
+        sensor_bindings: Default::default(),
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope()),
@@ -1061,6 +1083,7 @@ fn heater_temperature_limit_change_replaces_native_with_the_same_function_id() {
     let before = SourceFixture::new("heater", "yeelink.bhf_light.v13", before);
     let after = SourceFixture::new("heater", "yeelink.bhf_light.v13", after);
     let initial = CommittedConfiguration {
+        max_endpoint: 6,
         scope: Some(scope()),
         root_version: 2,
         descriptions: vec![before.raw.clone()],

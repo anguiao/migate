@@ -1,7 +1,9 @@
-//! Configuration persistence through the private codec and real transaction.
-//! Historical endpoint reservations are independent from current native facts.
+//! Configuration persistence through relational rows and per-device documents.
 
-use super::database::{configuration_json, open_database, overwrite_configuration_json};
+use super::{
+    database::{native_json, open_database, overwrite_native_json},
+    fixtures,
+};
 pub(super) use crate::configuration::tests::support::{fixture, native, next, scope};
 use crate::xiaomi::capability::tests::source::SourceFixture;
 use crate::{
@@ -11,10 +13,11 @@ use crate::{
     storage::Store,
     xiaomi::capability::parse_device_for_model,
 };
-use diesel::connection::SimpleConnection;
+use diesel::{connection::SimpleConnection, prelude::*, sql_query, sql_types::Text};
 use serde_json::{Value, json};
 
 mod lighting;
+mod split_devices;
 
 const OUTLET: &str = include_str!("../../../../tests/fixtures/miot/outlet.json");
 const MULTI: &str = include_str!("../../../../tests/fixtures/miot/cuco-cp7pd.json");
@@ -36,9 +39,7 @@ fn persists_the_complete_original_miot_description() {
     )
     .configuration;
     save(&store, &configuration);
-    let saved: Value = serde_json::from_str(&raw(&store)).unwrap();
-    assert_eq!(saved["descriptions"][0]["instance"], expected);
-    assert_eq!(saved["descriptions"][0]["name"], "devcea.light.ls2307");
+    assert_eq!(load(&store).descriptions[0].instance, expected);
     assert_eq!(
         load(&store).descriptions[0].name.as_deref(),
         Some("devcea.light.ls2307")
@@ -47,58 +48,66 @@ fn persists_the_complete_original_miot_description() {
 }
 
 #[test]
-fn rejects_missing_or_mismatched_raw_source_without_modifying_storage() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    seed(&store, vec![fixture("did", "cuco.plug.v3", OUTLET)]);
-    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
-    for changed in [
-        {
-            let mut value = valid.clone();
-            value["descriptions"] = json!([]);
-            value
-        },
-        {
-            let mut value = valid.clone();
-            value["descriptions"][0]["instance"]["type"] =
-                json!("urn:miot-spec-v2:device:outlet:0000A002:other:1");
-            value
-        },
-        {
-            let mut value = valid.clone();
-            value["descriptions"][0]["model"] = json!("other.model");
-            value
-        },
-        {
-            let mut value = valid.clone();
-            value["descriptions"][0]
-                .as_object_mut()
-                .unwrap()
-                .remove("diagnostic");
-            value
-        },
+fn rejects_invalid_or_mismatched_raw_source_without_modifying_storage() {
+    for sql in [
+        "UPDATE device_admission SET instance_json = '{'",
+        "UPDATE device_admission SET instance_json = json_set(instance_json, '$.type',
+            'urn:miot-spec-v2:device:outlet:0000A002:other:1')",
+        "UPDATE device_admission SET model = 'other.model'",
+        "UPDATE device_admission SET diagnostic = 'unexpected diagnostic'",
     ] {
-        corrupt(&store, &changed);
-        let before = raw(&store);
-        assert!(store.devices().load_configuration().is_err());
-        assert_eq!(raw(&store), before);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        seed(&store, vec![fixture("did", "cuco.plug.v3", OUTLET)]);
+        assert_corruption_preserved(&store, sql);
     }
 }
 
 pub(super) fn save(store: &Store, config: &CommittedConfiguration) {
-    store.devices().commit_configuration(config, &[]).unwrap();
+    fixtures::save(store, config);
 }
 
 pub(super) fn load(store: &Store) -> CommittedConfiguration {
     store.devices().load_configuration().unwrap()
 }
 
-pub(super) fn raw(store: &Store) -> String {
-    configuration_json(&mut store.connection())
+pub(super) fn native_document(store: &Store, did: &str) -> Value {
+    native_json(&mut store.connection(), did)
 }
 
-pub(super) fn corrupt(store: &Store, value: &Value) {
-    overwrite_configuration_json(&mut store.connection(), value.to_string());
+pub(super) fn set_native_document(store: &Store, did: &str, document: &Value) {
+    overwrite_native_json(&mut store.connection(), did, document);
+}
+
+pub(super) fn set_native_with_matching_metadata(store: &Store, did: &str, document: &Value) {
+    let mut db = store.connection();
+    let model = document["model"].as_str().unwrap();
+    let instance_type = document["instance_type"].as_str().unwrap();
+    sql_query(
+        "UPDATE device_admission SET model = ?, instance_type = ?,
+         instance_json = json_set(instance_json, '$.type', ?)
+         WHERE source = 'xiaomi' AND device_id = ?",
+    )
+    .bind::<Text, _>(model)
+    .bind::<Text, _>(instance_type)
+    .bind::<Text, _>(instance_type)
+    .bind::<Text, _>(did)
+    .execute(&mut *db)
+    .unwrap();
+    overwrite_native_json(&mut db, did, document);
+}
+
+pub(super) fn assert_corruption_preserved(store: &Store, sql: &str) {
+    let mut db = open_database(store.path());
+    db.batch_execute("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF;")
+        .unwrap();
+    db.batch_execute(sql).unwrap();
+    drop(db);
+    let before = std::fs::read(store.path()).unwrap();
+    let error = store.devices().load_configuration().unwrap_err();
+    assert_eq!(error.operation(), "load bridge configuration");
+    assert_eq!(error.path(), store.path());
+    assert!(std::fs::read(store.path()).unwrap() == before, "{sql}");
 }
 
 pub(super) fn seed(store: &Store, devices: Vec<SourceFixture>) -> CommittedConfiguration {
@@ -113,28 +122,34 @@ pub(super) fn seed(store: &Store, devices: Vec<SourceFixture>) -> CommittedConfi
 }
 
 #[test]
-fn a_device_present_in_two_scopes_keeps_its_saved_identity_and_excludes_runtime_facts() {
+fn a_device_present_in_two_scopes_gets_a_new_identity_and_endpoints() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let outlet = fixture("did", "cuco.plug.v3", OUTLET);
     let mut config = seed(&store, vec![outlet.clone()]);
     config.devices[0].label = "Home name".into();
     save(&store, &config);
-    let identity = config.devices[0].clone();
+    let original_identity = config.devices[0].unique_id.clone();
     for target in [
         scope("account-two", "home"),
         scope("account-two", "different-home"),
+        scope("account", "home"),
     ] {
+        let last_max = config.max_endpoint;
         config = next(&config, target.clone(), vec![outlet.clone()]).configuration;
         save(&store, &config);
-        assert_eq!(load(&store).scope, Some(target));
-        assert_eq!(load(&store).devices, std::slice::from_ref(&identity));
+        let restored = load(&store);
+        assert_eq!(restored.scope, Some(target));
+        assert_eq!(restored.devices.len(), 1);
+        assert_ne!(restored.devices[0].unique_id, original_identity);
+        assert_eq!(restored.devices[0].label, "cuco.plug.v3");
+        assert!(restored.devices[0].endpoint > last_max);
+        assert!(restored.devices[0].functions[0].endpoint > last_max);
     }
     drop(store);
     let store = Store::open(dir.path()).unwrap();
     assert_eq!(load(&store), config);
-    let encoded: Value = serde_json::from_str(&raw(&store)).unwrap();
-    let native = &encoded["devices"][0]["native"];
+    let native = native_document(&store, "did");
     for dynamic in [
         "online",
         "authenticated",
@@ -168,7 +183,13 @@ fn late_write_failure_preserves_configuration_and_revocations() {
     changed.devices[0].label = "Must roll back".into();
     let error = store
         .devices()
-        .commit_configuration(&changed, std::slice::from_ref(&revocation.key))
+        .commit_configuration(
+            &original,
+            &changed,
+            &Default::default(),
+            std::slice::from_ref(&revocation.key),
+            None,
+        )
         .unwrap_err();
     let source = error.source().unwrap();
     assert_eq!(source.to_string(), "SQLite statement failed");
@@ -182,7 +203,13 @@ fn late_write_failure_preserves_configuration_and_revocations() {
     db.batch_execute("DROP TRIGGER reject_clear;").unwrap();
     store
         .devices()
-        .commit_configuration(&changed, &[revocation.key])
+        .commit_configuration(
+            &original,
+            &changed,
+            &Default::default(),
+            &[revocation.key],
+            None,
+        )
         .unwrap();
     assert_eq!(load(&store), changed);
     assert!(store.devices().load_revocations().unwrap().is_empty());
@@ -228,43 +255,32 @@ fn stored_identity_names_and_endpoints_survive_withdrawal_and_republication() {
 
 #[test]
 fn invalid_stored_publications_preserve_the_original_bytes_and_bridge_identity() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    seed(&store, vec![fixture("multi", "cuco.plug.cp7pd", MULTI)]);
-    let valid: Value = serde_json::from_str(&raw(&store)).unwrap();
-    let bridge = store.load_identity().unwrap().bridge_id;
-    for (pointer, replacement) in [
-        ("/devices/0/functions/2/id", json!("")),
-        ("/devices/0/functions/2/id", json!("outlet_1")),
-        ("/devices/0/functions/2/endpoint", json!(3)),
-        ("/devices/0/functions/2/endpoint", json!(65535)),
-        ("/devices/0/endpoint", json!(3)),
-        ("/devices/0/unique_id", json!("broken")),
-        ("/devices/0/configuration_version", json!(0)),
-        ("/devices/0/functions/0/endpoint", json!(2)),
-        ("/root_version", json!(0)),
-        ("/scope", Value::Null),
-        ("/devices/0/native/functions/2/kind", json!("unknown")),
-        ("/devices/0/label", json!("x".repeat(33))),
-        ("/devices/0/functions", json!([])),
+    for sql in [
+        "UPDATE function_reservation SET function_id = '' WHERE endpoint = 5",
+        "UPDATE function_reservation SET endpoint = 65535 WHERE endpoint = 5",
+        "UPDATE device_identity SET endpoint = 3",
+        "UPDATE device_identity SET unique_id = 'broken'",
+        "UPDATE device_identity SET configuration_version = 0",
+        "UPDATE function_reservation SET endpoint = 2 WHERE endpoint = 3",
+        "UPDATE configuration_metadata SET root_version = 0",
+        "UPDATE configuration_metadata SET max_endpoint = 3",
+        "UPDATE configuration_metadata SET uid = NULL, home_id = NULL",
+        "UPDATE configuration_metadata SET uid = NULL",
+        "UPDATE configuration_metadata SET waiting_for_home = 2",
+        "DELETE FROM configuration_metadata",
+        "UPDATE device_admission SET native_json = json_set(native_json, '$.functions[2].kind', 'unknown')",
+        "UPDATE device_identity SET label = '123456789012345678901234567890123'",
+        "DELETE FROM function_reservation",
+        "DELETE FROM function_reservation WHERE endpoint = 5",
+        "DELETE FROM device_identity",
     ] {
-        let mut encoded = valid.clone();
-        *encoded.pointer_mut(pointer).unwrap() = replacement;
-        corrupt(&store, &encoded);
-        assert!(store.devices().load_configuration().is_err(), "{pointer}");
-        assert_eq!(raw(&store), encoded.to_string());
-        assert_eq!(store.load_identity().unwrap().bridge_id, bridge);
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        seed(&store, vec![fixture("multi", "cuco.plug.cp7pd", MULTI)]);
+        let bridge = store.load_identity().unwrap();
+        assert_corruption_preserved(&store, sql);
+        assert_eq!(store.load_identity().unwrap(), bridge);
     }
-    let mut missing = valid;
-    missing["devices"][0]["functions"]
-        .as_array_mut()
-        .unwrap()
-        .pop();
-    corrupt(&store, &missing);
-    assert!(
-        store.devices().load_configuration().is_err(),
-        "a current native function must have an endpoint reservation"
-    );
 }
 
 #[test]
@@ -273,9 +289,15 @@ fn failed_configuration_write_does_not_allocate_endpoints() {
     let store = Store::open(dir.path()).unwrap();
     let before = load(&store);
     let multi = fixture("multi", "cuco.plug.cp7pd", MULTI);
-    let planned = next(&before, scope("account", "home"), vec![multi.clone()]).configuration;
-    store.connection().batch_execute("CREATE TRIGGER reject_configuration AFTER UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'secret'); END;").unwrap();
-    assert!(store.devices().commit_configuration(&planned, &[]).is_err());
+    let plan = next(&before, scope("account", "home"), vec![multi.clone()]);
+    let planned = &plan.configuration;
+    store.connection().batch_execute("CREATE TRIGGER reject_configuration AFTER UPDATE ON configuration_metadata BEGIN SELECT RAISE(ABORT, 'secret'); END;").unwrap();
+    assert!(
+        store
+            .devices()
+            .commit_configuration(&before, planned, &plan.confirmed_admissions, &[], None)
+            .is_err()
+    );
     assert_eq!(load(&store), before);
     store
         .connection()
@@ -320,10 +342,106 @@ fn cache_and_selected_scope_are_account_and_home_scoped() {
             .collect::<Vec<_>>(),
         ["third"]
     );
-    let history = restored.device(&first.devices[0].key).unwrap();
-    assert_eq!(history.unique_id, first.devices[0].unique_id);
-    assert_eq!(history.functions, first.devices[0].functions);
-    assert!(history.native.is_none());
+    assert!(restored.device(&first.devices[0].key).is_none());
+    assert!(restored.device(&second.devices[0].key).is_none());
+    assert!(restored.devices[0].endpoint > second.max_endpoint);
+}
+
+#[test]
+fn an_empty_replacement_home_preserves_the_allocated_endpoint_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let outlet = fixture("did", "cuco.plug.v3", OUTLET);
+    let original = seed(&store, vec![outlet.clone()]);
+
+    let home = scope("other-account", "new-home");
+    let empty = next(&original, home.clone(), Vec::new()).configuration;
+    assert_eq!(empty.max_endpoint, original.max_endpoint);
+    save(&store, &empty);
+    drop(store);
+    let reopened = Store::open(dir.path()).unwrap();
+    let restored = load(&reopened);
+    assert_eq!(restored, empty);
+    assert!(restored.devices.is_empty());
+    let next = next(&restored, home, vec![outlet]).configuration;
+    assert!(next.devices[0].endpoint > original.max_endpoint);
+    assert!(next.devices[0].functions[0].endpoint > original.max_endpoint);
+    save(&reopened, &next);
+    assert_eq!(load(&reopened), next);
+}
+
+#[test]
+fn admission_requires_confirmation_and_an_update_cannot_recreate_a_missing_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let before = load(&store);
+    let outlet = fixture("did", "cuco.plug.v3", OUTLET);
+    let plan = next(&before, scope("account", "home"), vec![outlet]);
+    assert!(
+        store
+            .devices()
+            .commit_configuration(&before, &plan.configuration, &Default::default(), &[], None)
+            .is_err()
+    );
+    assert_eq!(load(&store), before);
+    store
+        .devices()
+        .commit_configuration(
+            &before,
+            &plan.configuration,
+            &plan.confirmed_admissions,
+            &[],
+            None,
+        )
+        .unwrap();
+
+    let current = plan.configuration;
+    open_database(store.path())
+        .batch_execute("DELETE FROM device_admission WHERE device_id = 'did'")
+        .unwrap();
+    let mut candidate = current.clone();
+    candidate.descriptions[0].name = Some("New description".into());
+    let error = store
+        .devices()
+        .commit_configuration(&current, &candidate, &plan.confirmed_admissions, &[], None)
+        .unwrap_err();
+    assert!(error.to_string().contains("SQLite record is missing"));
+    assert!(load(&store).descriptions.is_empty());
+}
+
+#[test]
+fn unpublished_admission_changes_are_written_without_publication_or_identity_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let previous = seed(&store, vec![fixture("outlet", "cuco.plug.v3", OUTLET)]);
+    let mut unsupported = fixture("unsupported", "vendor.not_recognized", OUTLET).raw;
+    unsupported.diagnostic = Some("No supported capabilities".into());
+    let mut candidate = previous.clone();
+    candidate.descriptions.push(unsupported.clone());
+    let confirmations = [unsupported.key].into_iter().collect();
+    let mut db = open_database(store.path());
+    db.batch_execute(
+        "CREATE TRIGGER reject_identity BEFORE UPDATE ON device_identity
+           BEGIN SELECT RAISE(ABORT, 'identity rewrite'); END;
+         CREATE TRIGGER reject_metadata BEFORE UPDATE ON configuration_metadata
+           BEGIN SELECT RAISE(ABORT, 'metadata rewrite'); END;
+         CREATE TRIGGER reject_existing_description BEFORE UPDATE ON device_admission
+           WHEN NEW.device_id = 'outlet' BEGIN SELECT RAISE(ABORT, 'unrelated description'); END;",
+    )
+    .unwrap();
+    store
+        .devices()
+        .commit_configuration(&previous, &candidate, &confirmations, &[], None)
+        .unwrap();
+    assert_eq!(load(&store), candidate);
+    let mut changed = candidate.clone();
+    changed.descriptions[1].diagnostic = Some("A different recognition issue".into());
+    store
+        .devices()
+        .commit_configuration(&candidate, &changed, &Default::default(), &[], None)
+        .unwrap();
+    assert_eq!(load(&store), changed);
+    assert_eq!(previous.derive().published, changed.derive().published);
 }
 
 #[test]
@@ -394,7 +512,7 @@ fn confirmed_relations_and_historical_reservations_commit_as_one_configuration()
     assert!(
         store
             .devices()
-            .commit_configuration(&changed, &[revoke.key])
+            .commit_configuration(&planned, &changed, &Default::default(), &[revoke.key], None)
             .is_err()
     );
     assert_eq!(
@@ -457,7 +575,6 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
         .put(PERSISTENT_SUBSCRIPTIONS_START, &subscription)
         .unwrap();
     store.matter().put(BASIC_INFO_KEY, &unrelated).unwrap();
-    let saved_json = raw(&store);
     store
         .connection()
         .batch_execute(
@@ -465,19 +582,22 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
          BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
         )
         .unwrap();
+    let saved_db = std::fs::read(store.path()).unwrap();
 
     assert!(
         store
             .devices()
-            .commit_configuration_with_reset(
+            .commit_configuration(
+                &before,
                 &after,
+                &Default::default(),
                 std::slice::from_ref(&key),
                 Some(matter::subscription_keys()),
             )
             .is_err()
     );
     assert_eq!(load(&store), before);
-    assert_eq!(raw(&store), saved_json);
+    assert!(std::fs::read(store.path()).unwrap() == saved_db);
     assert_eq!(store.devices().load_revocations().unwrap(), [revocation]);
     assert_eq!(
         store.matter().get(PERSISTENT_SUBSCRIPTIONS_START).unwrap(),
@@ -494,7 +614,13 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
         .unwrap();
     store
         .devices()
-        .commit_configuration_with_reset(&after, &[key], Some(matter::subscription_keys()))
+        .commit_configuration(
+            &before,
+            &after,
+            &Default::default(),
+            &[key],
+            Some(matter::subscription_keys()),
+        )
         .unwrap();
     drop(store);
     let restored = Store::open(dir.path()).unwrap();
@@ -514,50 +640,26 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
 }
 
 #[test]
-fn storage_rejects_invalid_relay_identity_mode_and_missing_fields() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    let mut valid = seed(
-        &store,
-        vec![fixture(
-            "panel",
-            "zimi.switch.dhkg05",
-            include_str!("../../../../tests/fixtures/miot/zimi-dhkg05.json"),
-        )],
-    );
-    valid.relay_channels[0].mode = Some(crate::device::RelayMode::Wired);
-    save(&store, &valid);
-    let original: Value = serde_json::from_str(&raw(&store)).unwrap();
-    for corruption in 0..7 {
-        let mut value = original.clone();
-        match corruption {
-            0 => {
-                value.as_object_mut().unwrap().remove("relay_channels");
-            }
-            1 => {
-                value["relay_channels"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("mode");
-            }
-            2 => value["relay_channels"][0]["mode"] = serde_json::json!("unsupported"),
-            3 => value["relay_channels"][0]["unique_id"] = serde_json::json!("invalid"),
-            4 => value["relay_channels"][0]["label"] = serde_json::json!("x".repeat(33)),
-            5 => value["relay_channels"][0]["key"]["function_id"] = serde_json::json!("relay:99"),
-            6 => {
-                let duplicate = value["relay_channels"][0].clone();
-                value["relay_channels"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(duplicate);
-            }
-            _ => unreachable!(),
-        }
-        corrupt(&store, &value);
-        assert!(
-            store.devices().load_configuration().is_err(),
-            "corruption {corruption}"
+fn storage_rejects_invalid_relay_identity_and_missing_function_reservation() {
+    for sql in [
+        "UPDATE relay_channel SET mode = 'unsupported'",
+        "UPDATE relay_channel SET device_type = 'unsupported'",
+        "UPDATE relay_channel SET unique_id = 'invalid' WHERE function_id = 'relay:2'",
+        "UPDATE relay_channel SET label = '123456789012345678901234567890123'",
+        "UPDATE relay_channel SET function_id = 'relay:99' WHERE function_id = 'relay:2'",
+        "UPDATE relay_channel SET configuration_version = 4294967296",
+        "UPDATE relay_channel SET unique_id = (SELECT unique_id FROM device_identity) WHERE function_id = 'relay:2'",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        seed(
+            &store,
+            vec![fixture(
+                "panel",
+                "zimi.switch.dhkg05",
+                include_str!("../../../../tests/fixtures/miot/zimi-dhkg05.json"),
+            )],
         );
-        assert_eq!(serde_json::from_str::<Value>(&raw(&store)).unwrap(), value);
+        assert_corruption_preserved(&store, sql);
     }
 }

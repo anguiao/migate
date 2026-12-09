@@ -51,8 +51,8 @@ fn make_plan(
             })
             .collect(),
     };
-    let identities = if current.device(&key).is_none() {
-        BTreeMap::from([(key, "0123456789abcdef0123456789abcdef".into())])
+    let identities = if current.scope != facts.scope || current.device(&key).is_none() {
+        BTreeMap::from([(key, uuid::Uuid::new_v4().simple().to_string())])
     } else {
         BTreeMap::new()
     };
@@ -72,7 +72,7 @@ fn make_plan(
 }
 
 #[test]
-fn labels_identity_and_confirmed_modes_survive_refresh_and_home_changes() {
+fn relay_settings_survive_same_home_refresh_but_reset_on_home_changes() {
     let name = "很长的客厅墙壁开关名称继续延长";
     let multi = fixture("panel", false, name);
     let splits = vec![SplitDevice {
@@ -183,9 +183,9 @@ fn labels_identity_and_confirmed_modes_survive_refresh_and_home_changes() {
         .unwrap();
     assert_ne!(b.endpoint, middle.endpoint);
     assert_ne!(b.unique_id, middle.unique_id);
-    let back = make_plan(&home_b.configuration, multi, "home-a", &[], splits);
-    assert_eq!(get(&back.configuration, 3).endpoint, middle.endpoint);
-    assert_eq!(get(&back.configuration, 3).unique_id, middle.unique_id);
+    let back = make_plan(&home_b.configuration, multi, "home-a", &wired, splits);
+    assert!(get(&back.configuration, 3).endpoint > home_b.configuration.max_endpoint);
+    assert_ne!(get(&back.configuration, 3).unique_id, middle.unique_id);
     assert_eq!(
         back.derived.published_relays,
         restored.derived.published_relays

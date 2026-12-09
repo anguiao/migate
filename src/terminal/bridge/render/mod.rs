@@ -210,7 +210,7 @@ fn ambient_source(
     ambient: AmbientTemperature,
     status: &crate::xiaomi::adapter::AdapterStatus,
 ) -> Option<AmbientSource> {
-    let source = view.current.configuration.temperature_bindings.get(key)?;
+    let source = view.current.configuration.sensor_bindings.get(key)?;
     let device = view.get(&source.device);
     let last_reading = if matches!(ambient, AmbientTemperature::Available(_)) {
         None

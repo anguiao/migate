@@ -38,7 +38,7 @@ fn uncommitted_profile_does_not_replace_the_running_direct_source() {
         assert_eq!(plan.operations[0].kind, OperationKind::ReplacedNative);
         let mut db = open_database(control.store.path());
         db.batch_execute(
-            "CREATE TRIGGER reject_profile_commit BEFORE UPDATE ON bridge_configuration
+            "CREATE TRIGGER reject_profile_commit BEFORE UPDATE ON device_admission
              BEGIN SELECT RAISE(ABORT, 'injected profile commit failure'); END;",
         )
         .unwrap();
@@ -120,14 +120,11 @@ fn mcn02_saved_scope_rebuilds_offline_with_the_same_identity_and_controls() {
     let token = Token::parse("00112233445566778899aabbccddeeff").unwrap();
     let peer = LegacyDevice::new(token.clone(), did.parse().unwrap());
     let mut before = rig.store.devices().load_configuration().unwrap();
-    before.temperature_bindings.insert(
+    before.sensor_bindings.insert(
         FunctionKey::new(DeviceKey::new("xiaomi", did), "air-conditioner:2"),
         FunctionKey::new(DeviceKey::new("xiaomi", "sensor"), "temperature:3:1001"),
     );
-    rig.store
-        .devices()
-        .commit_configuration(&before, &[])
-        .unwrap();
+    crate::storage::tests::fixtures::save(&rig.store, &before);
     rig.store
         .matter()
         .put(rs_matter::persist::FABRIC_KEYS_START + 1, b"fabric")

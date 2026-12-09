@@ -48,7 +48,9 @@ pub(crate) fn next(
     let new_identities = facts
         .devices
         .iter()
-        .filter(|device| current.device(&device.description.raw.key).is_none())
+        .filter(|device| {
+            current.scope != facts.scope || current.device(&device.description.raw.key).is_none()
+        })
         .map(|device| {
             (
                 device.description.raw.key.clone(),

@@ -16,10 +16,9 @@ use diesel::{
 use std::{
     cell::{RefCell, RefMut},
     fs,
-    path::{self, Path, PathBuf},
+    path::{Path, PathBuf},
     rc::Rc,
 };
-use url::Url;
 
 /// Application storage. Clones share one connection on the local executor.
 #[derive(Clone)]
@@ -45,28 +44,22 @@ impl Store {
         if !directory_ready {
             prepare_directory(directory)?;
         }
-        let path = directory.join("state.db");
+        let path = directory.join(schema::FILE_NAME);
         let new = !path
             .try_exists()
             .map_err(|e| StorageError::new(&path, "locate database", e))?;
         if new {
             require_empty_directory(directory)?;
+        } else {
+            schema::validate_file(&path)?;
         }
 
-        let absolute = path::absolute(&path)
-            .map_err(|error| StorageError::new(&path, "resolve database path", error))?;
-        let url = Url::from_file_path(absolute)
-            .map_err(|()| StorageError::new(&path, "open database", "invalid SQLite file path"))?;
+        let url = schema::file_url(&path)?;
         let mut connection = SqliteConnection::establish(url.as_str())
             .map_err(|_| StorageError::new(&path, "open database", "SQLite connection failed"))?;
         connection
             .batch_execute("PRAGMA busy_timeout = 5000;")
             .map_err(|error| StorageError::database(&path, "configure database timeout", error))?;
-        if !new {
-            // Reject unsupported or damaged databases before changing
-            // permissions, the journal mode or any other file state.
-            schema::validate(&mut connection, &path)?;
-        }
         prepare_directory(directory)?;
         private_permissions(&path, 0o600)?;
         connection

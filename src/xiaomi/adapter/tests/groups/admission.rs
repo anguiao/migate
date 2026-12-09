@@ -10,7 +10,7 @@ fn readmitted_group_waits_for_its_new_native_description() {
         let key = DeviceKey::new("xiaomi", "group-1");
         let mut db = open_database(c.store.path());
         db.batch_execute(
-            "CREATE TRIGGER block_withdrawal BEFORE UPDATE ON bridge_configuration
+            "CREATE TRIGGER block_withdrawal BEFORE DELETE ON device_admission
             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
         .unwrap();
@@ -217,7 +217,7 @@ fn native_group_publication_preserves_complete_configuration_on_storage_failure(
         assert!(c.publication.current().published_device(&member).is_none());
 
         let mut db = open_database(c.store.path());
-        db.batch_execute("CREATE TRIGGER fail_configuration BEFORE UPDATE ON bridge_configuration WHEN NEW.json LIKE '%member-new%' BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        db.batch_execute("CREATE TRIGGER fail_configuration BEFORE INSERT ON light_group_member WHEN NEW.member_did = 'member-new' BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
         // A newly confirmed member changes the candidate relation; the serving
         // source, identity and repair inputs must remain on the old full view.
         {

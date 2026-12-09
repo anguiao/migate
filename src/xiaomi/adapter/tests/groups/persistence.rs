@@ -132,7 +132,7 @@ fn revoked_native_group_stays_reserved_and_startup_recovery_skips_it() {
         // writes its tombstone while the identity update keeps failing.
         let mut db = open_database(store.path());
         db.batch_execute(
-            "CREATE TRIGGER fail_identity BEFORE UPDATE ON bridge_configuration
+            "CREATE TRIGGER fail_identity BEFORE DELETE ON device_admission
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
         .unwrap();

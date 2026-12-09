@@ -1,7 +1,7 @@
 //! Native measurement observations, timestamps and read ordering.
 
 use super::*;
-use crate::storage::tests::database::{configuration_json, open_database};
+use crate::storage::tests::database::{native_json, open_database};
 
 #[test]
 fn committed_sensor_identities_restart_with_unknown_observations() {
@@ -25,18 +25,10 @@ fn committed_sensor_identities_restart_with_unknown_observations() {
     .map(|(did, model, text)| (did, model, serde_json::from_str(text).unwrap()));
     let rig = Rig::custom_lights(&samples);
     let stored_native = |store: &Store| {
-        let json = configuration_json(&mut open_database(store.path()));
-        let configuration: Value = serde_json::from_str(&json).unwrap();
-        configuration["devices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|device| {
-                (
-                    device["device_id"].as_str().unwrap().to_owned(),
-                    device["native"].clone(),
-                )
-            })
+        let mut db = open_database(store.path());
+        ["co2", "lux", "contact"]
+            .into_iter()
+            .map(|did| (did.to_string(), native_json(&mut db, did)))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
     let before_observations = stored_native(&rig.store);

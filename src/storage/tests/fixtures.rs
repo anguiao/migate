@@ -70,11 +70,35 @@ pub(crate) fn relation(
     }
 }
 
-pub(crate) fn save(store: &Store, configuration: &CommittedConfiguration) {
+pub(crate) fn save(
+    store: &Store,
+    configuration: &CommittedConfiguration,
+) -> CommittedConfiguration {
+    let current = store.devices().load_configuration().unwrap();
+    let mut configuration = configuration.clone();
+    let reserved_max = configuration
+        .devices
+        .iter()
+        .flat_map(|device| {
+            std::iter::once(device.endpoint)
+                .chain(device.functions.iter().map(|function| function.endpoint))
+        })
+        .max()
+        .unwrap_or(1);
+    configuration.max_endpoint = configuration
+        .max_endpoint
+        .max(reserved_max)
+        .max(current.max_endpoint);
+    let confirmations = configuration
+        .descriptions
+        .iter()
+        .map(|raw| raw.key.clone())
+        .collect();
     store
         .devices()
-        .commit_configuration(configuration, &[])
+        .commit_configuration(&current, &configuration, &confirmations, &[], None)
         .unwrap();
+    store.devices().load_configuration().unwrap()
 }
 
 pub(crate) fn native(id: &str, model: &str, instance: serde_json::Value) -> SourceFixture {
@@ -111,7 +135,9 @@ pub(crate) fn planned_from(
     let new_identities = facts
         .devices
         .iter()
-        .filter(|device| current.device(&device.description.raw.key).is_none())
+        .filter(|device| {
+            current.scope != facts.scope || current.device(&device.description.raw.key).is_none()
+        })
         .map(|device| {
             (
                 device.description.raw.key.clone(),
@@ -130,8 +156,7 @@ pub(crate) fn planned_from(
         |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),
     )
     .unwrap();
-    save(store, &plan.configuration);
-    plan.configuration
+    save(store, &plan.configuration)
 }
 
 pub(crate) fn device_key(id: &str) -> DeviceKey {
