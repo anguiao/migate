@@ -58,6 +58,7 @@ cargo build --locked --release
 - [设备功能组合与内置适配补丁方案](docs/specs/2026-10-29-device-capability-composition/spec.md)
 - [空调控制与状态同步方案](docs/specs/2026-10-30-air-conditioner-control/spec.md)
 - [IP 局域网直连与旧 miIO 适配方案](docs/specs/2026-11-01-ip-lan-and-legacy-miio/spec.md)
+- [SQLite 存储结构与 Diesel 迁移](docs/specs/2026-12-09-diesel-storage/spec.md)
 
 每次 `auth login` 使用新的米家二维码完成登录，并自动完成 HA OAuth 授权：米家会话用于设备云端 HTTP，HA OAuth 指小米账号对官方 `Xiaomi Home (Home Assistant Integration)` 应用的授权，用于云端 MQTT 和中枢客户端证书，无需运行 Home Assistant。认证协议参考[小米官方 Home Assistant 集成](https://github.com/XiaoMi/ha_xiaomi_home)，使用该集成的 OAuth 应用配置。MiGate 是个人爱好项目，该授权归属于 HA 应用，不代表小米为 MiGate 提供独立授权或官方支持。参考来源与使用前提见[米家认证方案](docs/specs/2026-09-11-xiaomi-authentication/spec.md#认证方案与云端依赖)；注明来源不会扩大[上游许可证](https://github.com/XiaoMi/ha_xiaomi_home/blob/main/LICENSE.md)的授权范围。
 
@@ -74,7 +75,7 @@ cargo build --locked --release
 | `src/app/` | 应用组装、生效配置、事务提交与激活、来源和 Matter 的运行生命周期。 |
 | `src/device/lighting/` | 灯光轨迹、时钟、逐帧提交与原始动作进度。 |
 | `src/matter/` | 显式发布形状、协议命令规划、单位换算、属性投影、版本与报告、配对。 |
-| `src/storage/` | 完整配置的私有编码与事务、独立撤权记录、认证、桥接身份及协议数据存储。 |
+| `src/storage/` | 通过共享的 Diesel 连接保存网桥身份、设备接入与配置、账号和直连凭据，按键读写 Matter 协议字节。 |
 | `src/xiaomi/auth/` | 米家扫码登录、HA OAuth 授权衔接、凭据恢复与分项状态报告。 |
 | `src/xiaomi/mijia/` | 米家会话、设备 HTTP 签名与传输、设备目录、属性、Action 和旧 miIO RPC 接口及解析。 |
 | `src/xiaomi/cloud/` | HA OAuth、证书接口、云端 MQTT 通知与独立的原始 MIoT 描述加载。 |
