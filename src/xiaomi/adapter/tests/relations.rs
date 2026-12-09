@@ -60,7 +60,8 @@ fn present_record_with_missing_membership_keeps_the_last_relation() {
             &home(&["member-2"]),
         );
         assert_eq!(update.active.len(), 1, "last relation must be preserved");
-        assert!(update.withdrawn.is_empty());
+        assert!(update.deactivated.is_empty());
+        assert!(update.removed.is_empty());
         assert_eq!(update.errors.len(), 1);
         assert_eq!(update.active[0].membership.group_did, "group-1");
         assert!(update.active[0].error.is_some());
@@ -87,7 +88,14 @@ fn confirmed_empty_withdraws_while_the_record_remains_reserved() {
         &home(&["member-2"]),
     );
     assert!(update.active.is_empty());
-    assert_eq!(update.withdrawn, ["group-1"]);
+    assert_eq!(
+        update
+            .deactivated
+            .iter()
+            .map(|group| group.membership.group_did.as_str())
+            .collect::<Vec<_>>(),
+        ["group-1"]
+    );
     assert!(update.errors.is_empty(), "empty is not a parse failure");
     // The reserved record is still associated with its outer DID, so a later
     // present-but-invalid record is not mistaken for an absent group.
@@ -98,7 +106,8 @@ fn confirmed_empty_withdraws_while_the_record_remains_reserved() {
     );
     assert!(relations.get("group-1").is_some());
     assert!(!update.errors.is_empty());
-    assert!(update.withdrawn.is_empty());
+    assert!(update.deactivated.is_empty());
+    assert!(update.removed.is_empty());
     assert!(update.active.is_empty());
 }
 
@@ -114,7 +123,7 @@ fn complete_directory_absence_deletes_a_known_group() {
         &home(&["member-2"]),
     );
     let update = relations.apply(&catalog(vec![]), &scope(), &home(&["member-2"]));
-    assert_eq!(update.withdrawn, ["group-1"]);
+    assert_eq!(update.removed, ["group-1"]);
     assert!(update.active.is_empty());
     assert!(update.errors.is_empty());
     assert!(relations.get("group-1").is_none());
@@ -146,7 +155,8 @@ fn out_of_home_members_are_inactive_and_authorship_did_may_differ() {
     );
     assert_eq!(update.active.len(), 1);
     assert_eq!(update.active[0].record_did, "outer-record-2");
-    assert!(update.withdrawn.is_empty());
+    assert!(update.deactivated.is_empty());
+    assert!(update.removed.is_empty());
 }
 
 #[test]
@@ -161,7 +171,8 @@ fn first_time_empty_relation_cannot_establish_scope() {
         &home(&[]),
     );
     assert!(update.active.is_empty());
-    assert!(update.withdrawn.is_empty());
+    assert!(update.deactivated.is_empty());
+    assert!(update.removed.is_empty());
     assert!(update.errors.is_empty());
     // No invented scope exists, so a later failed record cannot revive one.
     let update = relations.apply(
@@ -202,7 +213,7 @@ fn nested_group_members_produce_a_diagnostic_without_hiding() {
     let update = relations.apply(&catalog(vec![outer]), &scope(), &members);
     assert_eq!(update.active.len(), 1);
     assert_eq!(update.active[0].membership.group_did, "outer");
-    assert_eq!(update.withdrawn, ["inner"]);
+    assert_eq!(update.removed, ["inner"]);
     assert!(update.errors.is_empty());
 }
 
@@ -229,7 +240,8 @@ fn home_switch_scopes_successful_confirmation_and_drops_old_home_retention() {
         &home(&["member-2"]),
     );
     assert!(update.active.is_empty());
-    assert!(update.withdrawn.contains(&"group-1".to_string()));
+    assert!(update.deactivated.is_empty());
+    assert!(update.removed.is_empty());
     // A successful confirmation in the new home uses the current scope, so a
     // later native fetch is not discarded by a stale scope guard.
     let update = relations.apply(
@@ -260,7 +272,8 @@ fn mixed_home_members_keep_the_full_confirmed_list_and_stay_active() {
         &home(&["member-2"]),
     );
     assert!(update.errors.is_empty(), "{:?}", update.errors);
-    assert!(update.withdrawn.is_empty());
+    assert!(update.deactivated.is_empty());
+    assert!(update.removed.is_empty());
     assert_eq!(update.active.len(), 1);
     assert_eq!(update.active[0].record_did, "mixed-record");
     assert!(!update.active[0].membership.is_physical);

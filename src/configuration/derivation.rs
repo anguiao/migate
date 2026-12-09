@@ -27,7 +27,8 @@ impl CommittedConfiguration {
         let groups = relations_by_did(&self.groups);
         let mut derived = derive_picture(
             self.devices.iter().filter_map(|device| {
-                device.native.as_ref().map(|native| DerivationDevice {
+                let native = device.native.as_ref()?;
+                (!self.is_split_alias(&device.key)).then_some(DerivationDevice {
                     key: &device.key,
                     native,
                     label: &device.label,

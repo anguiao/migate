@@ -1,6 +1,6 @@
 use super::{StorageError, Store, row::Blob, schema::xiaomi_lan};
 use crate::{configuration::Scope, xiaomi::lan::Token};
-use diesel::prelude::*;
+use diesel::{prelude::*, result::QueryResult, sqlite::SqliteConnection};
 use std::net::Ipv4Addr;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,6 +20,21 @@ struct LanRow {
     model: String,
     address: String,
     token: Blob,
+}
+
+pub(super) fn remove_device(
+    db: &mut SqliteConnection,
+    scope: &Scope,
+    did: &str,
+) -> QueryResult<()> {
+    diesel::delete(
+        xiaomi_lan::table
+            .find(did)
+            .filter(xiaomi_lan::uid.eq(&scope.uid))
+            .filter(xiaomi_lan::home_id.eq(&scope.home_id)),
+    )
+    .execute(db)
+    .map(|_| ())
 }
 
 impl LanStore {

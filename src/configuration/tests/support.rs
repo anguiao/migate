@@ -60,10 +60,9 @@ pub(crate) fn next(
         .collect::<BTreeMap<_, _>>();
     configuration::plan(
         PlanInput {
-            current,
+            current: std::rc::Rc::new(current.clone()),
             current_derived: &current_derived,
             facts,
-            revoked: Default::default(),
             new_identities,
         },
         |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),

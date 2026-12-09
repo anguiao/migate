@@ -610,43 +610,10 @@ impl super::StartupDeadline for WaitingDeadline {
 }
 
 #[test]
-fn withdrawal_while_startup_waits_is_excluded_when_configuration_save_fails() {
-    use std::io::Write;
-
-    const CHILD: &str = "MIGATE_TEST_WITHDRAWAL_PORT";
-    if std::env::var_os(CHILD).is_none() {
-        // The dedicated process can capture the port from its own bridge logger.
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "app::lifecycle::tests::withdrawal_while_startup_waits_is_excluded_when_configuration_save_fails",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"));
-        return;
-    }
-    let (notify_port, bound_port) = flume::unbounded::<u16>();
-    env_logger::Builder::new()
-        .filter_module("migate::matter::bridge", log::LevelFilter::Info)
-        .format(move |output, record| {
-            let message = record.args().to_string();
-            if let Some(port) = message.strip_prefix("Matter UDP listening on port ") {
-                notify_port.send(port.parse().unwrap()).unwrap();
-            }
-            writeln!(output, "{message}")
-        })
-        .init();
+fn failed_withdrawal_during_startup_stops_before_serving_and_retains_the_commit() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
-        .spawn(move || {
+        .spawn(|| {
             block_on(async {
                 let directory = tempfile::tempdir().unwrap();
                 let store = Store::open(directory.path()).unwrap();
@@ -655,19 +622,17 @@ fn withdrawal_while_startup_waits_is_excluded_when_configuration_save_fails() {
                 let source = AppSource::new(&store, Some(outlet()));
                 source.confirm_all();
                 let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
+                let saved = store.devices().load_configuration().unwrap();
                 open_database(store.path())
                     .batch_execute(
-                        "CREATE TRIGGER fail_withdrawal BEFORE DELETE ON device_admission
-                         BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+                        "CREATE TRIGGER fail_withdrawal AFTER DELETE ON device_admission
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
                     )
                     .unwrap();
                 let waiting = event_listener::Event::new();
                 let waiting_seen = waiting.listen();
                 let gate = StartupGate::until(WaitingDeadline(waiting));
-                let started = event_listener::Event::new();
-                let started_seen = started.listen();
-                let stop = event_listener::Event::new();
-                let stopping = stop.listen();
+                let started = Cell::new(false);
                 let management = Management::new(&status);
                 let mut advertisement = Advertisement::new(0);
                 let bridge = super::run_lifecycle(
@@ -680,63 +645,31 @@ fn withdrawal_while_startup_waits_is_excluded_when_configuration_save_fails() {
                     async { Ok((app.clone(), gate)) },
                     async {
                         waiting_seen.await;
-                        source.remove("test-outlet");
-                        // Keep the waiting runner intact to expose a topology captured before withdrawal.
-                        let plan = app.plan().unwrap().unwrap();
-                        assert!(app.apply(app.prepare(plan)).is_err());
+                        source.remove("test-outlet")?;
                         future::pending().await
                     },
                     &management,
                     &mut advertisement,
-                    future::or(
-                        async {
-                            stopping.await;
-                            Ok(())
-                        },
-                        management.serve(Cursor::new([]), Vec::new(), None),
-                    ),
+                    future::pending(),
                     |_| {
-                        started.notify(usize::MAX);
+                        started.set(true);
                         Ok(())
                     },
                 );
-                let controller = async {
-                    started_seen.await;
-                    let port = bound_port.recv_async().await.unwrap();
-                    let parts = crate::matter::tests::support::running_parts(port).await;
-                    assert!(
-                        parts.is_empty(),
-                        "withdrawn source was assembled: {parts:?}"
-                    );
-                    assert!(app.failure().is_some());
-                    assert!(
-                        store
-                            .devices()
-                            .load_configuration()
-                            .unwrap()
-                            .device(outlet().key())
-                            .unwrap()
-                            .native
-                            .is_some()
-                    );
-                    assert_eq!(
-                        crate::matter::tests::support::persisted_root_version(&store),
-                        app.current().configuration.root_version,
-                    );
-                    stop.notify(usize::MAX);
-                    Ok(())
-                };
-                future::or(
-                    async {
-                        future::try_zip(bridge, controller).await.unwrap();
-                    },
-                    async {
-                        // The native registration alone may need ten seconds before the UDP exchange.
-                        async_io::Timer::after(std::time::Duration::from_secs(20)).await;
-                        panic!("timed out reading the startup topology")
-                    },
-                )
+                let result = future::or(bridge, async {
+                    async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+                    panic!("withdrawal did not stop startup");
+                })
                 .await;
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("withdraw device sources"));
+                assert!(
+                    !started.get(),
+                    "a failed removal must stop the bridge before it serves"
+                );
+                assert!(app.is_stopped());
+                assert!(app.matter_configuration().entries.is_empty());
+                assert_eq!(store.devices().load_configuration().unwrap(), saved);
             });
         })
         .unwrap()

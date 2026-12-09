@@ -326,7 +326,7 @@ fn five_minute_member_sync_preserves_normal_periodic_channel_reads() {
 }
 
 #[test]
-fn an_empty_bridge_adds_removes_and_readds_with_stable_identity_and_name() {
+fn an_empty_bridge_assigns_a_new_identity_and_name_after_confirmed_removal() {
     block_on(Rig::new(false, &[]).run(|mut c| async move {
         c.ready.take().unwrap().wait().await.unwrap();
         let context = c.context.clone();
@@ -341,14 +341,8 @@ fn an_empty_bridge_adds_removes_and_readds_with_stable_identity_and_name() {
             initialized(control, &peer, &["multi"]).await;
             let key = DeviceKey::new("xiaomi", "multi");
             control.publication.rename(&key, "Kitchen saved").unwrap();
-            let before = control
-                .store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .device(&key)
-                .cloned()
-                .unwrap();
+            let before = control.store.devices().load_configuration().unwrap();
+            let identity = before.device(&key).unwrap();
             let old = function(&context, "multi", "outlet:3");
             let gateway = context.local_candidate("multi", false).unwrap();
             control.cloud.lock().unwrap().members.clear();
@@ -364,9 +358,8 @@ fn an_empty_bridge_adds_removes_and_readds_with_stable_identity_and_name() {
                     .load_configuration()
                     .unwrap()
                     .device(&key)
-                    .unwrap()
-                    .native
-                    .is_none()
+                    .is_none(),
+                "confirmed removal must release the device identity"
             );
             assert_eq!(
                 old.execute(Command::On).await,
@@ -375,7 +368,13 @@ fn an_empty_bridge_adds_removes_and_readds_with_stable_identity_and_name() {
             // The old unsubscribe acknowledgments precede this reply on the gateway connection.
             gateway.get_devices(|_| {}).await.result.unwrap();
             peer.notify("multi", 3, true);
-            control.cloud.lock().unwrap().members = vec!["multi".into()];
+            {
+                let mut cloud = control.cloud.lock().unwrap();
+                cloud.members = vec!["multi".into()];
+                cloud
+                    .names
+                    .insert("multi".into(), "New kitchen strip".into());
+            }
             peer.list_changed(&["multi"]);
             initialized(control, &peer, &["multi"]).await;
             let after = control
@@ -386,16 +385,61 @@ fn an_empty_bridge_adds_removes_and_readds_with_stable_identity_and_name() {
                 .device(&key)
                 .cloned()
                 .unwrap();
-            assert_eq!(after.unique_id, before.unique_id);
-            assert_eq!(after.endpoint, before.endpoint);
-            assert_eq!(after.functions, before.functions);
-            assert_eq!(after.label, "Kitchen saved");
+            assert_ne!(after.unique_id, identity.unique_id);
+            assert!(after.endpoint > before.max_endpoint);
+            assert!(
+                after
+                    .functions
+                    .iter()
+                    .all(|function| function.endpoint > before.max_endpoint)
+            );
+            assert_eq!(after.label, "New kitchen strip");
             assert_eq!(
                 function(&context, "multi", "outlet:3").snapshot().power(),
                 Some(Power::Off)
             );
         })
         .await;
+    }));
+}
+
+#[test]
+fn complete_membership_removes_devices_even_when_device_information_fails() {
+    let rig = Rig::new(true, &["one", "two"]);
+    let key = DeviceKey::new("xiaomi", "one");
+    let remaining = DeviceKey::new("xiaomi", "two");
+    let before = rig.store.devices().load_configuration().unwrap();
+    block_on(rig.run(|c| async move {
+        until(|| c.context.directory.borrow().scope_valid()).await;
+        let one = function(&c.context, "one", "outlet:2");
+        {
+            let mut cloud = c.cloud.lock().unwrap();
+            cloud.members = vec!["two".into()];
+            cloud.info_status = 503;
+        }
+        c.context.request_sync();
+        until(|| {
+            c.context
+                .diagnostics()
+                .catalog_problem
+                .as_deref()
+                .is_some_and(|p| p.contains("503"))
+        })
+        .await;
+        let saved = c.store.devices().load_configuration().unwrap();
+        assert!(
+            saved.device(&key).is_none(),
+            "the complete home member list already proved removal"
+        );
+        assert!(saved.descriptions.iter().all(|raw| raw.key != key));
+        assert_eq!(saved.device(&remaining), before.device(&remaining));
+        assert_eq!(saved.root_version, before.root_version + 1);
+        assert!(c.context.physical(&key).is_none());
+        assert_eq!(
+            one.execute(Command::On).await,
+            Err(crate::device::CommandError::Cancelled)
+        );
+        assert_eq!(*c.publication.current().configuration, saved);
     }));
 }
 

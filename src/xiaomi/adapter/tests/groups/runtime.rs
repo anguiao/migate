@@ -1,34 +1,6 @@
 use super::*;
 use crate::storage::tests::database::open_database;
 use diesel::connection::SimpleConnection;
-use std::{
-    future::Future,
-    path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
-    task::{Wake, Waker},
-};
-
-// The action ends after the first configuration plan. A revocation arriving
-// at that boundary must be included in the commit before Matter starts again.
-struct LateRevocation {
-    directory: PathBuf,
-    recorded: AtomicBool,
-}
-
-impl Wake for LateRevocation {
-    fn wake(self: Arc<Self>) {
-        Store::open(&self.directory)
-            .unwrap()
-            .devices()
-            .record_revocations(&[crate::configuration::Revocation {
-                key: DeviceKey::new("xiaomi", "group-1"),
-                reason: "access changed during shutdown".into(),
-            }])
-            .unwrap();
-        self.recorded.store(true, Ordering::Relaxed);
-    }
-}
-
 #[test]
 fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state() {
     let rig = Rig::unrestored_with_member_light(&["one", "two"])
@@ -94,10 +66,6 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
             replies: reply,
         };
         let runner_starts = Cell::new(0);
-        let late = Arc::new(LateRevocation {
-            directory: store.path().parent().unwrap().to_owned(),
-            recorded: AtomicBool::new(false),
-        });
         let runtime = crate::app::run_xiaomi_bridge(
             options,
             async move { Ok(handle) },
@@ -107,12 +75,6 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
             future::pending::<Result<(), crate::RuntimeError>>(),
             |event| {
                 if matches!(event, crate::matter::PairingEvent::Opened { .. }) {
-                    if late.recorded.load(Ordering::Relaxed) {
-                        assert!(
-                            store.devices().load_revocations().unwrap().is_empty(),
-                            "the new runner started before the late revocation was reconciled"
-                        );
-                    }
                     runner_starts.set(runner_starts.get() + 1);
                 }
                 Ok(())
@@ -256,15 +218,6 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
             action.accepted().await.unwrap();
             let token = action.token();
             assert!(light.light_action_current(token));
-            let mut changes = light.subscribe_light_actions().unwrap();
-            let mut stopped = std::pin::pin!(changes.changed());
-            let waker = Waker::from(late.clone());
-            assert!(
-                stopped
-                    .as_mut()
-                    .poll(&mut TaskContext::from_waker(&waker))
-                    .is_pending()
-            );
 
             // Phase 2: the relation returns to its confirmed members while the
             // confirmed native range changes the published fixed shape.
@@ -301,7 +254,6 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
                 "the rebuild cancelled the active light action"
             );
             until(|| runtime_socket_live(port)).await;
-            assert!(late.recorded.load(Ordering::Relaxed));
             assert_eq!(version(), root_before + 1);
             let group_after_bounds = store
                 .devices()
@@ -489,7 +441,6 @@ fn failed_source_wins_before_configured_startup_commits() {
         let status = crate::terminal::AuthStatus::new(report, "/bin/migate".into(), "/data".into());
         let handle = crate::xiaomi::adapter::SourceHandle(c.context.clone());
         let before = store.devices().load_configuration().unwrap();
-        let before_revocations = store.devices().load_revocations().unwrap();
         let paired = Rc::new(Cell::new(false));
         let paired_flag = paired.clone();
         let error = crate::app::run_xiaomi_bridge(
@@ -516,10 +467,7 @@ fn failed_source_wins_before_configured_startup_commits() {
         let after = store.devices().load_configuration().unwrap();
         assert_eq!(after.root_version, before.root_version);
         assert_eq!(after.devices, before.devices);
-        assert_eq!(
-            store.devices().load_revocations().unwrap(),
-            before_revocations
-        );
+        assert_eq!(after, before);
         assert!(
             store
                 .devices()

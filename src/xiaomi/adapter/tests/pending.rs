@@ -348,39 +348,19 @@ fn pending_successful_unchanged_planning_clears_only_its_previous_failure() {
 }
 
 #[test]
-fn pending_removed_device_version_overflow_survives_without_a_slot_until_readmission() {
+fn confirmed_removal_clears_pending_description_and_resets_exhausted_identity_on_readmission() {
     let rig = version_exhausted_rig();
     rig.source
         .context
         .pending_description("one", "old description failure".into());
     rig.cloud.lock().unwrap().members.clear();
     block_on(rig.run_result_without_publication(|c| async move {
-        until(|| !c.context.directory.borrow().devices.contains_key("one")).await;
         let key = DeviceKey::new("xiaomi", "one");
-        let expected = "Device configuration version is exhausted for one";
-        for _ in 0..2 {
-            let changed = c.context.status_changed.listen();
-            assert!(
-                c.publication
-                    .plan()
-                    .unwrap_err()
-                    .to_string()
-                    .contains(expected)
-            );
-            assert!(poll_once(changed).await.is_some());
-            let status = c.context.diagnostics();
-            assert_eq!(pending(&status, "one").name, "Saved outlet name");
-            assert_reasons(&status, "one", &[expected]);
-            assert!(status.devices.is_empty());
-            assert!(!c.context.directory.borrow().devices.contains_key("one"));
-            assert!(c.context.physical(&key).is_none());
-        }
-
-        let synchronized = c.context.configuration_changed.listen();
-        c.context.request_sync();
-        synchronized.await;
-        assert_reasons(&c.context.diagnostics(), "one", &[expected]);
-        assert!(!c.context.directory.borrow().devices.contains_key("one"));
+        until(|| !c.context.directory.borrow().devices.contains_key("one")).await;
+        let removed = c.store.devices().load_configuration().unwrap();
+        assert!(removed.device(&key).is_none());
+        assert!(c.context.diagnostics().pending.is_empty());
+        assert!(c.context.physical(&key).is_none());
 
         c.cloud.lock().unwrap().members.push("one".into());
         c.context.request_sync();
@@ -390,28 +370,23 @@ fn pending_removed_device_version_overflow_survives_without_a_slot_until_readmis
                 .borrow()
                 .devices
                 .get("one")
-                .is_some_and(|slot| {
-                    slot.confirmed && slot.latest_description.is_some() && slot.work.is_none()
-                })
+                .is_some_and(|slot| slot.confirmed && slot.latest_description.is_some())
         })
         .await;
-        assert_reasons(&c.context.diagnostics(), "one", &[expected]);
-        let changed = c.context.status_changed.listen();
         let plan = c.publication.plan().unwrap().unwrap();
-        assert!(poll_once(changed).await.is_some());
-        assert!(c.context.diagnostics().pending.is_empty());
         c.publication.apply(c.publication.prepare(plan)).unwrap();
         assert!(c.context.diagnostics().pending.is_empty());
         assert!(c.context.physical(&key).is_some());
+        let current = c.publication.current();
         assert_eq!(
-            c.publication
-                .current()
+            current
                 .configuration
                 .device(&key)
                 .unwrap()
                 .configuration_version,
-            u32::MAX
+            1
         );
+        assert!(current.configuration.device(&key).unwrap().endpoint > removed.max_endpoint);
     }))
     .unwrap();
 }
@@ -421,7 +396,7 @@ fn a_new_home_scope_ignores_the_previous_homes_exhausted_device_version() {
     let rig = version_exhausted_rig();
     let source = rig.source.source_handle();
     let app = crate::app::App::open(source, rig.store.clone());
-    rig.source.context.remove("one").unwrap();
+    rig.source.context.remove_source_slot("one");
     assert!(app.plan().is_err());
     assert_eq!(
         pending(&rig.source.context.diagnostics(), "one").name,

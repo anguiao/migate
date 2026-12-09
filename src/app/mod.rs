@@ -18,7 +18,10 @@ pub use shutdown::shutdown_signal;
 use sensor_binding::activate_temperature_bindings;
 
 use crate::{
-    configuration::{self, CommittedConfiguration, DerivedConfiguration, Plan, PlanInput},
+    configuration::{
+        self, CommittedConfiguration, DerivedConfiguration, Plan, PlanInput, Scope, SplitDevice,
+        Withdrawal,
+    },
     device::{DeviceKey, Function, FunctionKey, PhysicalDevice},
     matter,
     storage::{Identity, StorageError, Store},
@@ -66,7 +69,7 @@ impl EffectiveConfiguration {
 /// exactly once by `apply`.
 pub(crate) struct Prepared {
     plan: Plan,
-    resources: PreparedSources,
+    resources: Option<PreparedSources>,
 }
 
 /// The single application configuration owner.
@@ -74,7 +77,7 @@ pub(crate) struct App {
     source: SourceHandle,
     store: Store,
     current: RefCell<Rc<EffectiveConfiguration>>,
-    committed: event_listener::Event,
+    committed: Rc<event_listener::Event>,
     rebuild_requested: event_listener::Event,
     rebuild_pending: Cell<bool>,
     failure: RefCell<Option<String>>,
@@ -84,12 +87,10 @@ pub(crate) struct App {
 impl App {
     pub(crate) fn open(source: SourceHandle, store: Store) -> Self {
         let configuration = source.configuration();
-        // Serving starts from the committed graph with real revocations
-        // overlaid. Planning separately compares the unmodified committed graph
-        // so withdrawals still receive their version increments.
         let derived = source.committed_graph();
         let entries = source.entries(&configuration);
         activate_temperature_bindings(&configuration, &entries);
+        let committed = source.committed_event();
         Self {
             source,
             store,
@@ -98,7 +99,7 @@ impl App {
                 derived,
                 entries,
             })),
-            committed: event_listener::Event::new(),
+            committed,
             rebuild_requested: event_listener::Event::new(),
             rebuild_pending: Cell::new(false),
             failure: RefCell::new(None),
@@ -107,6 +108,23 @@ impl App {
     }
 
     pub(crate) fn current(&self) -> Rc<EffectiveConfiguration> {
+        let configuration = self.source.configuration();
+        let previous = self.current.borrow().clone();
+        if !Rc::ptr_eq(&previous.configuration, &configuration) {
+            let derived = self.source.committed_graph();
+            if previous.configuration.root_version != configuration.root_version
+                || previous.derived.rules != derived.rules
+                || previous.derived.served != derived.served
+            {
+                self.rebuild_pending.set(true);
+            }
+            let entries = self.source.entries(&configuration);
+            self.replace_current(EffectiveConfiguration {
+                configuration,
+                derived,
+                entries,
+            });
+        }
         self.current.borrow().clone()
     }
 
@@ -126,27 +144,13 @@ impl App {
         self.pending.get()
     }
 
-    fn revoked_keys(&self) -> Result<BTreeSet<DeviceKey>, StorageError> {
-        Ok(self
-            .store
-            .devices()
-            .load_revocations()?
-            .into_iter()
-            .map(|record| record.key)
-            .collect())
-    }
-
     /// Project one committed view through current source authority, including a failed withdrawal save.
     pub(crate) fn configuration_access(
         &self,
         current: &EffectiveConfiguration,
-    ) -> Result<ConfigurationAccess, StorageError> {
-        let revoked = self.revoked_keys()?;
-        let mut descriptions = self.source.accessible_descriptions(&current.configuration);
-        descriptions.retain(|key| !revoked.contains(key));
-        let groups = self
-            .source
-            .accessible_groups(&current.configuration, &revoked);
+    ) -> ConfigurationAccess {
+        let descriptions = self.source.accessible_descriptions(&current.configuration);
+        let groups = self.source.accessible_groups(&current.configuration);
         let configurable_devices = current
             .entries
             .iter()
@@ -158,11 +162,11 @@ impl App {
             })
             .map(|entry| entry.physical.key().clone())
             .collect();
-        Ok(ConfigurationAccess {
+        ConfigurationAccess {
             descriptions,
             groups,
             configurable_devices,
-        })
+        }
     }
 
     /// Record a non-fatal prepare/save failure for the terminal; the committed
@@ -283,10 +287,13 @@ impl App {
             return Ok(None);
         }
         let current = self.current();
-        let revoked = self.revoked_keys()?;
-        let snapshot = self.source.snapshot(&current.configuration, &revoked);
+        let snapshot = self.source.snapshot(&current.configuration);
         let scope_changed = current.configuration.scope != snapshot.scope;
-        let committed_derived = current.configuration.derive();
+        let committed_derived = if scope_changed {
+            Rc::new(current.configuration.derive())
+        } else {
+            current.derived.clone()
+        };
         let mut new_identities = BTreeMap::new();
         for device in &snapshot.devices {
             let description = &device.description;
@@ -301,10 +308,9 @@ impl App {
         }
         let mut plan = match configuration::plan(
             PlanInput {
-                current: &current.configuration,
+                current: current.configuration.clone(),
                 current_derived: &committed_derived,
                 facts: snapshot,
-                revoked,
                 new_identities,
             },
             |functions, battery| {
@@ -340,7 +346,9 @@ impl App {
     /// Prepare the one-time activation resources for the final plan. They are
     /// owned here until `apply` consumes them in the same synchronous turn.
     pub(crate) fn prepare(&self, plan: Plan) -> Prepared {
-        let resources = self.source.prepare(&plan);
+        let resources = (!self.is_stopped()
+            && Rc::ptr_eq(&plan.baseline, &self.source.configuration()))
+        .then(|| self.source.prepare(&plan));
         Prepared { plan, resources }
     }
 
@@ -348,17 +356,26 @@ impl App {
     /// The caller guarantees that no await happens between `prepare` and `apply`.
     pub(crate) fn apply(&self, prepared: Prepared) -> Result<(), StorageError> {
         let plan = prepared.plan;
+        let current = self.current();
+        let Some(resources) = prepared
+            .resources
+            .filter(|_| !self.is_stopped() && Rc::ptr_eq(&plan.baseline, &current.configuration))
+        else {
+            return Err(StorageError::new(
+                self.store.path(),
+                "commit bridge configuration",
+                "Configuration changed since planning",
+            ));
+        };
         if plan.changed {
             // Subscriptions identify a Matter peer and requested paths. The new
             // model resolves those paths with current ACLs; a different Xiaomi
             // account or home must not inherit the previous scope's requests.
-            let current = self.current();
             let scope_changed = current.configuration.scope != plan.configuration.scope;
             if let Err(error) = self.store.devices().commit_configuration(
                 &current.configuration,
                 &plan.configuration,
                 &plan.confirmed_admissions,
-                &plan.clear_revocations,
                 scope_changed.then(matter::subscription_keys),
             ) {
                 *self.failure.borrow_mut() = Some(error.to_string());
@@ -371,9 +388,9 @@ impl App {
                 ..
             } = plan;
             let configuration = Rc::new(configuration);
-            let entries =
-                self.source
-                    .install(&configuration, &derived, &operations, prepared.resources);
+            let entries = self
+                .source
+                .install(&configuration, &derived, &operations, resources);
             activate_temperature_bindings(&configuration, &entries);
             let root_version = configuration.root_version;
             self.replace_current(EffectiveConfiguration {
@@ -381,7 +398,6 @@ impl App {
                 derived,
                 entries,
             });
-            self.committed.notify(usize::MAX);
             log::info!("Bridge configuration committed at root version {root_version}");
         }
         self.failure.borrow_mut().take();
@@ -389,6 +405,47 @@ impl App {
         self.rebuild_pending.set(false);
         Ok(())
     }
+}
+
+/// Save only confirmed withdrawals, then install the new baseline before the
+/// source processes more directory data. Source lifetimes have already ended.
+pub(crate) fn commit_withdrawals(
+    store: &Store,
+    source: &SourceHandle,
+    scope: &Option<Scope>,
+    withdrawals: &BTreeMap<DeviceKey, Withdrawal>,
+    split_devices: Option<Vec<SplitDevice>>,
+) -> Result<(), StorageError> {
+    let current = source.configuration();
+    if current.scope != *scope {
+        // Retired slots may only have been staged for a prospective home.
+        source.set_configuration(Rc::new((*current).clone()), source.committed_graph());
+        return Ok(());
+    }
+    let plan = configuration::withdraw(
+        current.clone(),
+        &source.committed_graph(),
+        withdrawals,
+        split_devices,
+        |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),
+    )
+    .map_err(|error| {
+        StorageError::new(
+            store.path(),
+            "prepare device withdrawals",
+            error.to_string(),
+        )
+    })?;
+    let resources = source.prepare(&plan);
+    if plan.changed || !withdrawals.is_empty() {
+        store
+            .devices()
+            .withdraw_sources(&current, &plan.configuration, withdrawals.keys())?;
+    }
+    let configuration = Rc::new(plan.configuration);
+    let entries = source.install(&configuration, &plan.derived, &plan.operations, resources);
+    activate_temperature_bindings(&configuration, &entries);
+    Ok(())
 }
 
 fn installed_function(entries: &[Rc<SourceEntry>], key: &FunctionKey) -> Option<Function> {

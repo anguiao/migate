@@ -152,7 +152,7 @@ async fn run_source_bridge(
         }
         let app = Rc::new(App::open(handle, store));
         // Cached recognition failures retain their source's committed facts.
-        // Apply other valid changes before serving, including real revocations.
+        // Apply valid changes before serving from the committed configuration.
         match app.plan() {
             Ok(Some(plan)) => {
                 let prepared = app.prepare(plan);
@@ -243,6 +243,8 @@ async fn run_lifecycle<D: StartupDeadline>(
             return Ok(());
         };
         source = active_source;
+        app.current();
+        app.rebuild_pending.set(false);
         // Reacquire the latest inputs after releasing the old protocol and socket.
         let latest = match app.plan() {
             Ok(latest) => latest,
@@ -376,20 +378,23 @@ async fn serve_instance<S: Future<Output = Result<(), RuntimeError>> + Unpin>(
                 );
                 app.fail(error.to_string());
                 retry.failed(Instant::now());
-                continue;
+                if !app.rebuild_pending.get() {
+                    continue;
+                }
+                None
             }
         };
-        let Some(candidate) = candidate else {
-            retry.at = None;
-            continue;
-        };
-        if candidate.rebuild {
+        if app.rebuild_pending.get() || candidate.as_ref().is_some_and(|plan| plan.rebuild) {
             finishing_advertisement = bridge.request_rebuild().is_pending();
             if finishing_advertisement {
                 continue;
             }
             break Ok(true);
         }
+        let Some(candidate) = candidate else {
+            retry.at = None;
+            continue;
+        };
         let prepared = app.prepare(candidate);
         match app.apply(prepared) {
             Ok(()) => {

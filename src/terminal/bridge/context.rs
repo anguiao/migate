@@ -2,7 +2,6 @@ use super::super::AuthStatus;
 use crate::{
     app::{App, ConfigurationAccess, EffectiveConfiguration},
     device::{DeviceKey, PhysicalDevice},
-    storage::StorageError,
     xiaomi::adapter::{AdapterStatus, PendingDevice},
 };
 use std::{fmt::Write as _, rc::Rc};
@@ -20,15 +19,15 @@ impl<'a> Context<'a> {
         Self { app, status }
     }
 
-    pub(super) fn view(&self) -> Result<View, StorageError> {
+    pub(super) fn view(&self) -> View {
         let current = self.app.current();
-        let access = self.app.configuration_access(&current)?;
-        Ok(View {
+        let access = self.app.configuration_access(&current);
+        View {
             current,
             pending: self.app.pending(),
             failure: self.app.failure(),
             access,
-        })
+        }
     }
 }
 

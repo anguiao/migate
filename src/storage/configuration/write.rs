@@ -4,8 +4,7 @@ use crate::{
     device::DeviceKey,
     storage::schema::{
         configuration_metadata, device_admission, device_identity, function_reservation,
-        light_group, light_group_member, publication_revocation, relay_channel, sensor_binding,
-        split_device,
+        light_group, light_group_member, relay_channel, sensor_binding, split_device,
     },
     xiaomi::capability::{NativeDescription, RawDescription},
 };
@@ -91,7 +90,6 @@ pub(super) fn configuration(
         diesel::delete(device_admission::table).execute(db)?;
         diesel::delete(light_group::table).execute(db)?;
         diesel::delete(split_device::table).execute(db)?;
-        diesel::delete(publication_revocation::table).execute(db)?;
         Rows::default()
     } else {
         Rows::from(current)

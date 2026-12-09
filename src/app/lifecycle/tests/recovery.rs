@@ -38,7 +38,7 @@ fn configuration_retries_back_off_to_one_minute_and_restart_after_new_input() {
 }
 
 #[test]
-fn a_configuration_prepare_or_apply_failure_retries_the_same_pending_change() {
+fn a_configuration_apply_failure_retries_the_same_pending_change() {
     on_matter_stack(|| async {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
@@ -55,39 +55,29 @@ fn a_configuration_prepare_or_apply_failure_retries_the_same_pending_change() {
         let controller = async {
             gate_entered.await;
             let mut db = open_database(store.path());
-            for (label, inject, restore) in [
-                (
-                    "Plan retry",
-                    "ALTER TABLE publication_revocation RENAME TO hidden_revocations",
-                    "ALTER TABLE hidden_revocations RENAME TO publication_revocation",
-                ),
-                (
-                    "Apply retry",
-                    "CREATE TRIGGER reject_save BEFORE UPDATE ON device_admission BEGIN SELECT RAISE(ABORT, 'injected'); END",
-                    "DROP TRIGGER reject_save",
-                ),
-            ] {
-                db.batch_execute(inject).unwrap();
-                source.directory_name(outlet().key(), label);
-                let committed = app.committed.listen();
-                source.stage();
-                while app.failure().is_none() {
-                    future::yield_now().await;
-                }
-                assert!(app.pending());
-                assert_ne!(
-                    app.current().configuration.descriptions[0].name.as_deref(),
-                    Some(label)
-                );
-                db.batch_execute(restore).unwrap();
-                committed.await;
-                assert_eq!(
-                    app.current().configuration.descriptions[0].name.as_deref(),
-                    Some(label)
-                );
-                assert!(app.failure().is_none());
-                assert!(!app.pending());
+            let label = "Apply retry";
+            db.batch_execute(
+                "CREATE TRIGGER reject_save BEFORE UPDATE ON device_admission BEGIN SELECT RAISE(ABORT, 'injected'); END",
+            ).unwrap();
+            source.directory_name(outlet().key(), label);
+            let committed = app.committed.listen();
+            source.stage();
+            while app.failure().is_none() {
+                future::yield_now().await;
             }
+            assert!(app.pending());
+            assert_ne!(
+                app.current().configuration.descriptions[0].name.as_deref(),
+                Some(label)
+            );
+            db.batch_execute("DROP TRIGGER reject_save").unwrap();
+            committed.await;
+            assert_eq!(
+                app.current().configuration.descriptions[0].name.as_deref(),
+                Some(label)
+            );
+            assert!(app.failure().is_none());
+            assert!(!app.pending());
             Ok(())
         };
         let run = run_lifecycle(
@@ -110,6 +100,63 @@ fn a_configuration_prepare_or_apply_failure_retries_the_same_pending_change() {
         })
         .await
         .unwrap();
+    });
+}
+
+#[test]
+fn committed_removal_rebuilds_even_when_another_admission_cannot_be_planned() {
+    on_matter_stack(|| async {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let identity = store.load_identity().unwrap();
+        let outlet = outlet();
+        drop(AppSource::new(&store, Some(outlet.clone())));
+        let mut saved = store.devices().load_configuration().unwrap();
+        saved.max_endpoint = 65_534;
+        crate::storage::tests::fixtures::save(&store, &saved);
+        let source = AppSource::new(&store, None);
+        let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
+        let bridge = crate::matter::Bridge::new(&store, &identity, app.clone());
+        let gate = StartupGate::new(super::super::INITIAL_READ_LIMIT);
+        let mut retry = ConfigurationRetry::new(app.pending(), std::time::Instant::now());
+        let mut run = std::pin::pin!(serve_instance(
+            &app,
+            &gate,
+            &bridge,
+            &mut retry,
+            future::pending(),
+            future::pending(),
+            future::pending(),
+        ));
+        assert!(future::poll_once(run.as_mut()).await.is_none());
+
+        let pending = crate::device::DeviceKey::new("xiaomi", "pending");
+        source.describe(
+            crate::device::PhysicalDeviceDescription::new(
+                pending.clone(),
+                "Pending",
+                outlet.functions().to_vec(),
+            )
+            .unwrap(),
+        );
+        source.remove(&outlet.key().id).unwrap();
+        let next_source = future::or(run, async {
+            async_io::Timer::after(std::time::Duration::from_secs(5)).await;
+            panic!("committed removal did not request a rebuild");
+        })
+        .await
+        .unwrap();
+        assert!(next_source.is_some());
+        let current = store.devices().load_configuration().unwrap();
+        assert_eq!(current.root_version, saved.root_version + 1);
+        assert!(current.device(outlet.key()).is_none());
+        assert!(!current.admitted(&pending));
+        assert!(
+            app.failure()
+                .unwrap()
+                .contains("endpoint numbers are exhausted for pending")
+        );
+        assert!(app.matter_configuration().entries.is_empty());
     });
 }
 

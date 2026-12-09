@@ -34,10 +34,26 @@ pub(super) struct ConfirmedGroup {
     pub(super) error: Option<String>,
 }
 
+impl ConfirmedGroup {
+    pub(super) fn relation(&self) -> GroupRelation {
+        GroupRelation {
+            group_did: self.membership.group_did.clone(),
+            record_did: self.record_did.clone(),
+            model: self.model.clone(),
+            instance_type: self.instance_type.clone(),
+            is_physical: self.membership.is_physical,
+            active: self.active,
+            error: self.error.clone(),
+            members: self.membership.members.clone(),
+        }
+    }
+}
+
 #[derive(Default, Debug, Eq, PartialEq)]
 pub(super) struct RelationUpdate {
     pub(super) active: Vec<ConfirmedGroup>,
-    pub(super) withdrawn: Vec<String>,
+    pub(super) deactivated: Vec<ConfirmedGroup>,
+    pub(super) removed: Vec<String>,
     pub(super) errors: Vec<(String, String)>,
 }
 
@@ -185,6 +201,7 @@ impl Relations {
         // Present records that no longer carry a confirmable member list keep
         // the last relation. Absence from the complete directory deletes it.
         let mut absent = Vec::new();
+        let mut removed = Vec::new();
         for (group_did, group) in self.groups.iter_mut() {
             if confirmations.contains_key(group_did) {
                 continue;
@@ -204,13 +221,14 @@ impl Relations {
                 errors.push((group_did.clone(), reason.into()));
             } else {
                 absent.push(group_did.clone());
+                if &group.scope == scope {
+                    removed.push(group_did.clone());
+                }
             }
         }
         for group_did in &absent {
             self.groups.remove(group_did);
         }
-        let after = self.active_keys();
-        let withdrawn = before.difference(&after).cloned().collect();
         RelationUpdate {
             active: self
                 .groups
@@ -218,7 +236,13 @@ impl Relations {
                 .filter(|group| group.active)
                 .cloned()
                 .collect(),
-            withdrawn,
+            deactivated: before
+                .iter()
+                .filter_map(|did| self.groups.get(did))
+                .filter(|group| !group.active && &group.scope == scope)
+                .cloned()
+                .collect(),
+            removed,
             errors,
         }
     }

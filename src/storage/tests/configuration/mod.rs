@@ -7,7 +7,7 @@ use super::{
 pub(super) use crate::configuration::tests::support::{fixture, native, next, scope};
 use crate::xiaomi::capability::tests::source::SourceFixture;
 use crate::{
-    configuration::{self, CommittedConfiguration, Revocation},
+    configuration::{self, CommittedConfiguration},
     device::{DeviceKey, FunctionKind, LightProfile},
     matter,
     storage::Store,
@@ -164,55 +164,33 @@ fn a_device_present_in_two_scopes_gets_a_new_identity_and_endpoints() {
 }
 
 #[test]
-fn late_write_failure_preserves_configuration_and_revocations() {
+fn late_withdrawal_failure_rolls_back_and_sanitizes_database_errors() {
     use std::error::Error as _;
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let original = seed(&store, vec![fixture("did", "cuco.plug.v3", OUTLET)]);
-    let revocation = Revocation {
-        key: original.devices[0].key.clone(),
-        reason: "confirmed removal".into(),
-    };
-    store
-        .devices()
-        .record_revocations(std::slice::from_ref(&revocation))
-        .unwrap();
+    let key = &original.devices[0].key;
     let mut db = open_database(store.path());
-    db.batch_execute("CREATE TRIGGER reject_clear AFTER DELETE ON publication_revocation BEGIN SELECT RAISE(ABORT, 'private details'); END;").unwrap();
+    db.batch_execute("CREATE TRIGGER reject_withdrawal AFTER DELETE ON device_admission BEGIN SELECT RAISE(ABORT, 'private details'); END;").unwrap();
     let mut changed = original.clone();
-    changed.devices[0].label = "Must roll back".into();
+    changed.devices.clear();
+    changed.descriptions.clear();
+    changed.root_version += 1;
     let error = store
         .devices()
-        .commit_configuration(
-            &original,
-            &changed,
-            &Default::default(),
-            std::slice::from_ref(&revocation.key),
-            None,
-        )
+        .withdraw_sources(&original, &changed, [key])
         .unwrap_err();
     let source = error.source().unwrap();
     assert_eq!(source.to_string(), "SQLite statement failed");
     assert!(source.source().is_none());
     assert!(!format!("{error:?} {error}").contains("private details"));
     assert_eq!(load(&store), original);
-    assert_eq!(
-        store.devices().load_revocations().unwrap(),
-        std::slice::from_ref(&revocation)
-    );
-    db.batch_execute("DROP TRIGGER reject_clear;").unwrap();
+    db.batch_execute("DROP TRIGGER reject_withdrawal;").unwrap();
     store
         .devices()
-        .commit_configuration(
-            &original,
-            &changed,
-            &Default::default(),
-            &[revocation.key],
-            None,
-        )
+        .withdraw_sources(&original, &changed, [key])
         .unwrap();
     assert_eq!(load(&store), changed);
-    assert!(store.devices().load_revocations().unwrap().is_empty());
 }
 
 #[test]
@@ -295,7 +273,7 @@ fn failed_configuration_write_does_not_allocate_endpoints() {
     assert!(
         store
             .devices()
-            .commit_configuration(&before, planned, &plan.confirmed_admissions, &[], None)
+            .commit_configuration(&before, planned, &plan.confirmed_admissions, None)
             .is_err()
     );
     assert_eq!(load(&store), before);
@@ -380,7 +358,7 @@ fn admission_requires_confirmation_and_an_update_cannot_recreate_a_missing_row()
     assert!(
         store
             .devices()
-            .commit_configuration(&before, &plan.configuration, &Default::default(), &[], None)
+            .commit_configuration(&before, &plan.configuration, &Default::default(), None)
             .is_err()
     );
     assert_eq!(load(&store), before);
@@ -390,7 +368,6 @@ fn admission_requires_confirmation_and_an_update_cannot_recreate_a_missing_row()
             &before,
             &plan.configuration,
             &plan.confirmed_admissions,
-            &[],
             None,
         )
         .unwrap();
@@ -403,7 +380,7 @@ fn admission_requires_confirmation_and_an_update_cannot_recreate_a_missing_row()
     candidate.descriptions[0].name = Some("New description".into());
     let error = store
         .devices()
-        .commit_configuration(&current, &candidate, &plan.confirmed_admissions, &[], None)
+        .commit_configuration(&current, &candidate, &plan.confirmed_admissions, None)
         .unwrap_err();
     assert!(error.to_string().contains("SQLite record is missing"));
     assert!(load(&store).descriptions.is_empty());
@@ -431,14 +408,14 @@ fn unpublished_admission_changes_are_written_without_publication_or_identity_wri
     .unwrap();
     store
         .devices()
-        .commit_configuration(&previous, &candidate, &confirmations, &[], None)
+        .commit_configuration(&previous, &candidate, &confirmations, None)
         .unwrap();
     assert_eq!(load(&store), candidate);
     let mut changed = candidate.clone();
     changed.descriptions[1].diagnostic = Some("A different recognition issue".into());
     store
         .devices()
-        .commit_configuration(&candidate, &changed, &Default::default(), &[], None)
+        .commit_configuration(&candidate, &changed, &Default::default(), None)
         .unwrap();
     assert_eq!(load(&store), changed);
     assert_eq!(previous.derive().published, changed.derive().published);
@@ -484,22 +461,10 @@ fn confirmed_relations_and_historical_reservations_commit_as_one_configuration()
             members: Vec::new(),
         },
     ];
-    let revoke = Revocation {
-        key: original.devices[1].key.clone(),
-        reason: "deleted from the account".into(),
-    };
-    store
-        .devices()
-        .record_revocations(std::slice::from_ref(&revoke))
-        .unwrap();
     save(&store, &planned);
     drop(store);
     let store = Store::open(dir.path()).unwrap();
     assert_eq!(load(&store), planned);
-    assert_eq!(
-        store.devices().load_revocations().unwrap(),
-        std::slice::from_ref(&revoke)
-    );
     let retained = &planned.devices[1];
     assert!(retained.native.is_none());
     assert_eq!(retained.unique_id, original.devices[1].unique_id);
@@ -508,11 +473,11 @@ fn confirmed_relations_and_historical_reservations_commit_as_one_configuration()
     let mut changed = planned.clone();
     changed.groups.clear();
     changed.devices[0].label = "Must not persist".into();
-    store.connection().batch_execute("CREATE TRIGGER reject_clear AFTER DELETE ON publication_revocation BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
+    store.connection().batch_execute("CREATE TRIGGER reject_clear AFTER UPDATE ON device_identity BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
     assert!(
         store
             .devices()
-            .commit_configuration(&planned, &changed, &Default::default(), &[revoke.key], None)
+            .commit_configuration(&planned, &changed, &Default::default(), None)
             .is_err()
     );
     assert_eq!(
@@ -523,7 +488,7 @@ fn confirmed_relations_and_historical_reservations_commit_as_one_configuration()
 }
 
 #[test]
-fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_view() {
+fn failed_topology_commit_rolls_back_the_subscription_reset_and_all_rows() {
     use rs_matter::persist::{BASIC_INFO_KEY, PERSISTENT_SUBSCRIPTIONS_START};
 
     let dir = tempfile::tempdir().unwrap();
@@ -547,7 +512,6 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
     let mut instance: Value = serde_json::from_str(CEILING).unwrap();
     let urn = "urn:miot-spec-v2:device:light:0000A001:xiaomi-ceil04:2:0000C802";
     instance["type"] = json!(urn);
-    let key = before.devices[0].key.clone();
     let mut after = next(
         &before,
         scope("account", "home"),
@@ -560,14 +524,6 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
     assert_ne!(after.devices[0].native, before.devices[0].native);
     assert_ne!(after.groups, before.groups);
 
-    let revocation = Revocation {
-        key: key.clone(),
-        reason: "previous access withdrawn".into(),
-    };
-    store
-        .devices()
-        .record_revocations(std::slice::from_ref(&revocation))
-        .unwrap();
     let subscription = [4, 5, 6];
     let unrelated = [1, 2, 3];
     store
@@ -578,7 +534,7 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
     store
         .connection()
         .batch_execute(
-            "CREATE TRIGGER reject_reconfirmation AFTER DELETE ON publication_revocation
+            "CREATE TRIGGER reject_group AFTER INSERT ON light_group_member
          BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
         )
         .unwrap();
@@ -591,14 +547,12 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
                 &before,
                 &after,
                 &Default::default(),
-                std::slice::from_ref(&key),
                 Some(matter::subscription_keys()),
             )
             .is_err()
     );
     assert_eq!(load(&store), before);
     assert!(std::fs::read(store.path()).unwrap() == saved_db);
-    assert_eq!(store.devices().load_revocations().unwrap(), [revocation]);
     assert_eq!(
         store.matter().get(PERSISTENT_SUBSCRIPTIONS_START).unwrap(),
         Some(subscription.to_vec())
@@ -610,7 +564,7 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
 
     store
         .connection()
-        .batch_execute("DROP TRIGGER reject_reconfirmation;")
+        .batch_execute("DROP TRIGGER reject_group;")
         .unwrap();
     store
         .devices()
@@ -618,14 +572,12 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
             &before,
             &after,
             &Default::default(),
-            &[key],
             Some(matter::subscription_keys()),
         )
         .unwrap();
     drop(store);
     let restored = Store::open(dir.path()).unwrap();
     assert_eq!(load(&restored), after);
-    assert!(restored.devices().load_revocations().unwrap().is_empty());
     assert_eq!(
         restored
             .matter()

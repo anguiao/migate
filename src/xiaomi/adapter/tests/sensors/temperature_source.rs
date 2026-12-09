@@ -151,7 +151,7 @@ fn revoked_temperature_instance_becomes_unavailable_and_cannot_accept_its_old_so
             let historical = temperature.snapshot().measurement().unwrap();
             until(|| current.function_observer(ID).is_some()).await;
             let observer = current.function_observer(ID).unwrap();
-            control.context.revoke("sensor", "test removal").unwrap();
+            control.context.remove("sensor").unwrap();
             assert_eq!(
                 changes.changed().await.temperature_source(),
                 Some(TemperatureSourceState::Unavailable)
@@ -297,23 +297,22 @@ fn readmitted_device_gets_a_fresh_temperature_instance() {
         let old_physical = current.physical();
         let old = old_physical.function(ID).unwrap();
         let historical = old.snapshot().measurement().unwrap();
-        let native = current.native.clone();
-        let cloud_access = {
+        let (description, cloud_access) = {
             let live = c.context.directory.borrow();
             let slot = &live.devices["sensor"];
-            slot.cloud_access.clone()
+            (slot.latest_description.clone(), slot.cloud_access.clone())
         };
         {
             let mut values = c.cloud.lock().unwrap();
             values.raw_values.insert(("sensor".into(), 3, 1001), json!(23.0));
             values.read_gates.insert(("sensor".into(), 3, 1001), gate);
         }
-        c.context.revoke("sensor", "test revocation").unwrap();
+        c.context.remove("sensor").unwrap();
         assert_eq!(old.snapshot().temperature_source(), Some(TemperatureSourceState::Unavailable));
         {
             let mut live = c.context.directory.borrow_mut();
-            let slot = live.devices.get_mut("sensor").unwrap();
-            slot.latest_description.as_mut().unwrap().native = Some(native);
+            let slot = live.devices.entry("sensor".into()).or_default();
+            slot.latest_description = description;
             slot.confirmed = true;
             slot.cloud_access = cloud_access;
         }

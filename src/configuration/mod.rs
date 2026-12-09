@@ -9,13 +9,16 @@ use crate::{
     device::{DeviceKey, FunctionKey, PhysicalDeviceDescription, RelayMode},
     xiaomi::capability::{NativeDescription, RawDescription, RepairPlan, SourceDescription},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 mod derivation;
 mod plan;
 mod validation;
 
-pub(crate) use plan::plan;
+pub(crate) use plan::{plan, withdraw};
 
 /// The current account and home. The bridge group id is derived, never stored.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,10 +65,9 @@ pub(crate) struct GroupRule {
     pub confirmed_members: usize,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Revocation {
-    pub key: DeviceKey,
-    pub reason: String,
+pub(crate) enum Withdrawal {
+    Removed,
+    Deactivated(Option<GroupRelation>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -157,7 +159,7 @@ pub(crate) struct DerivedConfiguration {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SourceDevice {
     pub description: SourceDescription,
-    /// Current home membership can establish admission or clear its revocation.
+    /// A current Xiaomi confirmation can establish admission.
     pub fresh: bool,
 }
 
@@ -178,7 +180,7 @@ pub(crate) enum OperationKind {
     /// The real control bindings changed; served instances are replaced.
     ReplacedNative,
     /// The same control description is kept but the previous authority was
-    /// withdrawn (revocation re-admission or scope generation); the serving
+    /// replaced by a scope change; the serving
     /// instance is replaced without retiring raw transport feedback.
     ReplacedAuthority,
     ReplacedLogical,
@@ -227,20 +229,19 @@ impl std::fmt::Display for PlanError {
 /// committed configuration and is installed atomically with it.
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
+    pub baseline: Rc<CommittedConfiguration>,
     pub configuration: CommittedConfiguration,
-    pub derived: std::rc::Rc<DerivedConfiguration>,
+    pub derived: Rc<DerivedConfiguration>,
     pub operations: Vec<PlanOperation>,
     pub confirmed_admissions: BTreeSet<DeviceKey>,
-    pub clear_revocations: Vec<DeviceKey>,
     pub rebuild: bool,
     pub changed: bool,
 }
 
 pub(crate) struct PlanInput<'a> {
-    pub current: &'a CommittedConfiguration,
+    pub current: Rc<CommittedConfiguration>,
     pub current_derived: &'a DerivedConfiguration,
     pub facts: SourceFacts,
-    pub revoked: BTreeSet<DeviceKey>,
     pub new_identities: BTreeMap<DeviceKey, String>,
 }
 
@@ -271,6 +272,14 @@ impl CommittedConfiguration {
 
     pub(crate) fn device(&self, key: &DeviceKey) -> Option<&CommittedDevice> {
         self.devices.iter().find(|device| &device.key == key)
+    }
+
+    pub(crate) fn admitted(&self, key: &DeviceKey) -> bool {
+        self.descriptions.iter().any(|raw| &raw.key == key)
+    }
+
+    pub(crate) fn is_split_alias(&self, key: &DeviceKey) -> bool {
+        key.source == "xiaomi" && self.split_devices.iter().any(|split| split.did == key.id)
     }
 }
 

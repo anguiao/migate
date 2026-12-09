@@ -1,7 +1,7 @@
 use super::{outlet, status};
 use crate::storage::tests::database::open_database;
 use crate::{
-    app::App, configuration::Revocation, storage::Store, terminal::bridge::Context,
+    app::App, storage::Store, terminal::bridge::Context,
     xiaomi::adapter::tests::app_source::AppSource,
 };
 use diesel::{connection::SimpleConnection, prelude::*, sql_query, sql_types::Text};
@@ -80,47 +80,31 @@ fn directory_rename_writes_one_description_and_preserves_publication_versions() 
 }
 
 #[test]
-fn startup_revocation_overlay_keeps_committed_versions_for_the_removal_plan() {
+fn startup_restores_the_independently_committed_removal_and_versions() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     let initial = AppSource::new(&store, Some(outlet()));
     let key = outlet().key().clone();
     let before = store.devices().load_configuration().unwrap();
-    let identity = before.device(&key).unwrap();
     let subscription = crate::matter::subscription_keys().start;
     store
         .matter()
         .put(subscription, b"home subscription")
         .unwrap();
+    initial.remove(&key.id).unwrap();
     drop(initial);
-    store
-        .devices()
-        .record_revocations(&[Revocation {
-            key: key.clone(),
-            reason: "confirmed removal".into(),
-        }])
-        .unwrap();
+
     let restored = AppSource::new(&store, None);
     assert!(restored.physical.is_none());
     let app = Rc::new(App::open(restored.handle.clone(), store.clone()));
     assert!(app.matter_configuration().entries.is_empty());
-    let plan = app.plan().unwrap().unwrap();
-    assert!(plan.rebuild);
-    assert_eq!(plan.configuration.root_version, before.root_version + 1);
-    let withdrawn = plan.configuration.device(&key).unwrap();
-    assert_eq!(
-        withdrawn.configuration_version,
-        identity.configuration_version + 1
-    );
-    assert_eq!(withdrawn.unique_id, identity.unique_id);
-    assert_eq!(withdrawn.endpoint, identity.endpoint);
-    assert!(withdrawn.native.is_none());
-    let prepared = app.prepare(plan);
-    app.apply(prepared).unwrap();
-    assert!(app.matter_configuration().entries.is_empty());
+    assert!(app.plan().unwrap().is_none());
     let saved = store.devices().load_configuration().unwrap();
     assert_eq!(saved, *app.current().configuration);
-    assert_eq!(store.devices().load_revocations().unwrap().len(), 1);
+    assert_eq!(saved.root_version, before.root_version + 1);
+    assert_eq!(saved.max_endpoint, before.max_endpoint);
+    assert!(!saved.admitted(&key));
+    assert!(saved.device(&key).is_none());
     assert_eq!(
         store.matter().get(subscription).unwrap().unwrap(),
         b"home subscription"
@@ -141,7 +125,7 @@ fn startup_revocation_overlay_keeps_committed_versions_for_the_removal_plan() {
 }
 
 #[test]
-fn failed_device_withdrawal_omits_the_retired_source_from_restored_reports() {
+fn failed_device_withdrawal_stops_live_reports_and_restores_the_last_commit_on_restart() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     let source = AppSource::new(&store, Some(outlet()));
@@ -149,28 +133,61 @@ fn failed_device_withdrawal_omits_the_retired_source_from_restored_reports() {
     let subscription = crate::matter::subscription_keys().start;
     store.matter().put(subscription, b"same home").unwrap();
     assert_eq!(app.matter_configuration().entries.len(), 1);
-    source.remove(&outlet().key().id);
+    let saved = store.devices().load_configuration().unwrap();
     let mut db = open_database(store.path());
     db.batch_execute(
         "CREATE TRIGGER reject_removal BEFORE DELETE ON device_admission
          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
     )
     .unwrap();
-    let plan = app.plan().unwrap().unwrap();
-    assert!(app.apply(app.prepare(plan)).is_err());
+    let error = source.remove(&outlet().key().id).unwrap_err();
+    assert!(error.to_string().contains("withdraw device sources"));
+    assert!(app.is_stopped());
     assert!(app.matter_configuration().entries.is_empty());
+    assert_eq!(store.devices().load_configuration().unwrap(), saved);
     assert_eq!(
         store.matter().get(subscription).unwrap().unwrap(),
         b"same home"
     );
     db.batch_execute("DROP TRIGGER reject_removal").unwrap();
-    let plan = app.plan().unwrap().unwrap();
-    app.apply(app.prepare(plan)).unwrap();
-    assert!(app.matter_configuration().entries.is_empty());
+
+    let restored = AppSource::new(&store, None);
+    let reopened = App::open(restored.handle.clone(), store.clone());
+    assert_eq!(reopened.matter_configuration().entries.len(), 1);
+    restored.remove(&outlet().key().id).unwrap();
+    assert!(reopened.matter_configuration().entries.is_empty());
     assert_eq!(
         store.matter().get(subscription).unwrap().unwrap(),
         b"same home"
     );
+}
+
+#[test]
+fn confirmation_that_retires_a_source_rejects_an_older_candidate() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let source = AppSource::new(&store, Some(outlet()));
+    let app = App::open(source.handle.clone(), store.clone());
+    let outlet = outlet();
+    source.confirm_all();
+    source.directory_name(outlet.key(), "Earlier catalog name");
+    let candidate = app.plan().unwrap().unwrap();
+    let prepared = app.prepare(candidate.clone());
+    source.remove(&outlet.key().id).unwrap();
+    let committed = store.devices().load_configuration().unwrap();
+    assert!(!committed.admitted(outlet.key()));
+    assert!(committed.device(outlet.key()).is_none());
+    assert_eq!(*app.current().configuration, committed);
+    for old in [prepared, app.prepare(candidate)] {
+        let error = app.apply(old).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Configuration changed since planning")
+        );
+        assert_eq!(store.devices().load_configuration().unwrap(), committed);
+        assert!(app.matter_configuration().entries.is_empty());
+    }
 }
 
 #[test]
@@ -186,7 +203,6 @@ fn descriptions_from_the_previous_home_are_not_visible_for_the_same_did() {
     source.describe(outlet());
     assert!(
         app.configuration_access(&app.current())
-            .unwrap()
             .descriptions
             .is_empty()
     );

@@ -23,14 +23,13 @@ fn apply_directory(
     let current = load(store);
     let plan = configuration::plan(
         PlanInput {
-            current: &current,
+            current: std::rc::Rc::new(current.clone()),
             current_derived: &current.derive(),
             facts: SourceFacts {
                 scope: Some(scope("account", "home")),
                 split_devices,
                 ..Default::default()
             },
-            revoked: Default::default(),
             new_identities: Default::default(),
         },
         |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),
@@ -40,7 +39,6 @@ fn apply_directory(
         &current,
         &plan.configuration,
         &plan.confirmed_admissions,
-        &plan.clear_revocations,
         None,
     )?;
     Ok(plan.configuration)

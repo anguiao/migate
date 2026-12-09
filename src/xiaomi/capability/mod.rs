@@ -46,8 +46,8 @@ pub(crate) use state_sensor::{
     EventArgument, EventBinding, MotionBinding, StateBinding, StateMapping, StateValue,
 };
 
-pub(crate) fn is_light_group(key: &crate::device::DeviceKey, model: &str) -> bool {
-    key.id.starts_with("group.") || model == "mijia.light.group3"
+pub(crate) fn is_light_group(did: &str, model: &str) -> bool {
+    did.starts_with("group.") || model == "mijia.light.group3"
 }
 
 pub(crate) fn parse_device_for_model(

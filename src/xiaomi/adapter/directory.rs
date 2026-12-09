@@ -104,8 +104,8 @@ impl Directory {
         for did in members {
             let is_group = self.group(did).is_some();
             let slot = self.devices.entry(did.clone()).or_default();
-            slot.confirmed = true;
             if !is_group {
+                slot.confirmed = true;
                 slot.cloud_access = infos.remove(did);
                 if slot.cloud_access.is_some() {
                     slot.cloud_forbidden = false;
@@ -171,6 +171,10 @@ impl Directory {
         &self.split_devices
     }
 
+    pub(super) fn set_split_devices(&mut self, split_devices: Vec<SplitDevice>) {
+        self.split_devices = split_devices;
+    }
+
     pub(super) fn group(&self, did: &str) -> Option<&ConfirmedGroup> {
         self.relations
             .get(did)
@@ -220,9 +224,9 @@ impl Directory {
     pub(super) fn confirm_group(&mut self, group: &ConfirmedGroup) -> Option<Rc<Lifetime>> {
         let did = &group.membership.group_did;
         let slot = self.devices.entry(did.clone()).or_default();
-        slot.confirmed = true;
-        // A retained relation with a read error cannot restore revoked access.
+        // A retained relation with a read error cannot establish admission.
         if group.error.is_none() {
+            slot.confirmed = true;
             slot.cloud_forbidden = false;
         }
         slot.cloud_access = group

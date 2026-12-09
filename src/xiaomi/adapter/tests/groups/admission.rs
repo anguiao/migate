@@ -8,17 +8,16 @@ fn readmitted_group_waits_for_its_new_native_description() {
     block_on(rig.run(|c| async move {
         super::super::support::repair_ready(&c).await;
         let key = DeviceKey::new("xiaomi", "group-1");
-        let mut db = open_database(c.store.path());
-        db.batch_execute(
-            "CREATE TRIGGER block_withdrawal BEFORE DELETE ON device_admission
-            BEGIN SELECT RAISE(ABORT, 'injected'); END;",
-        )
-        .unwrap();
+        let before = c.store.devices().load_configuration().unwrap();
         let mut group = c.cloud.lock().unwrap().catalog_groups.pop().unwrap();
         c.context.request_sync();
         until(|| {
-            !c.context.directory.borrow().devices.contains_key("group-1")
-                && c.publication.failure().is_some()
+            c.store
+                .devices()
+                .load_configuration()
+                .unwrap()
+                .device(&key)
+                .is_none()
         })
         .await;
 
@@ -37,25 +36,17 @@ fn readmitted_group_waits_for_its_new_native_description() {
         until(|| c.cloud.lock().unwrap().instance_reads.contains_key(urn)).await;
         let list = c.terminal().handle_line("list").await.unwrap().unwrap();
         assert!(
-            !list.contains("Group group-1 (virtual)")
-                && list
-                    .lines()
-                    .filter(|line| line.starts_with("group-1 ("))
-                    .all(|line| line.contains("): pending (")),
+            list.contains("not published (waiting for a usable native description)")
+                && !list.contains("Group group-1 (virtual): published."),
             "{list}"
         );
-        db.batch_execute("DROP TRIGGER block_withdrawal").unwrap();
-        let plan = c.publication.plan().unwrap().unwrap();
-        assert!(plan.clear_revocations.is_empty());
-        c.publication.apply(c.publication.prepare(plan)).unwrap();
         assert!(c.context.physical(&key).is_none());
         assert!(
-            c.store
+            !c.store
                 .devices()
-                .load_revocations()
+                .load_configuration()
                 .unwrap()
-                .iter()
-                .any(|record| record.key == key)
+                .admitted(&key)
         );
 
         release.send(()).unwrap();
@@ -71,7 +62,12 @@ fn readmitted_group_waits_for_its_new_native_description() {
                 .instance_type(),
             urn
         );
-        assert!(c.store.devices().load_revocations().unwrap().is_empty());
+        let after = c.store.devices().load_configuration().unwrap();
+        assert_ne!(
+            after.device(&key).unwrap().unique_id,
+            before.device(&key).unwrap().unique_id
+        );
+        assert!(after.device(&key).unwrap().endpoint > before.max_endpoint);
     }));
 }
 
@@ -175,7 +171,7 @@ fn native_group_cloud_permission_recovers_only_after_fresh_confirmation() {
                 .is_none()
         })
         .await;
-        assert_eq!(light.snapshot().availability, Availability::Available);
+        until(|| light.snapshot().availability == Availability::Available).await;
         light.execute(Command::Off).await.unwrap();
         assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), 2);
     }));

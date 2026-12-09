@@ -111,7 +111,7 @@ fn removing_and_readding_preserves_feedback_until_accepted_history_expires() {
             let slot = super::super::super::directory::DeviceSlot {
                 latest_description: candidate,
                 cloud_access,
-                // A genuine fresh confirmation clears the durable tombstone.
+                // The fresh confirmation authorizes this source again.
                 confirmed: true,
                 ..Default::default()
             };

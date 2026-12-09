@@ -222,7 +222,7 @@ impl Context<'_> {
                 }))
             }
             _ => Ok(self
-                .view()?
+                .view()
                 .handle_words(words, self.status, || self.app.diagnostics())
                 .await),
         }

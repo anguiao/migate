@@ -33,7 +33,6 @@ impl App {
         self.source
             .set_configuration(next.configuration.clone(), next.derived.clone());
         self.replace_current(next);
-        self.committed.notify(usize::MAX);
         Ok(())
     }
 

@@ -226,11 +226,3 @@ diesel::table! {
         sensor_function_id -> Text,
     }
 }
-
-diesel::table! {
-    publication_revocation (source, device_id) {
-        source -> Text,
-        device_id -> Text,
-        reason -> Text,
-    }
-}

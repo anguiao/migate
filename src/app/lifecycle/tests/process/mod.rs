@@ -380,7 +380,7 @@ fn bridge_helper_child() -> Result<(), String> {
                         fs::remove_file(&remove)?;
                         change += 1;
                         if change == 1 {
-                            source.remove("test-outlet");
+                            source.remove("test-outlet")?;
                         } else {
                             let mut scope = crate::storage::tests::fixtures::scope();
                             scope.home_id = format!("home-{change}");

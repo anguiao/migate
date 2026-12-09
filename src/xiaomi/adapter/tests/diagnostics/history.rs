@@ -35,17 +35,23 @@ fn unavailable_first_admission_has_a_baseline_and_readmission_drops_the_old_hist
         );
         let previous = recorded(&c, "one").unwrap();
         assert!(previous.contains("Mijia HTTP request failed"));
-        c.context.revoke("one", "confirmed removal").unwrap();
+        c.context.remove("one").unwrap();
         assert!(
-            c.context.directory.borrow().devices["one"]
-                .routing_history
-                .is_none()
+            c.context
+                .directory
+                .borrow()
+                .devices
+                .get("one")
+                .is_none_or(|slot| slot.routing_history.is_none())
         );
         c.context.update_device_routing("one", "late source event");
         assert!(
-            c.context.directory.borrow().devices["one"]
-                .routing_history
-                .is_none()
+            c.context
+                .directory
+                .borrow()
+                .devices
+                .get("one")
+                .is_none_or(|slot| slot.routing_history.is_none())
         );
         c.cloud.lock().unwrap().members.clear();
         c.context.request_sync();

@@ -3,13 +3,16 @@
 
 use super::{
     CommittedConfiguration, CommittedDevice, CommittedFunction, DerivedConfiguration,
-    OperationKind, Plan, PlanError, PlanInput, PlanOperation, RelayChannel, RelayType,
-    default_device_label, import_label,
+    OperationKind, Plan, PlanError, PlanInput, PlanOperation, RelayChannel, RelayType, SplitDevice,
+    Withdrawal, default_device_label, import_label,
 };
 use crate::device::{DeviceKey, FunctionDescription, FunctionKey, FunctionKind};
 use crate::xiaomi::capability::RawDescription;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 /// Derive the final candidate once, then compare its publication through the
 /// caller's pure projection of visible functions and shared battery capability.
@@ -21,7 +24,6 @@ pub(crate) fn plan<Shape: PartialEq>(
         current,
         current_derived,
         mut facts,
-        revoked,
         mut new_identities,
     } = input;
     let Some(scope) = facts.scope else {
@@ -35,7 +37,7 @@ pub(crate) fn plan<Shape: PartialEq>(
         .collect::<BTreeSet<_>>();
     facts.devices.retain(|device| {
         let key = &device.description.raw.key;
-        device.fresh || (same_scope && retained_admissions.contains(key) && !revoked.contains(key))
+        device.fresh || (same_scope && retained_admissions.contains(key))
     });
     let confirmed_admissions = facts
         .devices
@@ -65,12 +67,6 @@ pub(crate) fn plan<Shape: PartialEq>(
     let mut allocator = Allocator {
         max_endpoint: current.max_endpoint,
     };
-    let clear_revocations = facts
-        .devices
-        .iter()
-        .filter(|source| revoked.contains(&source.description.raw.key) && source.fresh)
-        .map(|source| source.description.raw.key.clone())
-        .collect::<Vec<_>>();
     let mut next_devices = Vec::new();
 
     let mut descriptions = Vec::new();
@@ -213,7 +209,7 @@ pub(crate) fn plan<Shape: PartialEq>(
         }
     }
     relay_channels.sort_by(|a, b| a.key.cmp(&b.key));
-    let mut configuration = CommittedConfiguration {
+    let configuration = CommittedConfiguration {
         scope: Some(scope),
         root_version: current.root_version,
         max_endpoint: allocator.max_endpoint,
@@ -224,6 +220,58 @@ pub(crate) fn plan<Shape: PartialEq>(
         relay_channels,
         sensor_bindings,
     };
+    finish(
+        current,
+        current_derived,
+        configuration,
+        confirmed_admissions,
+        shape,
+    )
+}
+
+pub(crate) fn withdraw<Shape: PartialEq>(
+    current: Rc<CommittedConfiguration>,
+    current_derived: &DerivedConfiguration,
+    withdrawals: &BTreeMap<DeviceKey, Withdrawal>,
+    split_devices: Option<Vec<SplitDevice>>,
+    shape: impl Fn(&[&FunctionDescription], bool) -> Shape,
+) -> Result<Plan, PlanError> {
+    let removed = |key: &DeviceKey| matches!(withdrawals.get(key), Some(Withdrawal::Removed));
+    let mut next = (*current).clone();
+    next.descriptions
+        .retain(|raw| !withdrawals.contains_key(&raw.key));
+    next.devices.retain(|device| !removed(&device.key));
+    for device in &mut next.devices {
+        if withdrawals.contains_key(&device.key) {
+            device.native = None;
+        }
+    }
+    next.relay_channels
+        .retain(|relay| !removed(&relay.key.device));
+    next.sensor_bindings
+        .retain(|target, sensor| !removed(&target.device) && !removed(&sensor.device));
+    next.groups.retain_mut(|group| {
+        match withdrawals.get(&DeviceKey::new("xiaomi", &group.group_did)) {
+            Some(Withdrawal::Removed) => return false,
+            Some(Withdrawal::Deactivated(Some(relation))) => *group = relation.clone(),
+            _ => {}
+        }
+        true
+    });
+    if let Some(split_devices) = split_devices {
+        next.split_devices = split_devices;
+    }
+    finish(current, current_derived, next, BTreeSet::new(), shape)
+}
+
+fn finish<Shape: PartialEq>(
+    current: Rc<CommittedConfiguration>,
+    current_derived: &DerivedConfiguration,
+    mut configuration: CommittedConfiguration,
+    confirmed_admissions: BTreeSet<DeviceKey>,
+    shape: impl Fn(&[&FunctionDescription], bool) -> Shape,
+) -> Result<Plan, PlanError> {
+    let same_scope = current.scope == configuration.scope;
     let derived = configuration.derive();
     let mut root_changed = (!same_scope
         && (!current_derived.published.is_empty()
@@ -298,11 +346,10 @@ pub(crate) fn plan<Shape: PartialEq>(
     }
 
     let operations = operations(
-        current,
+        &current,
         current_derived,
         &derived,
         &configuration,
-        &clear_revocations,
         !same_scope,
     );
     let instances_changed = operations
@@ -313,13 +360,13 @@ pub(crate) fn plan<Shape: PartialEq>(
         || current_derived.published_relays != derived.published_relays
         || current_derived.rules != derived.rules
         || instances_changed;
-    let changed = &configuration != current || !clear_revocations.is_empty();
+    let changed = configuration != *current;
     Ok(Plan {
+        baseline: current,
         configuration,
-        derived: std::rc::Rc::new(derived),
+        derived: Rc::new(derived),
         operations,
         confirmed_admissions,
-        clear_revocations,
         rebuild,
         changed,
     })
@@ -347,7 +394,6 @@ fn operations(
     current_derived: &DerivedConfiguration,
     derived: &DerivedConfiguration,
     configuration: &CommittedConfiguration,
-    clear_revocations: &[DeviceKey],
     scope_changed: bool,
 ) -> Vec<PlanOperation> {
     let mut operations = Vec::new();
@@ -355,14 +401,18 @@ fn operations(
         let Some(after) = &device.native else {
             continue;
         };
+        if !derived.served.contains_key(&device.key) {
+            continue;
+        }
         let kind = match current.device(&device.key) {
             None => OperationKind::Added,
             Some(previous) => match &previous.native {
                 None => OperationKind::Added,
-                Some(before) if !before.same_control_as(after) => OperationKind::ReplacedNative,
-                Some(_) if scope_changed || clear_revocations.contains(&device.key) => {
-                    OperationKind::ReplacedAuthority
+                Some(_) if !current_derived.served.contains_key(&device.key) => {
+                    OperationKind::Added
                 }
+                Some(before) if !before.same_control_as(after) => OperationKind::ReplacedNative,
+                Some(_) if scope_changed => OperationKind::ReplacedAuthority,
                 Some(_) => {
                     let before = &current_derived.served[&device.key].description;
                     let after = &derived.served[&device.key].description;
@@ -379,16 +429,15 @@ fn operations(
             kind,
         });
     }
-    for device in &current.devices {
-        let still_served = configuration
-            .device(&device.key)
-            .is_some_and(|next| next.native.is_some());
-        if device.native.is_some() && !still_served {
-            operations.push(PlanOperation {
-                key: device.key.clone(),
-                kind: OperationKind::Removed,
-            });
-        }
+    for key in current_derived
+        .served
+        .keys()
+        .filter(|key| !derived.served.contains_key(*key))
+    {
+        operations.push(PlanOperation {
+            key: key.clone(),
+            kind: OperationKind::Removed,
+        });
     }
     operations.sort_by(|a, b| a.key.cmp(&b.key));
     operations

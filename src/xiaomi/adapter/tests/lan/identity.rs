@@ -503,7 +503,7 @@ fn enrollment_requires_successful_read_and_revocation_survives_restart() {
                                 .as_ref()
                                 .is_some_and(|status| status.state == LanState::Ready)
                         );
-                        context.revoke("656878122", "test revocation").unwrap();
+                        context.remove("656878122").unwrap();
                         assert_eq!(rig.store.lan().load(&scope, "656878122").unwrap(), None);
                         let (restored, _) = rig.reopen_adapter();
                         assert!(rig.store.lan().load(&scope, "656878122").unwrap().is_none());

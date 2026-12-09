@@ -349,22 +349,12 @@ fn plan(
     facts: SourceFacts,
     new_identities: BTreeMap<DeviceKey, String>,
 ) -> Result<Plan, PlanError> {
-    plan_with_revocations(current, facts, new_identities, Vec::new())
-}
-
-fn plan_with_revocations(
-    current: CommittedConfiguration,
-    facts: SourceFacts,
-    new_identities: BTreeMap<DeviceKey, String>,
-    revocations: Vec<Revocation>,
-) -> Result<Plan, PlanError> {
     let current_derived = current.derive();
     super::super::plan(
         PlanInput {
-            current: &current,
+            current: Rc::new(current),
             current_derived: &current_derived,
             facts,
-            revoked: revocations.into_iter().map(|record| record.key).collect(),
             new_identities,
         },
         |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),
@@ -626,7 +616,7 @@ fn version_overflow_is_explicit() {
 }
 
 #[test]
-fn stale_revoked_member_cannot_affect_candidate_group_profile_or_shape() {
+fn a_removed_member_and_its_stale_description_do_not_affect_group_shape() {
     let group_native = ct_light_native("group", 2700, 6500);
     let member_native = ct_light_native("member", 3000, 6000);
     let relation = GroupRelation {
@@ -653,10 +643,22 @@ fn stale_revoked_member_cannot_affect_candidate_group_profile_or_shape() {
         ],
         groups: vec![relation.clone()],
     };
+    let derived = current.derive();
+    let withdrawal = withdraw(
+        Rc::new(current),
+        &derived,
+        &BTreeMap::from([(key("member"), Withdrawal::Removed)]),
+        None,
+        |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),
+    )
+    .unwrap();
+    assert!(withdrawal.rebuild);
+    assert_eq!(withdrawal.configuration.root_version, 3);
+
     let mut stale = source("member", member_native, None);
     stale.fresh = false;
-    let plan = plan_with_revocations(
-        current,
+    let plan = plan(
+        withdrawal.configuration,
         facts(
             scope(),
             vec![
@@ -666,10 +668,6 @@ fn stale_revoked_member_cannot_affect_candidate_group_profile_or_shape() {
             vec![relation],
         ),
         BTreeMap::new(),
-        vec![Revocation {
-            key: key("member"),
-            reason: "confirmed removal".into(),
-        }],
     )
     .unwrap();
     let group = &plan.derived.served[&key("group")].description;
@@ -677,14 +675,8 @@ fn stale_revoked_member_cannot_affect_candidate_group_profile_or_shape() {
     assert_eq!((interval.min(), interval.max()), (2700, 6500));
     assert_eq!(group.label(), "Saved group");
     assert!(!plan.derived.served.contains_key(&key("member")));
-    assert!(
-        plan.configuration
-            .device(&key("member"))
-            .unwrap()
-            .native
-            .is_none()
-    );
-    assert!(plan.clear_revocations.is_empty());
+    assert!(plan.configuration.device(&key("member")).is_none());
+    assert!(!plan.confirmed_admissions.contains(&key("member")));
     assert_eq!(
         plan.configuration
             .device(&key("group"))
@@ -693,7 +685,7 @@ fn stale_revoked_member_cannot_affect_candidate_group_profile_or_shape() {
         2
     );
     assert_eq!(plan.configuration.root_version, 3);
-    assert!(plan.rebuild);
+    assert!(!plan.rebuild);
     plan.configuration.validate().unwrap();
 }
 
@@ -753,7 +745,7 @@ fn member_reordering_is_canonical_and_does_not_rebuild() {
 }
 
 #[test]
-fn fresh_revocation_clear_replaces_the_native_instance() {
+fn new_confirmation_after_removal_allocates_a_new_native_instance() {
     let native = outlet_native("outlet", 2);
     let current = CommittedConfiguration {
         max_endpoint: 3,
@@ -766,24 +758,37 @@ fn fresh_revocation_clear_replaces_the_native_instance() {
         devices: vec![committed("outlet", native.clone(), "Kitchen", 1)],
         groups: Vec::new(),
     };
-    let facts = facts(scope(), vec![source("outlet", native, None)], Vec::new());
-    let plan = plan_with_revocations(
-        current,
-        facts,
-        BTreeMap::new(),
-        vec![Revocation {
-            key: key("outlet"),
-            reason: "confirmed removal".into(),
-        }],
+    let derived = current.derive();
+    let withdrawal = withdraw(
+        Rc::new(current),
+        &derived,
+        &BTreeMap::from([(key("outlet"), Withdrawal::Removed)]),
+        None,
+        |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),
     )
     .unwrap();
-    assert_eq!(plan.clear_revocations, [key("outlet")]);
+    let facts = facts(
+        scope(),
+        vec![source("outlet", native, Some("New outlet"))],
+        Vec::new(),
+    );
+    let plan = plan(
+        withdrawal.configuration,
+        facts,
+        BTreeMap::from([(key("outlet"), unique("replacement"))]),
+    )
+    .unwrap();
+    assert!(plan.confirmed_admissions.contains(&key("outlet")));
+    let device = plan.configuration.device(&key("outlet")).unwrap();
+    assert_eq!(device.unique_id, unique("replacement"));
+    assert_eq!(device.label, "New outlet");
+    assert!(device.endpoint > 3);
     assert!(plan.rebuild);
     assert_eq!(
         plan.operations,
         [PlanOperation {
             key: key("outlet"),
-            kind: OperationKind::ReplacedAuthority,
+            kind: OperationKind::Added,
         }]
     );
     assert_eq!(
@@ -793,7 +798,7 @@ fn fresh_revocation_clear_replaces_the_native_instance() {
             .configuration_version,
         1
     );
-    assert_eq!(plan.configuration.root_version, 2);
+    assert_eq!(plan.configuration.root_version, 4);
 }
 
 #[test]

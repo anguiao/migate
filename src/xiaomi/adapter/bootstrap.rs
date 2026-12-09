@@ -63,54 +63,18 @@ impl XiaomiAdapter {
         let scope = credentials
             .as_ref()
             .and_then(|record| stored.scope.clone().filter(|scope| scope.uid == record.uid));
-        let revocations = store.devices().load_revocations()?;
         let mut restored = Vec::new();
         let mut staged = Vec::new();
-        let mut restored_relations = Vec::new();
         let mut graph = DerivedConfiguration::default();
         if scope.is_some() {
-            restored_relations = stored.groups.clone();
-            for relation in &mut restored_relations {
-                if let Some(revocation) = revocations
-                    .iter()
-                    .find(|revocation| revocation.key.id == relation.group_did)
-                {
-                    relation.active = false;
-                    relation.error = Some(revocation.reason.clone());
-                }
-            }
-            // The recovery graph is derived from the committed configuration
-            // with persisted revocations already applied.
-            let mut recovery = stored.clone();
-            recovery.groups = restored_relations.clone();
-            recovery.descriptions.retain(|source| {
-                !stored
-                    .split_devices
-                    .iter()
-                    .any(|split| split.did == source.key.id)
-            });
-            for device in &mut recovery.devices {
-                if revocations
-                    .iter()
-                    .any(|revocation| revocation.key == device.key)
-                    || stored
-                        .split_devices
-                        .iter()
-                        .any(|split| split.did == device.key.id)
-                {
-                    device.native = None;
-                }
-            }
-            graph = recovery.derive();
-            for committed in recovery.source_descriptions() {
+            graph = stored.derive();
+            for committed in stored.source_descriptions() {
                 let raw = &committed.raw;
-                if revocations
-                    .iter()
-                    .any(|revocation| revocation.key == raw.key)
-                {
+                if stored.is_split_alias(&raw.key) {
                     continue;
                 }
-                let group = restored_relations
+                let group = stored
+                    .groups
                     .iter()
                     .any(|relation| relation.group_did == raw.key.id);
                 let (candidate, failure) = match raw.recognize(group) {
@@ -119,17 +83,16 @@ impl XiaomiAdapter {
                 };
                 staged.push((candidate, failure));
             }
-            // Every current non-revoked native entity is restored, including
-            // currently unpublishable native groups; publication is decided by
-            // the derived graph, not by what was serving before the restart.
-            for device in &recovery.devices {
-                let Some(native) = &device.native else {
+            // Native facts come only from saved admissions. The committed
+            // graph decides what is published, including which lights are hidden.
+            for device in &stored.devices {
+                let Some(served) = graph.served.get(&device.key) else {
                     continue;
                 };
-                let served = graph
-                    .served
-                    .get(&device.key)
-                    .expect("a current native device has a served description");
+                let native = device
+                    .native
+                    .as_ref()
+                    .expect("a served device has native facts");
                 let (physical, receivers) = PhysicalDevice::new(served.description.clone());
                 physical
                     .set_availability(Availability::Unavailable("restoring Xiaomi access".into()));
@@ -138,7 +101,7 @@ impl XiaomiAdapter {
         }
         let relations = scope
             .as_ref()
-            .map(|scope| super::relations::Relations::restored(scope, &restored_relations))
+            .map(|scope| super::relations::Relations::restored(scope, &stored.groups))
             .unwrap_or_default();
         let ready = Rc::new(Ready::default());
         if credentials.is_some() {
@@ -180,6 +143,7 @@ impl XiaomiAdapter {
             store,
             tasks: TaskSet::default(),
             configuration_changed: Rc::new(Event::new()),
+            configuration_committed: Rc::new(Event::new()),
             changed: Event::new(),
             routing_history: RefCell::new(Default::default()),
             status_changed: Event::new(),

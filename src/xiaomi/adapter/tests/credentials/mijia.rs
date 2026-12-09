@@ -66,22 +66,30 @@ fn an_old_directory_round_cannot_confirm_deletion_or_clear_new_http_pause() {
         c.clock
             .automatic
             .store(false, std::sync::atomic::Ordering::Relaxed);
-        let before = c.cloud.lock().unwrap().infos;
+        let (homes, infos) = {
+            let cloud = c.cloud.lock().unwrap();
+            (cloud.homes, cloud.infos)
+        };
         {
             let mut cloud = c.cloud.lock().unwrap();
             cloud.members = vec!["one".into()];
-            cloud.info_gate = Some(old_gate);
+            cloud.home_gate = Some(old_gate);
         }
         c.context.request_sync();
-        until(|| c.cloud.lock().unwrap().infos == before + 1).await;
-        c.cloud.lock().unwrap().info_gate = Some(new_gate);
+        until(|| c.cloud.lock().unwrap().homes > homes).await;
+        {
+            let mut cloud = c.cloud.lock().unwrap();
+            cloud.members.push("two".into());
+            cloud.home_gate = None;
+            cloud.info_gate = Some(new_gate);
+        }
         let record = c.store.xiaomi().load().unwrap().unwrap();
         c.store
             .xiaomi()
             .update_recovery(&record.recovery.credentials, &record.mijia)
             .unwrap();
         c.context.adopt_credentials(record);
-        until(|| c.cloud.lock().unwrap().infos == before + 2).await;
+        until(|| c.cloud.lock().unwrap().infos > infos).await;
         c.cloud.lock().unwrap().property_status = 503;
         assert!(
             function(&c.context, "one", "outlet:2")

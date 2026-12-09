@@ -3,6 +3,87 @@ use crate::storage::tests::database::open_database;
 use diesel::connection::SimpleConnection;
 
 #[test]
+fn a_panel_readded_with_the_same_did_has_new_endpoints_and_default_mappings() {
+    use crate::configuration::RelayType;
+
+    block_on(rig().run(|c| async move {
+        c.announce();
+        let control = &c;
+        c.peer(panel_peer(RelayMode::Wired), |peer| async move {
+            let key = DeviceKey::new("xiaomi", "one");
+            let relay = function(&control.context, "one", "relay:2");
+            until(|| {
+                control.context.directory.borrow().scope_valid()
+                    && control.publication.matter_configuration().entries.len() == 3
+            })
+            .await;
+            control
+                .publication
+                .rename(&key, "Saved utility panel")
+                .unwrap();
+            assert!(
+                control
+                    .publication
+                    .map_relay_type(relay.function_key(), RelayType::Light)
+                    .unwrap()
+            );
+            let before = control.store.devices().load_configuration().unwrap();
+            let original = before.device(&key).unwrap();
+            assert_eq!(before.relay_channels[0].device_type, RelayType::Light);
+
+            control.cloud.lock().unwrap().members.clear();
+            control.context.request_sync();
+            until(|| {
+                control
+                    .store
+                    .devices()
+                    .load_configuration()
+                    .unwrap()
+                    .device(&key)
+                    .is_none()
+            })
+            .await;
+            let removed = control.store.devices().load_configuration().unwrap();
+            assert!(removed.relay_channels.is_empty());
+            assert!(!removed.admitted(&key));
+            assert_eq!(removed.max_endpoint, before.max_endpoint);
+            assert!(
+                control
+                    .publication
+                    .matter_configuration()
+                    .entries
+                    .is_empty()
+            );
+            assert_eq!(
+                relay.execute(Command::On).await,
+                Err(crate::device::CommandError::Cancelled)
+            );
+
+            {
+                let mut cloud = control.cloud.lock().unwrap();
+                cloud.members.push("one".into());
+                cloud.names.insert("one".into(), "New utility panel".into());
+            }
+            peer.list_changed(&["one"]);
+            until(|| control.publication.matter_configuration().entries.len() == 3).await;
+            let after = control.store.devices().load_configuration().unwrap();
+            let panel = after.device(&key).unwrap();
+            assert_eq!(panel.label, "New utility panel");
+            assert_ne!(panel.unique_id, original.unique_id);
+            assert!(panel.endpoint > before.max_endpoint);
+            for (previous, channel) in before.relay_channels.iter().zip(&after.relay_channels) {
+                assert_eq!(previous.key, channel.key);
+                assert_ne!(previous.unique_id, channel.unique_id);
+                assert!(channel.endpoint > before.max_endpoint);
+                assert_eq!(channel.device_type, RelayType::Switch);
+                assert!(channel.label.starts_with("New utility panel"));
+            }
+        })
+        .await;
+    }));
+}
+
+#[test]
 fn home_relay_uses_current_hub_access_before_cloud_directory_recovers() {
     use crate::matter::tests::support::PublishedRelayModel;
 

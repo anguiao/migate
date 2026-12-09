@@ -63,10 +63,9 @@ fn plan(current: &CommittedConfiguration, value: Value) -> Plan {
     };
     configuration::plan(
         PlanInput {
-            current,
+            current: std::rc::Rc::new(current.clone()),
             current_derived: &derived,
             facts,
-            revoked: Default::default(),
             new_identities,
         },
         |functions, battery| {

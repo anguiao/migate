@@ -58,10 +58,9 @@ fn make_plan(
     };
     plan(
         PlanInput {
-            current,
+            current: std::rc::Rc::new(current.clone()),
             current_derived: &current.derive(),
             facts,
-            revoked: Default::default(),
             new_identities: identities,
         },
         |functions, battery| {

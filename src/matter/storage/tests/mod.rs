@@ -50,7 +50,6 @@ fn discarding_subscriptions_preserves_other_protocol_records() {
             &configuration,
             &configuration,
             &Default::default(),
-            &[],
             Some(subscription_keys()),
         )
         .unwrap();

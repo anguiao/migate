@@ -343,7 +343,6 @@ async fn account_changes(paired: bool) {
                     assert!(
                         old_app
                             .configuration_access(&old_app.current())
-                            .unwrap()
                             .descriptions
                             .is_empty()
                     );

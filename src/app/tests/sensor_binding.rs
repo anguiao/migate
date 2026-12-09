@@ -380,7 +380,7 @@ fn validation_multiple_targets_and_failed_saves_preserve_existing_projections() 
 }
 
 #[test]
-fn replacing_a_temperature_source_restores_its_binding_on_readmission() {
+fn removing_and_readmitting_the_bound_sensor_requires_a_new_binding() {
     block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
@@ -434,23 +434,47 @@ fn replacing_a_temperature_source_restores_its_binding_on_readmission() {
             output.contains("Ambient source synchronization:"),
             "{output}"
         );
-        source.remove("sensor2");
-        let plan = app.plan().unwrap().unwrap();
-        assert_eq!(plan.configuration.sensor_bindings.len(), 1);
-        app.apply(app.prepare(plan)).unwrap();
-        let output = run(&terminal, "status ac").await;
+        let key = DeviceKey::new("xiaomi", "sensor2");
+        let before = store.devices().load_configuration().unwrap();
+        source.remove("sensor2").unwrap();
+        assert!(app.current().configuration.sensor_bindings.is_empty());
         assert!(
-            output.contains("source not in current directory or access revoked"),
-            "{output}"
+            store
+                .devices()
+                .load_configuration()
+                .unwrap()
+                .device(&key)
+                .is_none()
         );
-        assert!(output.contains("sensor2/temperature:3:1001"), "{output}");
+        let output = run(&terminal, "status ac").await;
+        assert!(output.contains("unknown (not bound)"), "{output}");
         source.describe(description(
             "sensor2",
             FunctionKind::Temperature(MeasurementRange::new(-30.0, 100.0).unwrap()),
             "temperature:3:1001",
         ));
+        source.confirm_all();
         let plan = app.plan().unwrap().unwrap();
         app.apply(app.prepare(plan)).unwrap();
+        let after = store.devices().load_configuration().unwrap();
+        assert_ne!(
+            after.device(&key).unwrap().unique_id,
+            before.device(&key).unwrap().unique_id
+        );
+        assert!(after.sensor_bindings.is_empty());
+        assert!(
+            run(&terminal, "status ac")
+                .await
+                .contains("unknown (not bound)")
+        );
+        assert!(
+            run(
+                &terminal,
+                "bind-sensor ac air-conditioner:3 sensor2 temperature:3:1001"
+            )
+            .await
+            .contains("bound")
+        );
         let restored = function(&app, "sensor2", "temperature:3:1001");
         restored.set_temperature_source_available(true);
         let output = run(&terminal, "status ac").await;
@@ -489,7 +513,7 @@ fn replacing_a_temperature_source_restores_its_binding_on_readmission() {
 }
 
 #[test]
-fn a_binding_can_be_removed_after_either_device_disappears() {
+fn removal_clears_the_bound_target_or_all_bindings_to_a_shared_sensor() {
     block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
@@ -497,52 +521,136 @@ fn a_binding_can_be_removed_after_either_device_disappears() {
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
         let status = status(&store);
         let terminal = Context::committed(app.clone(), &status);
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac air-conditioner:3 sensor temperature:3:1001"
-            )
-            .await
-            .contains("bound")
+        let bind = |did| format!("bind-sensor {did} air-conditioner:3 sensor temperature:3:1001");
+        for did in ["ac", "ac2"] {
+            assert!(run(&terminal, &bind(did)).await.contains("bound"));
+        }
+        source.remove("ac").unwrap();
+        let saved = store.devices().load_configuration().unwrap();
+        assert_eq!(
+            saved
+                .sensor_bindings
+                .keys()
+                .map(|key| key.device.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ac2"]
         );
         assert!(
-            run(
-                &terminal,
-                "bind-sensor ac2 air-conditioner:3 sensor temperature:3:1001"
-            )
-            .await
-            .contains("bound")
-        );
-        source.remove("sensor");
-        let plan = app.plan().unwrap().unwrap();
-        app.apply(app.prepare(plan)).unwrap();
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac air-conditioner:3 sensor temperature:3:1001"
-            )
-            .await
-            .contains("already bound")
-        );
-        assert!(
-            run(&terminal, "unbind-sensor ac2 air-conditioner:3")
+            run(&terminal, "status ac2")
                 .await
-                .contains("unbound")
-        );
-        source.remove("ac");
-        let plan = app.plan().unwrap().unwrap();
-        app.apply(app.prepare(plan)).unwrap();
-        assert!(
-            run(&terminal, "unbind-sensor ac air-conditioner:3")
-                .await
-                .contains("unbound")
+                .contains("sensor/temperature:3:1001")
         );
         assert!(
             run(&terminal, "unbind-sensor ac air-conditioner:3")
                 .await
-                .contains("already unbound")
+                .contains("Target device does not exist.")
         );
+
+        source.describe(description(
+            "ac",
+            FunctionKind::AirConditioner {
+                temperature: TemperatureGrid::new(16, 30, 1).unwrap(),
+                vertical_swing: true,
+            },
+            "air-conditioner:3",
+        ));
+        source.confirm_all();
+        app.apply(app.prepare(app.plan().unwrap().unwrap()))
+            .unwrap();
+        assert!(
+            run(&terminal, "status ac")
+                .await
+                .contains("unknown (not bound)")
+        );
+        assert!(run(&terminal, &bind("ac")).await.contains("bound"));
+        assert_eq!(
+            store
+                .devices()
+                .load_configuration()
+                .unwrap()
+                .sensor_bindings
+                .len(),
+            2
+        );
+        source.remove("sensor").unwrap();
+        assert!(
+            store
+                .devices()
+                .load_configuration()
+                .unwrap()
+                .sensor_bindings
+                .is_empty()
+        );
+        assert!(app.current().configuration.sensor_bindings.is_empty());
+        for did in ["ac", "ac2"] {
+            assert!(
+                run(&terminal, &format!("status {did}"))
+                    .await
+                    .contains("unknown (not bound)")
+            );
+            assert!(
+                run(&terminal, &format!("unbind-sensor {did} air-conditioner:3"))
+                    .await
+                    .contains("already unbound")
+            );
+        }
     });
+}
+
+#[test]
+fn a_failure_after_deleting_identity_rolls_back_lan_and_shared_bindings() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let source = setup(&store);
+    let app = App::open(source.handle.clone(), store.clone());
+    let sensor = FunctionKey::new(DeviceKey::new("xiaomi", "sensor"), "temperature:3:1001");
+    for did in ["ac", "ac2"] {
+        let ac = FunctionKey::new(DeviceKey::new("xiaomi", did), "air-conditioner:3");
+        assert!(app.bind_sensor(ac, sensor.clone()).unwrap());
+    }
+    let before = store.devices().load_configuration().unwrap();
+    let lan = crate::storage::LanRecord {
+        scope: before.scope.clone().unwrap(),
+        did: sensor.device.id.clone(),
+        model: before
+            .device(&sensor.device)
+            .unwrap()
+            .native
+            .as_ref()
+            .unwrap()
+            .model()
+            .into(),
+        address: [192, 0, 2, 1].into(),
+        token: crate::xiaomi::lan::Token::from_bytes([9; 16]),
+    };
+    store.lan().save(&lan).unwrap();
+    let mut db = open_database(store.path());
+    db.batch_execute(
+        "CREATE TRIGGER fail_after_identity AFTER DELETE ON device_identity WHEN OLD.device_id = 'sensor'
+         BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+    ).unwrap();
+    let error = source.remove(&lan.did).unwrap_err();
+    assert!(error.to_string().contains("withdraw device sources"));
+    assert!(app.is_stopped());
+    assert!(app.matter_configuration().entries.is_empty());
+    assert_eq!(store.devices().load_configuration().unwrap(), before);
+    assert_eq!(
+        store.lan().load(&lan.scope, &lan.did).unwrap(),
+        Some(lan.clone())
+    );
+    db.batch_execute("DROP TRIGGER fail_after_identity")
+        .unwrap();
+
+    let restored = AppSource::new(&store, None);
+    let app = App::open(restored.handle.clone(), store.clone());
+    assert_eq!(*app.current().configuration, before);
+    assert!(app.current().published_device(&sensor.device).is_some());
+    restored.remove(&lan.did).unwrap();
+    assert!(store.lan().load(&lan.scope, &lan.did).unwrap().is_none());
+    let removed = store.devices().load_configuration().unwrap();
+    assert!(removed.sensor_bindings.is_empty());
+    assert!(!removed.admitted(&sensor.device));
+    assert!(removed.device(&sensor.device).is_none());
 }
 
 #[test]

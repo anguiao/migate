@@ -1,6 +1,6 @@
-use super::{StorageError, Store};
+use super::Store;
 
-/// Application storage for the committed bridge configuration and its revocations.
+/// Application storage for the committed bridge configuration.
 #[derive(Clone)]
 pub struct DeviceStore {
     pub(super) store: Store,
@@ -9,9 +9,5 @@ pub struct DeviceStore {
 impl DeviceStore {
     pub(super) fn new(store: Store) -> Self {
         Self { store }
-    }
-
-    pub(crate) fn invalid(&self, operation: &'static str, error: &'static str) -> StorageError {
-        StorageError::new(self.store.path(), operation, error)
     }
 }

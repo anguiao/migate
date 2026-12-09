@@ -124,29 +124,13 @@ impl AppSource {
         }
         let adapter = adapter(store);
         let derived = configuration.derive();
-        let revocations = store.devices().load_revocations().unwrap();
-        let mut recovery = configuration.clone();
-        for device in &mut recovery.devices {
-            if revocations
-                .iter()
-                .any(|revocation| revocation.key == device.key)
-            {
-                device.native = None;
-            }
-        }
-        *adapter.context.graph.borrow_mut() = Rc::new(recovery.derive());
+        *adapter.context.graph.borrow_mut() = Rc::new(derived.clone());
         let mut receivers = Vec::new();
         let mut physical = None;
         {
             let mut live = adapter.context.directory.borrow_mut();
             live.scope = configuration.scope;
             for device in configuration.devices {
-                if revocations
-                    .iter()
-                    .any(|revocation| revocation.key == device.key)
-                {
-                    continue;
-                }
                 let Some(native) = device.native else {
                     continue;
                 };
@@ -248,8 +232,8 @@ impl AppSource {
             .cloud_forbidden = false;
     }
 
-    pub(crate) fn remove(&self, did: &str) {
-        self.handle.0.remove(did).unwrap();
+    pub(crate) fn remove(&self, did: &str) -> Result<(), crate::xiaomi::adapter::AdapterError> {
+        self.handle.0.remove(did)
     }
 
     pub(crate) fn scope(&self, scope: crate::configuration::Scope) {

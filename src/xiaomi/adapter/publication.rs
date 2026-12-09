@@ -9,15 +9,14 @@
 
 use super::{
     directory::{DescriptionOperation, DeviceSlot, Directory},
-    model::AdapterError,
     state::{Context, LogicalSink},
     work::DeviceWork,
 };
 use crate::xiaomi::capability::NativeDescription;
 use crate::{
     configuration::{
-        CommittedConfiguration, DerivedConfiguration, GroupRelation, OperationKind, Plan,
-        PlanOperation, Scope, SourceDevice, SourceFacts,
+        CommittedConfiguration, DerivedConfiguration, OperationKind, Plan, PlanOperation, Scope,
+        SourceDevice, SourceFacts,
     },
     device::{Availability, CommandReceiver, DeviceKey, FunctionKey, PhysicalDevice, RelayMode},
 };
@@ -102,12 +101,16 @@ impl SourceHandle {
     ) {
         *self.0.configuration.borrow_mut() = configuration;
         *self.0.graph.borrow_mut() = derived;
+        self.0.configuration_committed.notify(usize::MAX);
+    }
+
+    pub(crate) fn committed_event(&self) -> Rc<event_listener::Event> {
+        self.0.configuration_committed.clone()
     }
 
     pub(crate) fn accessible_groups(
         &self,
         configuration: &CommittedConfiguration,
-        revoked: &BTreeSet<DeviceKey>,
     ) -> BTreeSet<String> {
         let directory = self.0.directory.borrow();
         if directory.scope != configuration.scope {
@@ -116,13 +119,7 @@ impl SourceHandle {
         configuration
             .groups
             .iter()
-            .filter(|relation| {
-                directory.group(&relation.group_did).is_some_and(|group| {
-                    // A confirmed withdrawal still explains a committed inactive relation.
-                    !revoked.contains(&DeviceKey::new("xiaomi", &relation.group_did))
-                        || !group.active && !relation.active
-                })
-            })
+            .filter(|relation| directory.group(&relation.group_did).is_some())
             .map(|relation| relation.group_did.clone())
             .collect()
     }
@@ -186,7 +183,7 @@ impl SourceHandle {
             .collect()
     }
 
-    /// Binding requires confirmed membership and unrevoked source authority,
+    /// Binding requires confirmed membership and current source authority,
     /// but does not require the device to be online.
     pub(crate) fn binding_accessible(&self, scope: &Option<Scope>, key: &DeviceKey) -> bool {
         let live = self.0.directory.borrow();
@@ -243,11 +240,7 @@ impl SourceHandle {
 
     /// Collect the latest pure source facts and the serving entries. No
     /// running device is created here.
-    pub(crate) fn snapshot(
-        &self,
-        current: &CommittedConfiguration,
-        revoked: &BTreeSet<DeviceKey>,
-    ) -> SourceFacts {
+    pub(crate) fn snapshot(&self, current: &CommittedConfiguration) -> SourceFacts {
         let directory = self.0.directory.borrow();
         let scope = directory.scope.clone();
         let same_scope = current.scope == scope;
@@ -268,19 +261,15 @@ impl SourceHandle {
         };
         let waiting = same_scope
             && current.descriptions.iter().any(|raw| {
-                !revoked.contains(&raw.key)
-                    && directory
-                        .devices
-                        .get(&raw.key.id)
-                        .is_some_and(|slot| awaiting_target(&raw.key.id, slot))
+                directory
+                    .devices
+                    .get(&raw.key.id)
+                    .is_some_and(|slot| awaiting_target(&raw.key.id, slot))
             });
         let devices = if waiting {
             current
                 .source_descriptions()
-                .filter(|description| {
-                    directory.devices.contains_key(&description.raw.key.id)
-                        && !revoked.contains(&description.raw.key)
-                })
+                .filter(|description| directory.devices.contains_key(&description.raw.key.id))
                 .map(|description| SourceDevice {
                     description,
                     fresh: false,
@@ -292,12 +281,12 @@ impl SourceHandle {
                 .iter()
                 .filter_map(|(did, slot)| {
                     let description = slot.latest_description.as_ref()?;
-                    if revoked.contains(&description.raw.key) && awaiting_target(did, slot) {
-                        return None;
-                    }
-                    Some(SourceDevice {
-                        description: description.clone(),
-                        fresh: slot.confirmed,
+                    let fresh = slot.confirmed && !awaiting_target(did, slot);
+                    (fresh || same_scope && current.admitted(&description.raw.key)).then(|| {
+                        SourceDevice {
+                            description: description.clone(),
+                            fresh,
+                        }
                     })
                 })
                 .collect()
@@ -321,9 +310,6 @@ impl SourceHandle {
             .filter_map(|group| {
                 let did = &group.membership.group_did;
                 if waiting && group.active {
-                    if revoked.contains(&DeviceKey::new("xiaomi", did)) {
-                        return None;
-                    }
                     return current
                         .groups
                         .iter()
@@ -338,8 +324,10 @@ impl SourceHandle {
                 {
                     return None;
                 }
-                let errors = group
+                let mut relation = group.relation();
+                let errors = relation
                     .error
+                    .take()
                     .into_iter()
                     .chain(directory.devices.get(did).into_iter().flat_map(|slot| {
                         slot.description_problems
@@ -348,16 +336,8 @@ impl SourceHandle {
                             .map(ToString::to_string)
                     }))
                     .collect::<Vec<_>>();
-                Some(GroupRelation {
-                    group_did: group.membership.group_did,
-                    record_did: group.record_did,
-                    model: group.model,
-                    instance_type: group.instance_type,
-                    is_physical: group.membership.is_physical,
-                    active: group.active,
-                    error: (!errors.is_empty()).then(|| errors.join("; ")),
-                    members: group.membership.members,
-                })
+                relation.error = (!errors.is_empty()).then(|| errors.join("; "));
+                Some(relation)
             })
             .collect();
         SourceFacts {
@@ -660,37 +640,5 @@ impl Context {
             .get(&DeviceKey::new("xiaomi", did))
             .and_then(|served| served.repair.clone())
             .map(Rc::new)
-    }
-
-    /// Confirmed removal closes every retained authority before persistence.
-    pub(super) fn revoke(&self, did: &str, reason: &str) -> Result<(), AdapterError> {
-        let key = DeviceKey::new("xiaomi", did);
-        let (admitted, cached) = self
-            .directory
-            .borrow_mut()
-            .devices
-            .get_mut(did)
-            .map(|slot| {
-                slot.routing_history = None;
-                (slot.work.clone(), slot.latest_description.is_some())
-            })
-            .unwrap_or_default();
-        if let Some(work) = &admitted {
-            let sink = work.current_sink();
-            sink.physical
-                .set_availability(Availability::Unavailable(reason.into()));
-            work.retire();
-        }
-        self.refresh_group_states(did);
-        self.store.lan().remove(did)?;
-        if admitted.is_some() || cached {
-            self.store
-                .devices()
-                .record_revocations(&[crate::configuration::Revocation {
-                    key,
-                    reason: reason.into(),
-                }])?;
-        }
-        Ok(())
     }
 }

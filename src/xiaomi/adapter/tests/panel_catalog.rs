@@ -316,6 +316,92 @@ fn cached_alias_never_restores_as_a_physical_device_even_when_catalog_is_offline
 }
 
 #[test]
+fn complete_membership_commits_split_withdrawals_before_device_information() {
+    for remove_panel in [false, true] {
+        let mut rig = Rig::new(true, &["panel", "left-alias", "right-alias", "other"]);
+        let mut saved = rig.store.devices().load_configuration().unwrap();
+        saved
+            .devices
+            .retain(|device| !device.key.id.ends_with("-alias"));
+        saved
+            .descriptions
+            .retain(|raw| !raw.key.id.ends_with("-alias"));
+        saved.split_devices = [("left-alias", 10, "Left"), ("right-alias", 11, "Right")]
+            .into_iter()
+            .map(|(did, siid, name)| SplitDevice {
+                did: did.into(),
+                parent_did: "panel".into(),
+                siid,
+                name: Some(name.into()),
+            })
+            .collect();
+        let saved = crate::storage::tests::fixtures::save(&rig.store, &saved);
+        {
+            let mut cloud = rig.cloud.lock().unwrap();
+            cloud.catalog_overrides.insert(
+                "left-alias".into(),
+                alias("left-alias", "panel", 10, "Left"),
+            );
+            cloud.catalog_overrides.insert(
+                "right-alias".into(),
+                alias("right-alias", "panel", 11, "Right"),
+            );
+        }
+        (rig.source, rig.ready) = rig.reopen_adapter();
+        block_on(rig.run_result_without_publication(|c| async move {
+            until(|| c.context.directory.borrow().scope_valid()).await;
+            c.context.directory.borrow_mut().devices.get_mut("other").unwrap()
+                .latest_description.as_mut().unwrap().raw.name = Some("Earlier candidate".into());
+            let stale = c.publication.plan().unwrap().unwrap();
+            assert_eq!(stale.configuration.split_devices, saved.split_devices);
+            let (release, gate) = flume::bounded(1);
+            let infos = {
+                let mut cloud = c.cloud.lock().unwrap();
+                cloud.members.retain(|did| did != "right-alias" && (!remove_panel || did != "panel"));
+                cloud.info_status = 503;
+                cloud.info_gate = Some(gate);
+                cloud.infos
+            };
+            c.context.request_sync();
+            until(|| c.cloud.lock().unwrap().infos > infos).await;
+            let stored = c.store.devices().load_configuration().unwrap();
+            let panel = DeviceKey::new("xiaomi", "panel");
+            assert_eq!(stored.device(&panel).is_none(), remove_panel);
+            let mut left = saved.split_devices[0].clone();
+            if remove_panel {
+                left.name = None;
+            }
+            assert_eq!(stored.split_devices, [left], "the complete member list already proves which split facts must be cleared");
+            assert_eq!(stored.root_version, saved.root_version + u32::from(remove_panel));
+            assert_eq!(c.context.directory.borrow().split_devices(), stored.split_devices);
+            assert_eq!(*c.publication.current().configuration, stored);
+            assert!(c.publication.apply(c.publication.prepare(stale)).is_err());
+            assert_eq!(c.store.devices().load_configuration().unwrap(), stored);
+            release.send(()).unwrap();
+            until(|| c.context.diagnostics().catalog_problem.as_deref().is_some_and(|problem| problem.contains("503"))).await;
+
+            let baseline = c.publication.current();
+            let mut db = open_database(c.store.path());
+            db.batch_execute(
+                "CREATE TRIGGER reject_split_update BEFORE UPDATE ON split_device BEGIN SELECT RAISE(ABORT, 'unexpected split update'); END;
+                 CREATE TRIGGER reject_split_insert BEFORE INSERT ON split_device BEGIN SELECT RAISE(ABORT, 'unexpected split insert'); END;
+                 CREATE TRIGGER reject_split_delete BEFORE DELETE ON split_device BEGIN SELECT RAISE(ABORT, 'unexpected split delete'); END;",
+            ).unwrap();
+            let infos = {
+                let mut cloud = c.cloud.lock().unwrap();
+                cloud.info_gate = None;
+                cloud.infos
+            };
+            c.clock.advance(Duration::from_secs(3));
+            c.context.request_sync();
+            until(|| c.cloud.lock().unwrap().infos > infos).await;
+            assert!(Rc::ptr_eq(&c.publication.current(), &baseline));
+            assert_eq!(c.store.devices().load_configuration().unwrap(), stored);
+        })).unwrap();
+    }
+}
+
+#[test]
 fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
     let rig = Rig::new(false, &["panel", "foreign-alias", "own-alias", "other"]);
     {

@@ -60,6 +60,7 @@ pub(super) struct Context {
     pub(super) store: Store,
     pub(super) tasks: TaskSet,
     pub(super) configuration_changed: Rc<Event>,
+    pub(super) configuration_committed: Rc<Event>,
     pub(super) changed: Event,
     pub(super) routing_history: RefCell<super::routing::PriorityHistory>,
     pub(super) status_changed: Event,

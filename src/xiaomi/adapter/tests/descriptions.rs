@@ -65,12 +65,11 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
         })
         .await;
         assert!(
-            c.store
+            !c.store
                 .devices()
-                .load_revocations()
+                .load_configuration()
                 .unwrap()
-                .iter()
-                .any(|revocation| revocation.key.id == "one")
+                .admitted(&DeviceKey::new("xiaomi", "one"))
         );
         c.cloud.lock().unwrap().members.push("one".into());
         c.context.request_sync();
@@ -81,7 +80,6 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
                 .unwrap()
                 .descriptions
                 .is_empty()
-                && c.store.devices().load_revocations().unwrap().is_empty()
         })
         .await;
         let reads_before_restart = c.cloud.lock().unwrap().instance_reads.clone();

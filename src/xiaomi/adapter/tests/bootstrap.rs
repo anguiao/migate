@@ -187,7 +187,7 @@ fn failed_recognition_retains_one_source_without_blocking_updates_or_removal() {
     let plan = app.plan().unwrap().unwrap();
     app.apply(app.prepare(plan)).unwrap();
     let removed = rig.store.devices().load_configuration().unwrap();
-    assert!(removed.device(&retained.raw.key).unwrap().native.is_none());
+    assert!(removed.device(&retained.raw.key).is_none());
     assert!(
         !removed
             .descriptions
@@ -379,7 +379,7 @@ fn startup_reparses_cached_source_before_committing_new_capabilities() {
 }
 
 #[test]
-fn failed_startup_recomputation_keeps_committed_bindings_and_revocation_overlay() {
+fn failed_startup_recomputation_keeps_committed_native_and_the_prior_removal() {
     let rig = Rig::sensors(&["sensor", "revoked"]);
     let key = DeviceKey::new("xiaomi", "sensor");
     let revoked = DeviceKey::new("xiaomi", "revoked");
@@ -391,13 +391,11 @@ fn failed_startup_recomputation_keeps_committed_bindings_and_revocation_overlay(
         .unwrap()
         .native = Some(sensor_native_without_battery("sensor").native);
     crate::storage::tests::fixtures::save(&rig.store, &before);
-    rig.store
-        .devices()
-        .record_revocations(&[crate::configuration::Revocation {
-            key: revoked.clone(),
-            reason: "confirmed removal".into(),
-        }])
-        .unwrap();
+    {
+        let (source, _) = rig.reopen_adapter();
+        source.context.remove("revoked").unwrap();
+    }
+    let before = rig.store.devices().load_configuration().unwrap();
     let (restored, _) = rig.reopen_adapter();
     let app = crate::app::App::open(restored.source_handle(), rig.store.clone());
     assert_eq!(app.matter_configuration().entries.len(), 1);
@@ -419,13 +417,7 @@ fn failed_startup_recomputation_keeps_committed_bindings_and_revocation_overlay(
             .battery()
             .is_some()
     );
-    assert!(
-        plan.configuration
-            .device(&revoked)
-            .unwrap()
-            .native
-            .is_none()
-    );
+    assert!(plan.configuration.device(&revoked).is_none());
     let mut db = open_database(rig.store.path());
     db.batch_execute("CREATE TRIGGER fail_startup BEFORE UPDATE ON device_admission BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
     let prepared = app.prepare(plan);
@@ -450,14 +442,7 @@ fn failed_startup_recomputation_keeps_committed_bindings_and_revocation_overlay(
             .description()
             .has_battery()
     );
-    assert!(
-        app.current()
-            .configuration
-            .device(&revoked)
-            .unwrap()
-            .native
-            .is_none()
-    );
+    assert!(app.current().configuration.device(&revoked).is_none());
 }
 
 #[test]

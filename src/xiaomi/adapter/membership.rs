@@ -5,10 +5,14 @@ use super::{
     work::DeviceWork,
 };
 use crate::{
-    device::{Availability, CommandReceiver},
+    configuration::{Scope, SplitDevice, Withdrawal},
+    device::{Availability, CommandReceiver, DeviceKey},
     xiaomi::central::DeviceEntry,
 };
-use std::rc::Rc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 impl Context {
     pub(super) fn add_consumers(
         self: &Rc<Self>,
@@ -170,20 +174,83 @@ impl Context {
             loading.life.close();
         }
         self.hub.borrow_mut().forget_device(did);
+        if let Some(session) = self.notifications.borrow().as_ref() {
+            drop(session.handle.unsubscribe_device(did));
+        }
+        self.refresh_group_states(did);
         self.update_device_routing(did, "device removed");
         self.commands.remove(did);
         self.changed.notify(usize::MAX);
     }
-    pub(super) fn remove(self: &Rc<Self>, did: &str) -> Result<(), AdapterError> {
-        if self.directory.borrow().group(did).is_some() {
-            return self.remove_group(did);
+    /// Membership can confirm removal before the account catalog or any
+    /// individual device information has been fetched.
+    pub(super) fn remove_departed_members(
+        self: &Rc<Self>,
+        scope: &Scope,
+        members: &BTreeSet<String>,
+    ) -> Result<(), AdapterError> {
+        let (removed, committed_splits, live_splits) = {
+            let live = self.directory.borrow();
+            if live.scope.as_ref() != Some(scope) {
+                return Ok(());
+            }
+            let current = self.configuration.borrow();
+            let removed = live
+                .devices
+                .keys()
+                .map(String::as_str)
+                .chain(
+                    current
+                        .devices
+                        .iter()
+                        .filter(|_| current.scope.as_ref() == Some(scope))
+                        .map(|device| device.key.id.as_str()),
+                )
+                .filter(|did| !members.contains(*did) && live.group(did).is_none())
+                .map(|did| (DeviceKey::new("xiaomi", did), Withdrawal::Removed))
+                .collect();
+
+            let live_splits = super::splits::retained(live.split_devices(), members);
+            let live_splits = (live_splits != live.split_devices()).then_some(live_splits);
+            // Restrict the saved rows independently of any pending additions or renames.
+            let committed_splits = if current.scope.as_ref() == Some(scope) {
+                let splits = super::splits::retained(&current.split_devices, members);
+                (splits != current.split_devices || live_splits.is_some()).then_some(splits)
+            } else {
+                live_splits.as_ref().map(|_| Vec::new())
+            };
+            (removed, committed_splits, live_splits)
+        };
+        self.withdraw(removed, committed_splits)?;
+        if let Some(splits) = live_splits {
+            self.directory.borrow_mut().set_split_devices(splits);
         }
-        self.revoke(did, "device removed from the selected home")?;
-        self.remove_source_slot(did);
-        if let Some(session) = self.notifications.borrow().as_ref() {
-            drop(session.handle.unsubscribe_device(did));
+        Ok(())
+    }
+
+    pub(super) fn withdraw(
+        self: &Rc<Self>,
+        withdrawals: BTreeMap<DeviceKey, Withdrawal>,
+        split_devices: Option<Vec<SplitDevice>>,
+    ) -> Result<(), AdapterError> {
+        if withdrawals.is_empty() && split_devices.is_none() {
+            return Ok(());
         }
-        self.changed.notify(usize::MAX);
+        for key in withdrawals.keys() {
+            self.remove_source_slot(&key.id);
+        }
+        let scope = self.directory.borrow().scope.clone();
+        if let Err(error) = crate::app::commit_withdrawals(
+            &self.store,
+            &super::SourceHandle(self.clone()),
+            &scope,
+            &withdrawals,
+            split_devices,
+        ) {
+            self.stop();
+            return Err(error.into());
+        }
+        self.stage();
         Ok(())
     }
 }

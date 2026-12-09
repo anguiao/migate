@@ -42,15 +42,10 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
         })
         .into_iter()
         .collect();
-    let mut db = open_database(rig.store.path());
-    db.batch_execute(
-        "CREATE TRIGGER block_withdrawal BEFORE DELETE ON device_admission
-        BEGIN SELECT RAISE(ABORT, 'injected'); END;",
-    )
-    .unwrap();
+    let before = rig.store.devices().load_configuration().unwrap();
     context.remove("one").unwrap();
-    let withdrawal = app.plan().unwrap().unwrap();
-    assert!(app.apply(app.prepare(withdrawal)).is_err());
+    let withdrawn = rig.store.devices().load_configuration().unwrap();
+    assert!(withdrawn.device(&key).is_none());
     context.directory.borrow_mut().confirm_members(
         &["one".to_owned(), "two".to_owned()].into_iter().collect(),
         infos,
@@ -78,7 +73,7 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
         [detail.as_str()]
     );
 
-    // The previous configuration is still on disk through both stages of the new admission.
+    // A new admission remains pending while the retained neighbor awaits its description.
     for description in [None, Some(one.clone())] {
         if let Some(description) = description {
             context
@@ -86,21 +81,31 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
                 .borrow_mut()
                 .accept_description("one", description);
         }
-        let plan = app.plan().unwrap().unwrap();
-        assert!(plan.clear_revocations.is_empty());
-        assert!(plan.configuration.device(&key).unwrap().native.is_none());
-        assert!(app.apply(app.prepare(plan)).is_err());
+        if let Some(plan) = app.plan().unwrap() {
+            assert!(!plan.confirmed_admissions.contains(&key));
+            assert!(plan.configuration.device(&key).is_none());
+            app.apply(app.prepare(plan)).unwrap();
+        }
         assert!(context.directory.borrow().devices["one"].work.is_none());
+        assert_eq!(rig.store.devices().load_configuration().unwrap(), withdrawn);
     }
 
-    db.batch_execute("DROP TRIGGER block_withdrawal").unwrap();
     context
         .directory
         .borrow_mut()
         .accept_description("two", two);
+    let mut db = open_database(rig.store.path());
+    db.batch_execute(
+        "CREATE TRIGGER block_admission BEFORE INSERT ON device_admission WHEN NEW.device_id = 'one'
+         BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+    ).unwrap();
     let plan = app.plan().unwrap().unwrap();
-    assert_eq!(plan.clear_revocations, [key]);
-    app.apply(app.prepare(plan)).unwrap();
+    assert!(plan.confirmed_admissions.contains(&key));
+    assert!(app.apply(app.prepare(plan)).is_err());
+    assert_eq!(rig.store.devices().load_configuration().unwrap(), withdrawn);
+    db.batch_execute("DROP TRIGGER block_admission").unwrap();
+    app.apply(app.prepare(app.plan().unwrap().unwrap()))
+        .unwrap();
     assert_eq!(
         context.directory.borrow().devices["one"]
             .work
@@ -110,7 +115,9 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
             .instance_type(),
         one.raw.instance_type
     );
-    assert!(rig.store.devices().load_revocations().unwrap().is_empty());
+    let saved = rig.store.devices().load_configuration().unwrap();
+    assert!(saved.admitted(&key));
+    assert!(saved.device(&key).unwrap().endpoint > before.max_endpoint);
     for command in ["list", "status one"] {
         let text = block_on(terminal.handle_line(command)).unwrap().unwrap();
         assert!(
@@ -309,27 +316,33 @@ fn logical_only_group_change_keeps_subscriptions_and_projects_to_the_new_sink() 
 }
 
 /// Re-admit the same native description after a real source revocation.
-async fn revoke_and_readmit(c: &Control, id: &str) -> crate::device::Function {
+async fn remove_and_readmit(c: &Control, id: &str) -> crate::device::Function {
     let before = c
         .context
         .physical(&DeviceKey::new("xiaomi", "one"))
         .unwrap();
-    let native = c.context.directory.borrow().devices["one"]
-        .work
-        .as_ref()
-        .unwrap()
-        .native
-        .clone();
-    let cloud_access = c.context.directory.borrow().devices["one"]
-        .cloud_access
-        .clone();
-    c.context.revoke("one", "test removal").unwrap();
+    let (description, cloud_access) = {
+        let live = c.context.directory.borrow();
+        let slot = &live.devices["one"];
+        (slot.latest_description.clone(), slot.cloud_access.clone())
+    };
+    let access = c.context.hub.borrow().access("one").cloned();
+    c.context.remove("one").unwrap();
     {
         let mut live = c.context.directory.borrow_mut();
-        let slot = live.devices.get_mut("one").unwrap();
-        slot.latest_description.as_mut().unwrap().native = Some(native);
+        let slot = live.devices.entry("one".into()).or_default();
+        slot.latest_description = description;
         slot.confirmed = true;
         slot.cloud_access = cloud_access;
+    }
+    if let Some(access) = access {
+        c.context.observe_access_filtered(
+            &["one".into()],
+            vec![crate::xiaomi::central::DeviceEntry {
+                did: "one".into(),
+                access,
+            }],
+        );
     }
     c.context.reconcile("one").unwrap();
     until(|| {
@@ -368,7 +381,7 @@ fn a_sent_outlet_receipt_survives_revocation_readmission_without_touching_the_ne
             until(|| c.cloud.lock().unwrap().property_writes.len() == writes + 1).await;
             let mut queued = Box::pin(old.execute(Command::Off));
             assert!(poll_once(queued.as_mut()).await.is_none());
-            let new = revoke_and_readmit(&c, "outlet:2").await;
+            let new = remove_and_readmit(&c, "outlet:2").await;
             assert!(
                 poll_once(command.as_mut()).await.is_none(),
                 "a sent write must wait for its original receipt after retirement"
@@ -391,9 +404,10 @@ fn a_sent_outlet_receipt_survives_revocation_readmission_without_touching_the_ne
                 .context
                 .commands
                 .snapshot("one", ["outlet:2".to_owned()].into_iter());
-            let last = status[0].last.as_ref().unwrap();
-            assert_eq!(last.actual_path, Some(PathKind::Cloud));
-            assert_eq!(last.result, Some(expected));
+            assert!(
+                status[0].last.is_none(),
+                "retired receipts stay off the new source diagnostics"
+            );
             assert!(status[0].inflight.is_none());
             assert!(c.context.cloud_candidate("one", true).is_ok());
             assert_eq!(old.snapshot().power(), Some(Power::Off));
@@ -440,7 +454,7 @@ fn a_sent_local_power_receipt_settles_after_revocation_and_readmission() {
                     until(|| peer.count("rpcReq", "one", 2) == writes + 1).await;
                     let mut queued = Box::pin(old.execute(Command::Off));
                     assert!(poll_once(queued.as_mut()).await.is_none());
-                    let new = revoke_and_readmit(control, id).await;
+                    let new = remove_and_readmit(control, id).await;
                     assert!(
                         poll_once(command.as_mut()).await.is_none(),
                         "the gateway must retain a sent write until its own receipt"
@@ -462,9 +476,10 @@ fn a_sent_local_power_receipt_settles_after_revocation_and_readmission() {
                         .context
                         .commands
                         .snapshot("one", [id.to_owned()].into_iter());
-                    let last = status[0].last.as_ref().unwrap();
-                    assert_eq!(last.actual_path, Some(PathKind::Local));
-                    assert_eq!(last.result, Some(expected));
+                    assert!(
+                        status[0].last.is_none(),
+                        "retired receipts stay off the new source diagnostics"
+                    );
                     assert!(status[0].inflight.is_none());
                     assert_eq!(old.snapshot().power(), Some(Power::Off));
                     assert_eq!(new.snapshot().power(), Some(Power::Off));

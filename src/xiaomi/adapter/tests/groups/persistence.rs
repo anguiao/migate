@@ -3,7 +3,7 @@ use crate::storage::tests::database::open_database;
 use diesel::connection::SimpleConnection;
 
 #[test]
-fn failed_revocation_persistence_stops_the_source_after_closing_control() {
+fn failed_group_withdrawal_stops_the_source_and_rolls_back_its_admission() {
     let rig = Rig::new(false, &["one"]);
     let instance = group_instance();
     let urn = instance["type"].as_str().unwrap().to_string();
@@ -17,15 +17,18 @@ fn failed_revocation_persistence_stops_the_source_after_closing_control() {
     }
     let store = rig.store.clone();
     let context = rig.source.context.clone();
+    let before = Rc::new(RefCell::new(None));
+    let saved_before = before.clone();
     let result = block_on(rig.run_result(|c| async move {
         c.announce();
         let group = DeviceKey::new("xiaomi", "group-1");
         until(|| c.publication.current().published_device(&group).is_some()).await;
         let physical = c.publication.current().published_device(&group).unwrap();
+        *before.borrow_mut() = Some(c.store.devices().load_configuration().unwrap());
         let mut db = open_database(c.store.path());
         db.batch_execute(
-            "CREATE TRIGGER fail_revocation BEFORE INSERT ON publication_revocation
-             BEGIN SELECT RAISE(ABORT, 'injected revocation failure'); END;",
+            "CREATE TRIGGER fail_withdrawal AFTER DELETE ON device_admission
+             BEGIN SELECT RAISE(ABORT, 'injected withdrawal failure'); END;",
         )
         .unwrap();
         c.cloud.lock().unwrap().catalog_groups[0]["extra"]["member_list"]["member_ship"] =
@@ -40,8 +43,11 @@ fn failed_revocation_persistence_stops_the_source_after_closing_control() {
         .await;
         future::pending::<()>().await;
     }));
-    let error = result.expect_err("a revocation persistence failure must stop the source");
-    assert!(error.to_string().contains("record revocation"), "{error}");
+    let error = result.expect_err("a withdrawal persistence failure must stop the source");
+    assert!(
+        error.to_string().contains("withdraw device sources"),
+        "{error}"
+    );
     assert!(
         context
             .physical(&DeviceKey::new("xiaomi", "group-1"))
@@ -53,21 +59,19 @@ fn failed_revocation_persistence_stops_the_source_after_closing_control() {
                 .get("group-1")
                 .and_then(|slot| slot.work.as_ref())
                 .is_none_or(|work| work.life.is_closed()),
-        "native authority must remain closed after the failed revocation"
+        "native authority must remain closed after the failed withdrawal"
     );
-    assert!(
-        store.devices().load_revocations().unwrap().is_empty(),
-        "a failed revocation write must not be reported as saved"
+    assert_eq!(
+        store.devices().load_configuration().unwrap(),
+        saved_before.borrow_mut().take().unwrap()
     );
+    assert!(context.lifetime.is_closed());
 }
 
 #[test]
-fn revoked_native_group_stays_reserved_and_startup_recovery_skips_it() {
-    let rig = Rig::new(false, &["one"]);
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
-    ))
-    .unwrap();
+fn confirmed_group_deletion_survives_failed_device_information_and_topology_commit() {
+    let rig = Rig::new(true, &["one"]);
+    let instance = group_instance();
     let urn = instance["type"].as_str().unwrap().to_string();
     {
         let mut cloud = rig.cloud.lock().unwrap();
@@ -76,186 +80,91 @@ fn revoked_native_group_stays_reserved_and_startup_recovery_skips_it() {
     }
     block_on(rig.run(|c| async move {
         c.announce();
-        let store = c.store.clone();
         let group = DeviceKey::new("xiaomi", "group-1");
         let one = DeviceKey::new("xiaomi", "one");
         until(|| {
-            c.context
-                .directory
-                .borrow()
-                .confirmed_groups()
-                .iter()
-                .any(|group| {
-                    group.active
-                        && group
-                            .membership
-                            .members
-                            .iter()
-                            .any(|member| member == "one")
-                })
+            c.publication.current().published_device(&group).is_some()
+                && c.context.physical(&one).is_some()
         })
         .await;
-        until(|| {
-            c.store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .device(&group)
-                .cloned()
-                .is_some()
-        })
-        .await;
-        until(|| c.publication.current().published_device(&group).is_some()).await;
-        let group_before = store
-            .devices()
-            .load_configuration()
-            .unwrap()
-            .device(&group)
-            .cloned()
-            .unwrap();
-        let group_physical = c.publication.current().published_device(&group).unwrap();
-
-        // Recovery requires the hidden member's own description to be saved;
-        // its admission may lag the group's native publication.
-        until(|| {
-            store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .devices
-                .iter()
-                .any(|record| record.key == one)
-        })
-        .await;
-
-        // The real complete-catalog deletion closes the retained authority and
-        // writes its tombstone while the identity update keeps failing.
-        let mut db = open_database(store.path());
-        db.batch_execute(
-            "CREATE TRIGGER fail_identity BEFORE DELETE ON device_admission
-             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
-        )
-        .unwrap();
-        c.cloud.lock().unwrap().catalog_groups = vec![];
+        let old = c.publication.current().published_device(&group).unwrap();
+        let store = c.store.clone();
+        let original = store.devices().load_configuration().unwrap();
+        {
+            let mut cloud = c.cloud.lock().unwrap();
+            cloud.catalog_groups.clear();
+            cloud.info_status = 503;
+        }
         c.context.request_sync();
         until(|| {
-            store
-                .devices()
-                .load_revocations()
-                .unwrap()
-                .iter()
-                .any(|revocation| revocation.key == group)
+            c.context
+                .diagnostics()
+                .catalog_problem
+                .as_deref()
+                .is_some_and(|reason| reason.contains("503"))
         })
         .await;
-        assert!(matches!(
-            group_physical.availability(),
-            crate::device::Availability::Unavailable(_)
-        ));
-        assert!(
-            group_physical.functions()[0]
-                .execute(crate::device::Command::On)
-                .await
-                .is_err()
-        );
-        let revocations = store.devices().load_revocations().unwrap();
-        assert!(revocations.iter().any(|revocation| {
-            revocation.key == group && revocation.reason == "native group withdrawn"
-        }));
-        assert!(
-            store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .devices
-                .iter()
-                .any(|record| record.key == group && record.native.is_some())
+        let withdrawn = store.devices().load_configuration().unwrap();
+        assert!(!withdrawn.admitted(&group));
+        assert!(withdrawn.device(&group).is_none());
+        assert!(withdrawn.groups.is_empty());
+        assert_eq!(withdrawn.root_version, original.root_version + 1);
+        assert_eq!(withdrawn.max_endpoint, original.max_endpoint);
+        assert_eq!(*c.publication.current().configuration, withdrawn);
+        assert!(matches!(old.availability(), Availability::Unavailable(_)));
+        assert_eq!(
+            old.functions()[0].execute(Command::On).await,
+            Err(crate::device::CommandError::Cancelled)
         );
 
-        // A failed startup save serves the committed view with revocation applied.
-        let failing = c.reopen_adapter().0;
-        let failing_handle = crate::xiaomi::adapter::SourceHandle(failing.context.clone());
-        let recovered_view = crate::app::App::open(failing_handle.clone(), store.clone());
-        assert!(recovered_view.current().published_device(&group).is_none());
-        assert!(recovered_view.current().published_device(&one).is_some());
-        assert!(!failing.context.graph.borrow().rules.contains_key("group-1"));
-        let publication = recovered_view.matter_configuration();
-        assert!(
-            publication
-                .entries
-                .iter()
-                .all(|entry| entry.device.key() != &group)
-        );
-        assert!(
-            publication
-                .entries
-                .iter()
-                .any(|entry| entry.device.key() == &one)
-        );
-        let plan = recovered_view.plan().unwrap().unwrap();
-        assert!(recovered_view.apply(recovered_view.prepare(plan)).is_err());
-
-        // Once the save can succeed, a fresh restart applies the bootstrap
-        // revocation overlay without reviving the group; the hidden member
-        // returns with unknown state and the identity stays reserved. The
-        // whole recovery stays synchronous so the running applier cannot
-        // interleave.
+        // Fail a different update after the standalone deletion committed.
         let mut db = open_database(store.path());
-        db.batch_execute("DROP TRIGGER fail_identity;").unwrap();
-        let restored = c.reopen_adapter().0;
-        {
-            let live = restored.context.directory.borrow();
-            assert!(
-                live.devices
-                    .get("group-1")
-                    .is_none_or(|slot| slot.work.is_none()),
-                "bootstrap overlay must not admit a revoked group"
-            );
-            assert!(
-                live.devices
-                    .get("one")
-                    .is_some_and(|slot| slot.work.is_some()),
-                "hidden member is restored"
-            );
-        }
-        assert!(
-            !restored.context.is_group("group-1"),
-            "a revoked group has no executable rule after recovery"
-        );
+        db.batch_execute(
+            "CREATE TRIGGER reject_neighbor AFTER UPDATE ON device_admission
+             WHEN NEW.device_id = 'one' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+        c.context
+            .directory
+            .borrow_mut()
+            .devices
+            .get_mut("one")
+            .unwrap()
+            .latest_description
+            .as_mut()
+            .unwrap()
+            .raw
+            .name = Some("Updated neighbor".into());
+        c.context.stage();
+        until(|| c.publication.failure().is_some()).await;
+        assert_eq!(store.devices().load_configuration().unwrap(), withdrawn);
+
+        let (restored, _) = c.reopen_adapter();
+        let reopened = crate::app::App::open(restored.source_handle(), store.clone());
+        assert_eq!(*reopened.current().configuration, withdrawn);
+        assert!(reopened.current().published_device(&group).is_none());
+        assert!(restored.context.physical(&group).is_none());
         assert!(
             !restored
                 .context
                 .graph
                 .borrow()
                 .rules
-                .contains_key("group-1"),
-            "the recovery graph applies the persisted revocation"
+                .contains_key("group-1")
         );
-        let member = restored.context.physical(&one).unwrap();
         assert_eq!(
-            member.functions()[0].snapshot().power(),
+            restored.context.physical(&one).unwrap().functions()[0]
+                .snapshot()
+                .power(),
             Some(Power::Unknown)
         );
-        let reopened = crate::app::App::open(
-            crate::xiaomi::adapter::SourceHandle(restored.context.clone()),
-            store.clone(),
-        );
-        if let Some(plan) = reopened.plan().unwrap() {
-            let prepared = reopened.prepare(plan);
-            reopened.apply(prepared).unwrap();
-        }
-        assert!(reopened.current().published_device(&group).is_none());
-        let recovered = store.devices().load_configuration().unwrap();
-        let reserved = recovered
-            .devices
-            .iter()
-            .find(|record| record.key == group)
-            .unwrap();
-        assert!(reserved.native.is_none());
-        assert_eq!(reserved.unique_id, group_before.unique_id);
-        assert_eq!(reserved.endpoint, group_before.endpoint);
-        assert_eq!(
-            reserved.configuration_version,
-            group_before.configuration_version + 1
+        assert!(reopened.current().published_device(&one).is_some());
+        assert!(
+            reopened
+                .matter_configuration()
+                .entries
+                .iter()
+                .all(|entry| entry.device.key() != &group)
         );
     }));
 }
@@ -426,11 +335,7 @@ fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
             crate::xiaomi::adapter::SourceHandle(restored.context.clone()),
             store.clone(),
         );
-        // Install the bootstrap relation overlay through the normal boundary.
-        if let Some(plan) = opened.plan().unwrap() {
-            let prepared = opened.prepare(plan);
-            opened.apply(prepared).unwrap();
-        }
+        assert!(opened.plan().unwrap().is_none());
         assert_eq!(opened.current().configuration.root_version, root_after);
         assert!(opened.current().published_device(&group).is_none());
         assert!(opened.current().published_device(&one).is_some());
@@ -467,8 +372,37 @@ fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
         let terminal = crate::terminal::bridge::Context::committed(Rc::new(opened), &status);
         let list = terminal.handle_line("list").await.unwrap().unwrap();
         assert!(
-            list.contains("group-1 (native group): not published (native group withdrawn)."),
+            list.contains("group-1 (native group): not published (confirmed empty relation)."),
             "{list}"
+        );
+
+        c.cloud.lock().unwrap().catalog_groups.clear();
+        c.context.request_sync();
+        until(|| {
+            store
+                .devices()
+                .load_configuration()
+                .unwrap()
+                .groups
+                .is_empty()
+        })
+        .await;
+        let deleted = store.devices().load_configuration().unwrap();
+        assert!(
+            deleted.device(&group).is_none(),
+            "a stopped group is still permanently deleted when its record disappears"
+        );
+        assert!(!deleted.admitted(&group));
+        assert_eq!(deleted.root_version, root_after);
+        assert_eq!(deleted.max_endpoint, saved.max_endpoint);
+        assert!(
+            c.terminal()
+                .handle_line("list")
+                .await
+                .unwrap()
+                .unwrap()
+                .lines()
+                .all(|line| !line.contains("group-1"))
         );
     }));
 }

@@ -20,16 +20,6 @@ impl Context {
         Ok(())
     }
 
-    /// Retire a group source without touching persisted ordinary identity.
-    pub(super) fn remove_group(self: &Rc<Self>, did: &str) -> Result<(), AdapterError> {
-        // Clear the retained physical view and retire the group's own native
-        // subscriptions through the existing source mechanisms before the
-        // slot disappears.
-        self.revoke(did, "native group withdrawn")?;
-        self.remove_source_slot(did);
-        Ok(())
-    }
-
     /// Reconcile confirmed active relations into group slots. Stale group
     /// slots are retired; each active group gets its catalog metadata and, when
     /// needed, one owned fetch of its own native instance. A missing group

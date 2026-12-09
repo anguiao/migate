@@ -681,7 +681,7 @@ fn failed_lan_credential_removal_still_retires_native_authority() {
                  BEGIN SELECT RAISE(ABORT, 'injected'); END;",
                 )
                 .unwrap();
-            assert!(context.revoke(did, "confirmed removal").is_err());
+            assert!(context.remove(did).is_err());
             assert!(
                 work.life.is_closed(),
                 "storage failure must not retain source authority"
@@ -690,15 +690,21 @@ fn failed_lan_credential_removal_still_retires_native_authority() {
             assert!(work.lan.borrow().active.is_none());
             assert!(context.control_path(did).is_none());
             assert!(
-                context.directory.borrow().devices[did]
-                    .routing_history
-                    .is_none()
+                context
+                    .directory
+                    .borrow()
+                    .devices
+                    .get(did)
+                    .is_none_or(|slot| slot.routing_history.is_none())
             );
             context.update_device_routing(did, "late source event");
             assert!(
-                context.directory.borrow().devices[did]
-                    .routing_history
-                    .is_none()
+                context
+                    .directory
+                    .borrow()
+                    .devices
+                    .get(did)
+                    .is_none_or(|slot| slot.routing_history.is_none())
             );
         },
     ));

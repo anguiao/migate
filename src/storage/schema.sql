@@ -155,15 +155,6 @@ CREATE TABLE sensor_binding (
 CREATE INDEX sensor_binding_sensor_key
 ON sensor_binding (sensor_source, sensor_device_id, sensor_function_id);
 
--- Focused durable deletion/permission revocation tombstones. Written before
--- the main configuration commit and cleared only by a newer confirmed
--- authorized re-admission inside that commit. No timestamps or history.
-CREATE TABLE publication_revocation (
-    source TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    reason TEXT NOT NULL,
-    PRIMARY KEY (source, device_id)
-) STRICT;
 
 -- Confirmed LAN credentials are separate from the published configuration.
 CREATE TABLE xiaomi_lan (

@@ -1,6 +1,7 @@
 use super::{model::AdapterError, state::Context};
 use crate::{
-    configuration::Scope,
+    configuration::{Scope, Withdrawal},
+    device::DeviceKey,
     xiaomi::{
         auth::{AuthenticationState, FailureReason},
         catalog::{self, CatalogError},
@@ -153,6 +154,7 @@ pub(super) async fn run(
             home_id: home.home_id.clone(),
         };
         let home_members = home.dids.iter().cloned().collect::<BTreeSet<_>>();
+        context.remove_departed_members(&scope, &home_members)?;
         // Classify split aliases before creating slots or requesting any
         // device description. A failed catalog retains the last known split
         // relations and only previously discovered physical candidates.
@@ -196,20 +198,7 @@ pub(super) async fn run(
         let splits = if let Some((_, splits)) = &catalog {
             splits.clone()
         } else if expected_scope.as_ref() == Some(&scope) {
-            context
-                .directory
-                .borrow()
-                .split_devices()
-                .iter()
-                .filter(|split| home_members.contains(&split.did))
-                .cloned()
-                .map(|mut split| {
-                    if !home_members.contains(&split.parent_did) {
-                        split.name = None;
-                    }
-                    split
-                })
-                .collect()
+            context.directory.borrow().split_devices().to_vec()
         } else {
             Vec::new()
         };
@@ -217,7 +206,7 @@ pub(super) async fn run(
             .iter()
             .map(|split| split.did.as_str())
             .collect::<BTreeSet<_>>();
-        let members = {
+        let mut members = {
             let live = context.directory.borrow();
             home_members
                 .iter()
@@ -229,8 +218,54 @@ pub(super) async fn run(
                 .cloned()
                 .collect::<BTreeSet<_>>()
         };
+        // Group absence and confirmed deactivation are authoritative as soon as
+        // the complete account catalog arrives, even if device information fails.
+        let relation_update = catalog.as_ref().map(|(catalog, _)| {
+            context
+                .directory
+                .borrow_mut()
+                .confirm_catalog(catalog, &scope, &members)
+        });
+        if expected_scope.as_ref() == Some(&scope) {
+            let mut withdrawals = {
+                let live = context.directory.borrow();
+                aliases
+                    .iter()
+                    .filter(|did| live.devices.contains_key(**did))
+                    .map(|did| {
+                        (
+                            DeviceKey::new("xiaomi", *did),
+                            Withdrawal::Deactivated(None),
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>()
+            };
+            if let Some(update) = &relation_update {
+                withdrawals.extend(
+                    update
+                        .removed
+                        .iter()
+                        .map(|did| (DeviceKey::new("xiaomi", did), Withdrawal::Removed)),
+                );
+                withdrawals.extend(update.deactivated.iter().map(|group| {
+                    (
+                        DeviceKey::new("xiaomi", &group.membership.group_did),
+                        Withdrawal::Deactivated(Some(group.relation())),
+                    )
+                }));
+            }
+            context.withdraw(withdrawals, None)?;
+        }
+        let group_records = catalog
+            .iter()
+            .flat_map(|(catalog, _)| &catalog.devices)
+            .filter(|record| crate::xiaomi::capability::is_light_group(&record.did, &record.model))
+            .map(|record| record.did.as_str())
+            .collect::<BTreeSet<_>>();
         let requested = {
             let live = context.directory.borrow();
+            members
+                .retain(|did| live.group(did).is_none() && !group_records.contains(did.as_str()));
             live.devices
                 .iter()
                 .filter(|(did, slot)| {
@@ -286,7 +321,7 @@ pub(super) async fn run(
         context.lan_scope_invalid.set(false);
         context.stage();
         for did in update.removed {
-            context.remove(&did)?;
+            context.remove_source_slot(&did);
         }
         context.directory.borrow_mut().confirm_members(
             &members,
@@ -309,7 +344,6 @@ pub(super) async fn run(
             .mijia_path()
             .expect("the selected Mijia session is current");
         let token = &path;
-        let catalog_members = members.clone();
         for did in members {
             // A home member missing from a complete account catalog remains
             // visible to group membership, but cannot be described until its
@@ -331,7 +365,7 @@ pub(super) async fn run(
                 let live = context.directory.borrow();
                 live.group(&did).is_some()
                     || crate::xiaomi::capability::is_light_group(
-                        &crate::device::DeviceKey::new("xiaomi", &did),
+                        &did,
                         live.devices[&did]
                             .cloud_access
                             .as_ref()
@@ -502,24 +536,7 @@ pub(super) async fn run(
             context.tasks.spawn(task);
             context.changed.notify(usize::MAX);
         }
-        // Native group relations come from the same authoritative account
-        // catalog; a failed read keeps the previous confirmed relations.
-        // The selected scope is captured at request start so the first home
-        // binding (previously `None`) cannot discard the first catalog.
-        if context.current_mijia(token)
-            && context.directory.borrow().scope.as_ref() == Some(&scope)
-            && let Some((catalog, _)) = &catalog
-        {
-            let update =
-                context
-                    .directory
-                    .borrow_mut()
-                    .confirm_catalog(catalog, &scope, &catalog_members);
-            for did in &update.withdrawn {
-                if context.directory.borrow().devices.contains_key(did) {
-                    context.remove_group(did)?;
-                }
-            }
+        if let Some(update) = relation_update {
             for (did, reason) in &update.errors {
                 log::warn!("Native group {did} relation not confirmed: {reason}");
             }

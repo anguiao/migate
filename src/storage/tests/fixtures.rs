@@ -96,7 +96,7 @@ pub(crate) fn save(
         .collect();
     store
         .devices()
-        .commit_configuration(&current, &configuration, &confirmations, &[], None)
+        .commit_configuration(&current, &configuration, &confirmations, None)
         .unwrap();
     store.devices().load_configuration().unwrap()
 }
@@ -147,10 +147,9 @@ pub(crate) fn planned_from(
         .collect();
     let plan = configuration::plan(
         PlanInput {
-            current: &current,
+            current: std::rc::Rc::new(current.clone()),
             current_derived: &current_derived,
             facts,
-            revoked: Default::default(),
             new_identities,
         },
         |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),

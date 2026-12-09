@@ -323,7 +323,6 @@ fn http_temporary_failure_pauses_the_account_until_a_complete_scoped_sync() {
             let mut cloud = c.cloud.lock().unwrap();
             cloud.property_status = 503;
             cloud.info_partial = true;
-            cloud.members = vec!["one".into()];
         }
         assert!(one.execute(Command::On).await.is_err());
         assert!(matches!(
@@ -352,6 +351,7 @@ fn http_temporary_failure_pauses_the_account_until_a_complete_scoped_sync() {
         {
             let mut cloud = c.cloud.lock().unwrap();
             cloud.info_partial = false;
+            cloud.members = vec!["one".into()];
             cloud.property_status = 200;
         }
         c.clock.advance(Duration::from_secs(2));
@@ -416,7 +416,7 @@ fn http_device_errors_only_suspend_the_target_and_other_business_errors_keep_it_
 }
 
 #[test]
-fn cloud_only_members_publish_offline_and_readd_with_their_saved_identity_and_name() {
+fn cloud_only_members_publish_offline_and_readd_as_new_accessories() {
     let rig = Rig::new(true, &["one"]);
     {
         let mut cloud = rig.cloud.lock().unwrap();
@@ -452,14 +452,8 @@ fn cloud_only_members_publish_offline_and_readd_with_their_saved_identity_and_na
         c.publication
             .rename(&key, "Controller saved strip")
             .unwrap();
-        let before = c
-            .store
-            .devices()
-            .load_configuration()
-            .unwrap()
-            .device(&key)
-            .unwrap()
-            .clone();
+        let before = c.store.devices().load_configuration().unwrap();
+        let previous = before.device(&key).unwrap();
         c.cloud.lock().unwrap().members = vec!["one".into()];
         c.context.request_sync();
         until(|| c.context.physical(&key).is_none()).await;
@@ -478,8 +472,6 @@ fn cloud_only_members_publish_offline_and_readd_with_their_saved_identity_and_na
                 .load_configuration()
                 .unwrap()
                 .device(&key)
-                .unwrap()
-                .native
                 .is_none()
         );
         assert_eq!(
@@ -501,13 +493,18 @@ fn cloud_only_members_publish_offline_and_readd_with_their_saved_identity_and_na
             .device(&key)
             .unwrap()
             .clone();
-        assert_eq!(after.unique_id, before.unique_id);
-        assert_eq!(after.endpoint, before.endpoint);
-        assert_eq!(after.functions, before.functions);
-        assert_eq!(after.label, "Controller saved strip");
+        assert_ne!(after.unique_id, previous.unique_id);
+        assert!(after.endpoint > before.max_endpoint);
+        assert!(
+            after
+                .functions
+                .iter()
+                .all(|function| function.endpoint > before.max_endpoint)
+        );
+        assert_eq!(after.label, "New cloud name");
         assert_eq!(
             c.context.physical(&key).unwrap().description().label(),
-            "Controller saved strip"
+            "New cloud name"
         );
         assert!(c.context.hub.borrow().session().is_none());
         assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 1);

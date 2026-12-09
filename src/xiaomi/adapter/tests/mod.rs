@@ -61,3 +61,15 @@ mod states;
 pub(crate) use super::model::{
     CommandProperty, LanStatus, SharedFanSpeedStatus, SharedFeedbackStatus,
 };
+
+impl super::state::Context {
+    fn remove(self: &std::rc::Rc<Self>, did: &str) -> Result<(), AdapterError> {
+        self.withdraw(
+            std::collections::BTreeMap::from([(
+                crate::device::DeviceKey::new("xiaomi", did),
+                crate::configuration::Withdrawal::Removed,
+            )]),
+            None,
+        )
+    }
+}

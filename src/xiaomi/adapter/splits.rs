@@ -1,6 +1,20 @@
 use crate::{configuration::SplitDevice, xiaomi::mijia::CloudDeviceCatalog};
 use std::collections::BTreeSet;
 
+pub(super) fn retained(splits: &[SplitDevice], home: &BTreeSet<String>) -> Vec<SplitDevice> {
+    splits
+        .iter()
+        .filter(|split| home.contains(&split.did))
+        .cloned()
+        .map(|mut split| {
+            if !home.contains(&split.parent_did) {
+                split.name = None;
+            }
+            split
+        })
+        .collect()
+}
+
 /// Preserve only split records that occur in the selected home's directory.
 /// The parent need not be listed there for an alias to be excluded.
 pub(super) fn selected(
