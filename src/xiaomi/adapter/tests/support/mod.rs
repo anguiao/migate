@@ -217,6 +217,7 @@ pub(super) fn commit_natives(store: &Store, uid: &str, natives: &[SourceFixture]
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope(uid)),
+        waiting_for_home: false,
         root_version: 1,
         max_endpoint: 1,
         descriptions: Vec::new(),
@@ -329,10 +330,20 @@ pub(super) fn announcement(
     name: &str,
     hub: u64,
 ) -> mdns_sd::ServiceEvent {
+    home_announcement(address, uid, "local", name, hub)
+}
+
+pub(super) fn home_announcement(
+    address: SocketAddr,
+    uid: &str,
+    home: &str,
+    name: &str,
+    hub: u64,
+) -> mdns_sd::ServiceEvent {
     let mut profile = [0; 23];
     profile[1..9].copy_from_slice(&hub.to_be_bytes());
     profile[9..17].copy_from_slice(
-        &u64::from_str_radix(&group_id(uid, "local"), 16)
+        &u64::from_str_radix(&group_id(uid, home), 16)
             .unwrap()
             .to_le_bytes(),
     );

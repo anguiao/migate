@@ -15,7 +15,8 @@ impl CommittedConfiguration {
         if let Some(scope) = &self.scope {
             validate_text(&scope.uid)?;
             validate_text(&scope.home_id)?;
-        } else if !self.devices.is_empty()
+        } else if self.waiting_for_home
+            || !self.devices.is_empty()
             || !self.descriptions.is_empty()
             || !self.groups.is_empty()
             || !self.split_devices.is_empty()

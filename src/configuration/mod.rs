@@ -118,6 +118,7 @@ impl RelayType {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CommittedConfiguration {
     pub scope: Option<Scope>,
+    pub waiting_for_home: bool,
     pub root_version: u32,
     pub max_endpoint: u16,
     pub devices: Vec<CommittedDevice>,
@@ -259,6 +260,7 @@ impl CommittedConfiguration {
     pub(crate) fn empty() -> Self {
         Self {
             scope: None,
+            waiting_for_home: false,
             root_version: 1,
             max_endpoint: 1,
             devices: Vec::new(),

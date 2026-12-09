@@ -469,7 +469,12 @@ fn online_logout_keeps_a_failed_transaction_and_waits_for_stop_after_commit() {
     let auth = AuthService::new(store.xiaomi(), CloudClient::new().unwrap()).unwrap();
     let online = OnlineAuth::new(&auth, Path::new("migate"), directory.path());
     let mut db = open_database(store.path());
-    db.batch_execute("CREATE TRIGGER fail_logout BEFORE DELETE ON xiaomi_account BEGIN SELECT RAISE(ABORT, 'test cleanup failure'); END;").unwrap();
+    db.batch_execute(
+        "UPDATE configuration_metadata SET uid = 'first', home_id = 'home';
+         CREATE TRIGGER fail_logout BEFORE UPDATE OF waiting_for_home ON configuration_metadata
+         BEGIN SELECT RAISE(ABORT, 'test cleanup failure'); END;",
+    )
+    .unwrap();
     let session = Session::default();
     let mut output = Vec::new();
     let ok = block_on(online.execute(
@@ -487,6 +492,13 @@ fn online_logout_keeps_a_failed_transaction_and_waits_for_stop_after_commit() {
             .contains("Failed to delete Xiaomi credentials")
     );
     assert_eq!(store.xiaomi().load().unwrap(), Some(previous));
+    assert!(
+        !store
+            .devices()
+            .load_configuration()
+            .unwrap()
+            .waiting_for_home
+    );
     db.batch_execute("DROP TRIGGER fail_logout;").unwrap();
 
     let (stopped, wait_for_stop) = flume::bounded(1);
@@ -500,6 +512,13 @@ fn online_logout_keeps_a_failed_transaction_and_waits_for_stop_after_commit() {
             || panic!("unexpected check or login"),
             async || {
                 assert!(store.xiaomi().load().unwrap().is_none());
+                assert!(
+                    store
+                        .devices()
+                        .load_configuration()
+                        .unwrap()
+                        .waiting_for_home
+                );
                 wait_for_stop.recv_async().await?;
                 Ok(())
             },

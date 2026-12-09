@@ -357,10 +357,12 @@ impl App {
     pub(crate) fn apply(&self, prepared: Prepared) -> Result<(), StorageError> {
         let plan = prepared.plan;
         let current = self.current();
-        let Some(resources) = prepared
-            .resources
-            .filter(|_| !self.is_stopped() && Rc::ptr_eq(&plan.baseline, &current.configuration))
-        else {
+        let Some(resources) = prepared.resources.filter(|_| {
+            !self.is_stopped()
+                && Rc::ptr_eq(&plan.baseline, &current.configuration)
+                && (!current.configuration.waiting_for_home
+                    || self.source.planning_scope() == plan.configuration.scope)
+        }) else {
             return Err(StorageError::new(
                 self.store.path(),
                 "commit bridge configuration",
@@ -422,9 +424,14 @@ pub(crate) fn commit_withdrawals(
         source.set_configuration(Rc::new((*current).clone()), source.committed_graph());
         return Ok(());
     }
+    let derived = if current.waiting_for_home {
+        Rc::new(current.derive())
+    } else {
+        source.committed_graph()
+    };
     let plan = configuration::withdraw(
         current.clone(),
-        &source.committed_graph(),
+        &derived,
         withdrawals,
         split_devices,
         |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),

@@ -16,6 +16,8 @@ use crate::{
 #[derive(Debug)]
 pub(in crate::xiaomi) enum CatalogError {
     NoLocalHome,
+    MultipleLocalHomes,
+    BoundHomeMissing,
     InvalidScope,
     TargetMissing,
     Cloud(CloudError),
@@ -28,6 +30,12 @@ impl fmt::Display for CatalogError {
         match self {
             Self::NoLocalHome => {
                 formatter.write_str("no owned Xiaomi home matches a local gateway")
+            }
+            Self::MultipleLocalHomes => {
+                formatter.write_str("multiple owned Xiaomi homes match local gateways")
+            }
+            Self::BoundHomeMissing => {
+                formatter.write_str("bound Xiaomi home is missing from the catalog")
             }
             Self::TargetMissing => {
                 formatter.write_str("target device is missing from locally matched Xiaomi homes")
@@ -56,18 +64,37 @@ pub(in crate::xiaomi) fn select_local_home(
     homes: &[OwnedHome],
     uid: &str,
 ) -> Result<OwnedHome, CatalogError> {
-    homes
-        .iter()
-        .filter(|home| {
-            home.uid == uid
-                && snapshot
-                    .gateways
-                    .iter()
-                    .any(|gateway| gateway.group_id == home.group_id)
-        })
+    local_homes(snapshot, homes, uid)
         .min_by(|left, right| left.home_id.cmp(&right.home_id))
         .cloned()
         .ok_or(CatalogError::NoLocalHome)
+}
+
+pub(in crate::xiaomi) fn select_unique_local_home<'a>(
+    snapshot: &'a DiscoverySnapshot,
+    homes: &'a [OwnedHome],
+    uid: &'a str,
+) -> Result<&'a OwnedHome, CatalogError> {
+    let mut matched = local_homes(snapshot, homes, uid);
+    let home = matched.next().ok_or(CatalogError::NoLocalHome)?;
+    if matched.next().is_some() {
+        return Err(CatalogError::MultipleLocalHomes);
+    }
+    Ok(home)
+}
+
+fn local_homes<'a>(
+    snapshot: &'a DiscoverySnapshot,
+    homes: &'a [OwnedHome],
+    uid: &'a str,
+) -> impl Iterator<Item = &'a OwnedHome> {
+    homes.iter().filter(move |home| {
+        home.uid == uid
+            && snapshot
+                .gateways
+                .iter()
+                .any(|gateway| gateway.group_id == home.group_id)
+    })
 }
 
 /// A missing selected home is a scope failure, never an empty member list.
@@ -79,7 +106,7 @@ pub(in crate::xiaomi) fn current_home(
         .iter()
         .find(|home| home.uid == scope.uid && home.home_id == scope.home_id)
         .cloned()
-        .ok_or(CatalogError::NoLocalHome)
+        .ok_or(CatalogError::BoundHomeMissing)
 }
 
 /// Load a selected home's member description and optional cloud name.

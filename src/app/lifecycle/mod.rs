@@ -143,32 +143,38 @@ async fn run_source_bridge(
     let prepare = async {
         let handle = ready.await?;
         management.wait_for_home();
-        loop {
-            let changed = handle.listen();
-            if handle.has_scope() {
-                break;
-            }
-            changed.await;
-        }
         let app = Rc::new(App::open(handle, store));
-        // Cached recognition failures retain their source's committed facts.
-        // Apply valid changes before serving from the committed configuration.
-        match app.plan() {
-            Ok(Some(plan)) => {
-                let prepared = app.prepare(plan);
-                if let Err(error) = app.apply(prepared) {
+        let mut retry = ConfigurationRetry::new(false, Instant::now());
+        loop {
+            let changed = app.listen();
+            if !app.source.has_scope() {
+                changed.await;
+                continue;
+            }
+            // Apply valid changes before opening the Matter store. During a
+            // rebind the previous home's subscriptions remain on disk until
+            // the new configuration commits.
+            match app.plan() {
+                Ok(Some(plan)) => {
+                    let prepared = app.prepare(plan);
+                    if let Err(error) = app.apply(prepared) {
+                        log::warn!(
+                            "Startup configuration apply failed; keeping committed configuration: {error}"
+                        );
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
                     log::warn!(
-                        "Startup configuration apply failed; keeping committed configuration: {error}"
+                        "Startup configuration prepare failed; keeping committed configuration: {error}"
                     );
+                    app.fail(error.to_string());
                 }
             }
-            Ok(None) => {}
-            Err(error) => {
-                log::warn!(
-                    "Startup configuration prepare failed; keeping committed configuration: {error}"
-                );
-                app.fail(error.to_string());
+            if !app.current().configuration.waiting_for_home {
+                break;
             }
+            async_io::Timer::at(retry.failed(Instant::now())).await;
         }
         Ok::<_, RuntimeError>((app, StartupGate::new(INITIAL_READ_LIMIT)))
     };
@@ -291,9 +297,11 @@ impl ConfigurationRetry {
         }
     }
 
-    fn failed(&mut self, now: Instant) {
-        self.at = Some(now + self.delay);
+    fn failed(&mut self, now: Instant) -> Instant {
+        let at = now + self.delay;
+        self.at = Some(at);
         self.delay = (self.delay * 2).min(Duration::from_secs(60));
+        at
     }
 
     fn restart_delay(&mut self) {

@@ -126,7 +126,7 @@ fn current_home_requires_the_selected_account_and_home() {
     ] {
         assert!(matches!(
             current_home(&homes, &scope()),
-            Err(CatalogError::NoLocalHome)
+            Err(CatalogError::BoundHomeMissing)
         ));
     }
     let empty = home("local", &[]);

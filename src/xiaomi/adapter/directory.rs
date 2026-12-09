@@ -6,11 +6,13 @@ use super::{
     work::DeviceWork,
 };
 use crate::{
-    configuration::{Scope, SplitDevice},
+    configuration::{CommittedConfiguration, Scope, SplitDevice},
     xiaomi::{
         capability::SourceDescription,
+        catalog,
         cloud::CloudError,
-        mijia::{CloudDeviceCatalog, CloudDeviceInfo},
+        discovery::DiscoverySnapshot,
+        mijia::{CloudDeviceCatalog, CloudDeviceInfo, OwnedHome},
     },
 };
 use std::{
@@ -24,6 +26,7 @@ pub(super) struct Directory {
     pub(super) devices: BTreeMap<String, DeviceSlot>,
     relations: Relations,
     split_devices: Vec<SplitDevice>,
+    rematch_homes: Vec<OwnedHome>,
     /// Reserved identities can fail planning after their source slots are withdrawn.
     planning_problems: BTreeMap<String, PlanningProblem>,
     scope_valid: bool,
@@ -54,11 +57,65 @@ impl Directory {
             devices: BTreeMap::new(),
             relations,
             split_devices,
+            rematch_homes: Vec::new(),
             planning_problems: BTreeMap::new(),
             scope_valid: false,
             problem: None,
             sync_not_before: None,
             sync_backoff: Backoff::new(1, 30),
+        }
+    }
+
+    pub(super) fn restore_admissions(&mut self, scope: Scope, saved: &CommittedConfiguration) {
+        self.relations = Relations::restored(&scope, &saved.groups);
+        self.split_devices.clone_from(&saved.split_devices);
+        self.scope = Some(scope);
+        for committed in saved.source_descriptions() {
+            let raw = &committed.raw;
+            if saved.is_split_alias(&raw.key) {
+                continue;
+            }
+            let group = self.group(&raw.key.id).is_some();
+            let slot = self.devices.entry(raw.key.id.clone()).or_default();
+            let description = match raw.recognize(group) {
+                Ok(description) => description,
+                Err(error) => {
+                    slot.description_failed(DescriptionProblem {
+                        operation: DescriptionOperation::RecognizeStored,
+                        target: Some((raw.model.clone(), raw.instance_type.clone())),
+                        reason: error.to_string(),
+                    });
+                    committed
+                }
+            };
+            slot.latest_description = Some(description);
+        }
+    }
+
+    pub(super) fn remember_rematch(&mut self, homes: Vec<OwnedHome>) {
+        self.rematch_homes = homes;
+    }
+
+    pub(super) fn ready_to_rebind(&self, snapshot: &DiscoverySnapshot) -> bool {
+        self.scope_valid
+            && self.scope.as_ref().is_some_and(|scope| {
+                catalog::select_unique_local_home(snapshot, &self.rematch_homes, &scope.uid)
+                    .is_ok_and(|home| home.home_id == scope.home_id)
+            })
+            && self.devices.values().all(|slot| slot.loading.is_none())
+    }
+
+    pub(super) fn discard_rematch(&mut self) {
+        self.scope = None;
+        self.invalidate_scope();
+        self.rematch_homes.clear();
+        self.split_devices.clear();
+        self.relations = Relations::default();
+        self.planning_problems.clear();
+        for slot in std::mem::take(&mut self.devices).into_values() {
+            if let Some(loading) = slot.loading {
+                loading.life.close();
+            }
         }
     }
 

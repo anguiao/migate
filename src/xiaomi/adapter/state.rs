@@ -2,7 +2,7 @@ use super::{bootstrap::Clock, model::Ready, tasks::TaskSet};
 use crate::{
     configuration::{CommittedConfiguration, DerivedConfiguration},
     storage::Store,
-    xiaomi::mijia::MijiaClient,
+    xiaomi::{discovery::Discovery, mijia::MijiaClient},
 };
 use event_listener::Event;
 use std::{
@@ -43,6 +43,7 @@ pub(super) struct Context {
     pub(super) credentials_changed: Event,
     pub(super) mijia: MijiaClient,
     pub(super) network: Rc<dyn super::network::Network>,
+    pub(super) discovery: Discovery,
     pub(super) lan_discovery: crate::xiaomi::lan::Discovery,
     pub(super) lan_scope_invalid: Cell<bool>,
     pub(super) lan_network_changed: Event,

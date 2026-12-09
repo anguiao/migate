@@ -1,8 +1,8 @@
 use super::{
-    StorageError, Store,
+    StorageError, Store, lan,
     schema::{
-        xiaomi_account, xiaomi_account_recovery, xiaomi_ha_client, xiaomi_ha_oauth, xiaomi_hub,
-        xiaomi_lan, xiaomi_mijia_session,
+        configuration_metadata, xiaomi_account, xiaomi_account_recovery, xiaomi_ha_client,
+        xiaomi_ha_oauth, xiaomi_hub, xiaomi_mijia_session,
     },
 };
 use crate::xiaomi::{
@@ -420,13 +420,21 @@ impl XiaomiStore {
         self.store
             .connection()
             .transaction(|db| {
-                diesel::delete(xiaomi_lan::table).execute(db)?;
+                lan::clear(db)?;
                 diesel::delete(xiaomi_account_recovery::table).execute(db)?;
                 diesel::delete(xiaomi_mijia_session::table).execute(db)?;
                 diesel::delete(xiaomi_ha_oauth::table).execute(db)?;
                 diesel::delete(xiaomi_ha_client::table).execute(db)?;
                 diesel::delete(xiaomi_hub::table).execute(db)?;
                 diesel::delete(xiaomi_account::table).execute(db)?;
+                diesel::update(
+                    configuration_metadata::table
+                        .find(1)
+                        .filter(configuration_metadata::uid.is_not_null())
+                        .filter(configuration_metadata::waiting_for_home.eq(0)),
+                )
+                .set(configuration_metadata::waiting_for_home.eq(1))
+                .execute(db)?;
                 Ok(())
             })
             .map_err(|error| {

@@ -22,6 +22,11 @@ struct LanRow {
     token: Blob,
 }
 
+pub(super) fn clear(db: &mut SqliteConnection) -> QueryResult<()> {
+    diesel::delete(xiaomi_lan::table).execute(db)?;
+    Ok(())
+}
+
 pub(super) fn remove_device(
     db: &mut SqliteConnection,
     scope: &Scope,

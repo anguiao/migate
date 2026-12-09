@@ -462,6 +462,7 @@ fn restored_topology_is_the_selected_scope_and_published_intersection() {
         relay_channels: Vec::new(),
         split_devices: Vec::new(),
         scope: Some(scope(&tls.credentials.uid)),
+        waiting_for_home: false,
         root_version: 1,
         max_endpoint: 11,
         descriptions: vec![kept.raw],

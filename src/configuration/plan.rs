@@ -211,6 +211,7 @@ pub(crate) fn plan<Shape: PartialEq>(
     relay_channels.sort_by(|a, b| a.key.cmp(&b.key));
     let configuration = CommittedConfiguration {
         scope: Some(scope),
+        waiting_for_home: false,
         root_version: current.root_version,
         max_endpoint: allocator.max_endpoint,
         devices: next_devices,
@@ -238,6 +239,7 @@ pub(crate) fn withdraw<Shape: PartialEq>(
 ) -> Result<Plan, PlanError> {
     let removed = |key: &DeviceKey| matches!(withdrawals.get(key), Some(Withdrawal::Removed));
     let mut next = (*current).clone();
+    next.waiting_for_home = false;
     next.descriptions
         .retain(|raw| !withdrawals.contains_key(&raw.key));
     next.devices.retain(|device| !removed(&device.key));
@@ -345,13 +347,15 @@ fn finish<Shape: PartialEq>(
                 ))?;
     }
 
-    let operations = operations(
-        &current,
-        current_derived,
-        &derived,
-        &configuration,
-        !same_scope,
-    );
+    // A saved home awaiting a new match has no installed sources. Its saved
+    // graph still supplies the baseline for publication versions above.
+    let inactive = DerivedConfiguration::default();
+    let serving = if current.waiting_for_home {
+        &inactive
+    } else {
+        current_derived
+    };
+    let operations = operations(&current, serving, &derived, &configuration, !same_scope);
     let instances_changed = operations
         .iter()
         .any(|operation| !matches!(operation.kind, OperationKind::Reused));

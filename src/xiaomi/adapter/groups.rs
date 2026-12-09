@@ -153,7 +153,6 @@ impl Context {
                                     .directory
                                     .borrow_mut()
                                     .accept_description(&group_did, description);
-                                context.stage();
                             }
                             Err(error) => {
                                 context.pending_description(&group_did, error.to_string());
@@ -164,6 +163,7 @@ impl Context {
                         context.pending_description(&group_did, error.to_string());
                     }
                 }
+                context.stage();
                 Ok::<(), AdapterError>(())
             });
             self.changed.notify(usize::MAX);

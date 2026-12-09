@@ -2,7 +2,7 @@
 
 ## 连接与网关
 
-**支持的运行平台是 Apple Silicon Mac 及使用 systemd 和 Avahi 的 Debian/Ubuntu（ARM64、x86_64）。** 首次绑定需要在局域网发现小米主中枢，Apple Home 的发现和控制需要可用的 IPv6、mDNS 组播和 Matter UDP。虚拟机部署使用桥接到家庭局域网的网卡。安装和排障见[运行指南](running.md)。
+**支持的运行平台是 Apple Silicon Mac 及使用 systemd 和 Avahi 的 Debian/Ubuntu（ARM64、x86_64）。** 首次绑定和退出账号后重新绑定都需要在局域网发现小米主中枢。Apple Home 的发现和控制需要可用的 IPv6、mDNS 组播和 Matter UDP。虚拟机部署使用桥接到家庭局域网的网卡。安装和排障见[运行指南](running.md)。
 
 **终端管理限于网桥本机。** 远程管理时，以运行用户通过 SSH 登录网桥主机，使用同一数据目录连接。[连接运行中的网桥](running.md#连接运行中的网桥)
 

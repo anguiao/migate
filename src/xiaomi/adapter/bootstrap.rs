@@ -1,6 +1,6 @@
 use super::{
     credentials::Credentials,
-    directory::{DescriptionOperation, DescriptionProblem, DeviceSlot, Directory},
+    directory::Directory,
     hub::Hub,
     model::{AdapterError, Ready, TopologyReady},
     runner::XiaomiAdapter,
@@ -60,29 +60,18 @@ impl XiaomiAdapter {
         let mijia_generation = snapshot.mijia_generation();
         let ha_generation = snapshot.ha_generation();
         let stored = store.devices().load_configuration()?;
-        let scope = credentials
-            .as_ref()
-            .and_then(|record| stored.scope.clone().filter(|scope| scope.uid == record.uid));
+        let scope = stored.scope.clone().filter(|scope| {
+            !stored.waiting_for_home
+                && credentials
+                    .as_ref()
+                    .is_some_and(|record| scope.uid == record.uid)
+        });
         let mut restored = Vec::new();
-        let mut staged = Vec::new();
         let mut graph = DerivedConfiguration::default();
-        if scope.is_some() {
+        let mut directory = Directory::restored(None, Default::default(), Vec::new());
+        if let Some(scope) = scope {
+            directory.restore_admissions(scope, &stored);
             graph = stored.derive();
-            for committed in stored.source_descriptions() {
-                let raw = &committed.raw;
-                if stored.is_split_alias(&raw.key) {
-                    continue;
-                }
-                let group = stored
-                    .groups
-                    .iter()
-                    .any(|relation| relation.group_did == raw.key.id);
-                let (candidate, failure) = match raw.recognize(group) {
-                    Ok(description) => (description, None),
-                    Err(error) => (committed.clone(), Some(error.to_string())),
-                };
-                staged.push((candidate, failure));
-            }
             // Native facts come only from saved admissions. The committed
             // graph decides what is published, including which lights are hidden.
             for device in &stored.devices {
@@ -99,10 +88,6 @@ impl XiaomiAdapter {
                 restored.push((device.key.clone(), native.clone(), physical, receivers));
             }
         }
-        let relations = scope
-            .as_ref()
-            .map(|scope| super::relations::Relations::restored(scope, &stored.groups))
-            .unwrap_or_default();
         let ready = Rc::new(Ready::default());
         if credentials.is_some() {
             ready.finish(Ok(()));
@@ -116,6 +101,7 @@ impl XiaomiAdapter {
             credentials_changed: Event::new(),
             mijia: auth.mijia_client(),
             network,
+            discovery,
             lan_discovery: crate::xiaomi::lan::Discovery::default(),
             lan_scope_invalid: Cell::new(false),
             lan_network_changed: Event::new(),
@@ -129,15 +115,7 @@ impl XiaomiAdapter {
                 ha_generation,
                 report,
             )),
-            directory: RefCell::new(Directory::restored(
-                scope.clone(),
-                relations,
-                if scope.is_some() {
-                    stored.split_devices.clone()
-                } else {
-                    Vec::new()
-                },
-            )),
+            directory: RefCell::new(directory),
             hub: RefCell::new(Hub::default()),
             graph: RefCell::new(Rc::new(graph)),
             store,
@@ -171,10 +149,6 @@ impl XiaomiAdapter {
                 context.configuration_changed.clone(),
                 light_write,
             ));
-            let slot = DeviceSlot {
-                work: Some(work.clone()),
-                ..Default::default()
-            };
             let virtual_group = context
                 .graph
                 .borrow()
@@ -185,40 +159,20 @@ impl XiaomiAdapter {
                 .directory
                 .borrow_mut()
                 .devices
-                .insert(did.clone(), slot);
+                .entry(did.clone())
+                .or_default()
+                .work = Some(work.clone());
             if !virtual_group {
                 work.refresh();
             }
             context.install_work(&did);
             context.add_consumers(work, sink, receivers);
         }
-        for (description, failure) in staged {
-            let did = description.raw.key.id.clone();
-            {
-                let mut live = context.directory.borrow_mut();
-                let slot = live.devices.entry(did.clone()).or_default();
-                if let Some(reason) = &failure {
-                    slot.description_failed(DescriptionProblem {
-                        operation: DescriptionOperation::RecognizeStored,
-                        target: Some((
-                            description.raw.model.clone(),
-                            description.raw.instance_type.clone(),
-                        )),
-                        reason: reason.clone(),
-                    });
-                }
-                slot.latest_description = Some(description);
-            }
-            if failure.is_some() {
-                context.status_changed.notify(usize::MAX);
-            }
-        }
         context.update_routing("stored configuration restored");
         Ok((
             Self {
                 cloud,
                 auth,
-                discovery,
                 context,
             },
             TopologyReady(ready),

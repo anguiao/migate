@@ -53,7 +53,7 @@ pub(super) struct ConnectionKey {
     pub(super) home: String,
 }
 pub(super) fn connection_key(context: &Context) -> Option<ConnectionKey> {
-    if !context.cloud_authenticated() {
+    if context.configuration.borrow().waiting_for_home || !context.cloud_authenticated() {
         return None;
     }
     let key = context.ha_key()?;

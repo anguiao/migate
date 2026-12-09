@@ -16,7 +16,11 @@ pub(super) async fn run(context: Rc<Context>, discovery: Discovery) -> Result<()
     let mut reconnect = Backoff::new(6, 60);
     let mut first_deadline = Some(context.clock.now() + Duration::from_secs(30));
     loop {
-        let scope = context.directory.borrow().scope.clone();
+        let scope = if context.configuration.borrow().waiting_for_home {
+            None
+        } else {
+            context.directory.borrow().scope.clone()
+        };
         let mut routes = scope
             .as_ref()
             .map(|scope| discovery.snapshot().routes(&scope.group_id(), None))
@@ -30,8 +34,9 @@ pub(super) async fn run(context: Rc<Context>, discovery: Discovery) -> Result<()
             future::or(
                 async {
                     changes.changed().await?;
-                    if context.directory.borrow().scope.is_none() {
+                    if scope.is_none() {
                         context.request_sync();
+                        context.stage();
                     }
                     Ok::<(), AdapterError>(())
                 },

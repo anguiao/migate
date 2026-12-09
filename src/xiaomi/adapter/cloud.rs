@@ -85,11 +85,13 @@ pub(super) async fn run(
         if !context.current_mijia(token) {
             continue;
         }
+        let saved = context.configuration.borrow().clone();
         let homes = match homes {
             Ok(homes) => homes,
             Err(error) => {
-                context.set_catalog_problem(Some(error.to_string()));
                 context.cloud_error(token, None, &error);
+                context.discard_rematch();
+                context.set_catalog_problem(Some(error.to_string()));
                 if !error.is_unauthorized() {
                     context.mijia_authentication(AuthenticationState::Unavailable(
                         FailureReason::Cloud(error),
@@ -108,7 +110,8 @@ pub(super) async fn run(
             _ => None,
         };
         if let Some(reason) = identity_failure {
-            if matches!(reason, FailureReason::AccountIdentityMismatch) {
+            context.discard_rematch();
+            if !saved.waiting_for_home && matches!(reason, FailureReason::AccountIdentityMismatch) {
                 context.invalidate_lan_scope()?;
             }
             context.set_catalog_problem(Some(reason.to_string()));
@@ -122,23 +125,27 @@ pub(super) async fn run(
             continue;
         }
         context.mijia_authentication(AuthenticationState::Authenticated);
-        let expected_scope = context.directory.borrow().scope.clone();
-        let selected = {
-            let live = context.directory.borrow();
-            if let Some(scope) = &live.scope {
-                if scope.uid != credentials.uid {
-                    Err(CatalogError::InvalidScope)
-                } else {
-                    catalog::current_home(&homes.homes, scope)
-                }
+        let bound = saved
+            .scope
+            .clone()
+            .or_else(|| context.directory.borrow().scope.clone());
+        let selected = if saved.waiting_for_home {
+            catalog::select_unique_local_home(&discovery.snapshot(), &homes.homes, &credentials.uid)
+                .cloned()
+        } else if let Some(scope) = &bound {
+            if scope.uid != credentials.uid {
+                Err(CatalogError::InvalidScope)
             } else {
-                catalog::select_local_home(&discovery.snapshot(), &homes.homes, &credentials.uid)
+                catalog::current_home(&homes.homes, scope)
             }
+        } else {
+            catalog::select_local_home(&discovery.snapshot(), &homes.homes, &credentials.uid)
         };
         let home = match selected {
             Ok(home) => home,
             Err(error) => {
-                if expected_scope.is_some() {
+                context.discard_rematch();
+                if matches!(error, CatalogError::InvalidScope) {
                     context.invalidate_lan_scope()?;
                 }
                 context.set_catalog_problem(Some(error.to_string()));
@@ -154,7 +161,23 @@ pub(super) async fn run(
             home_id: home.home_id.clone(),
         };
         let home_members = home.dids.iter().cloned().collect::<BTreeSet<_>>();
+        if saved.waiting_for_home {
+            let mut directory = context.directory.borrow_mut();
+            if directory.scope.as_ref().is_some_and(|live| live != &scope) {
+                directory.discard_rematch();
+            }
+            if saved.scope.as_ref() == Some(&scope) {
+                directory.restore_admissions(scope.clone(), &saved);
+            } else {
+                directory.invalidate_scope();
+            }
+        }
+        let expected_scope = context.directory.borrow().scope.clone();
         context.remove_departed_members(&scope, &home_members)?;
+        let path = context
+            .mijia_path()
+            .expect("the selected Mijia session is current");
+        let token = &path;
         // Classify split aliases before creating slots or requesting any
         // device description. A failed catalog retains the last known split
         // relations and only previously discovered physical candidates.
@@ -195,6 +218,15 @@ pub(super) async fn run(
                 None
             }
         };
+        if context.configuration.borrow().waiting_for_home && catalog.is_none() {
+            context.discard_rematch();
+            context.set_catalog_problem(catalog_problem);
+            due = context
+                .directory
+                .borrow_mut()
+                .retry_deadline(context.clock.now());
+            continue;
+        }
         let splits = if let Some((_, splits)) = &catalog {
             splits.clone()
         } else if expected_scope.as_ref() == Some(&scope) {
@@ -304,8 +336,9 @@ pub(super) async fn run(
                 .map(|info| (info.did.clone(), info))
                 .collect::<BTreeMap<_, _>>(),
             Err(error) => {
-                context.set_catalog_problem(Some(error.to_string()));
                 context.cloud_error(token, None, &error);
+                context.discard_rematch();
+                context.set_catalog_problem(Some(error.to_string()));
                 due = context
                     .directory
                     .borrow_mut()
@@ -328,6 +361,9 @@ pub(super) async fn run(
             infos,
             catalog.as_ref().map(|(catalog, _)| catalog),
         );
+        if context.configuration.borrow().waiting_for_home {
+            context.directory.borrow_mut().remember_rematch(homes.homes);
+        }
         context.mijia_authentication(AuthenticationState::Authenticated);
         context.credentials.borrow_mut().resume_http();
         if catalog.is_some() {
@@ -505,7 +541,6 @@ pub(super) async fn run(
                                 .directory
                                 .borrow_mut()
                                 .accept_description(&did, description);
-                            current.stage();
                             // The new latest fact must enter the next
                             // directory pass so its access facts are read
                             // without another description load.
@@ -531,6 +566,7 @@ pub(super) async fn run(
                         }
                     }
                 }
+                current.stage();
                 Ok(())
             };
             context.tasks.spawn(task);
@@ -560,5 +596,14 @@ pub(super) async fn run(
                 .borrow_mut()
                 .retry_deadline(context.clock.now())
         };
+    }
+}
+
+impl Context {
+    fn discard_rematch(&self) {
+        if self.configuration.borrow().waiting_for_home {
+            self.directory.borrow_mut().discard_rematch();
+            self.stage();
+        }
     }
 }

@@ -13,7 +13,6 @@ use std::rc::Rc;
 pub struct XiaomiAdapter {
     pub(super) cloud: CloudClient,
     pub(super) auth: AuthService,
-    pub(super) discovery: Discovery,
     pub(super) context: Rc<Context>,
 }
 impl XiaomiAdapter {
@@ -71,9 +70,9 @@ impl XiaomiAdapter {
     }
     async fn run_inner(&self) -> Result<(), AdapterError> {
         future::or(
-            local::run(self.context.clone(), self.discovery.clone()),
+            local::run(self.context.clone(), self.context.discovery.clone()),
             future::or(
-                cloud::run(&self.cloud, &self.discovery, self.context.clone()),
+                cloud::run(&self.cloud, &self.context.discovery, self.context.clone()),
                 future::or(
                     super::credentials::run(&self.auth, self.context.clone()),
                     future::or(
@@ -83,7 +82,7 @@ impl XiaomiAdapter {
                             future::or(
                                 super::lan::watch_network(
                                     self.context.clone(),
-                                    self.discovery.clone(),
+                                    self.context.discovery.clone(),
                                 ),
                                 future::or(
                                     Box::pin(super::refresh::direct(self.context.clone())),

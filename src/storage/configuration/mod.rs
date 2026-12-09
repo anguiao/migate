@@ -41,10 +41,14 @@ impl DeviceStore {
         self.store
             .connection()
             .transaction(|db| {
+                if current.scope.is_some() && current.scope != configuration.scope {
+                    lan::clear(db)?;
+                }
+                write::configuration(db, current, configuration, confirmed_admissions)?;
                 if let Some(keys) = subscription_keys {
                     super::matter::delete_range(db, keys)?;
                 }
-                write::configuration(db, current, configuration, confirmed_admissions)
+                Ok(())
             })
             .map_err(|error| {
                 self.store

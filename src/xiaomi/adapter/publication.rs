@@ -99,6 +99,9 @@ impl SourceHandle {
         configuration: Rc<CommittedConfiguration>,
         derived: Rc<DerivedConfiguration>,
     ) {
+        if self.0.configuration.borrow().waiting_for_home && !configuration.waiting_for_home {
+            self.0.directory.borrow_mut().remember_rematch(Vec::new());
+        }
         *self.0.configuration.borrow_mut() = configuration;
         *self.0.graph.borrow_mut() = derived;
         self.0.configuration_committed.notify(usize::MAX);
@@ -125,7 +128,24 @@ impl SourceHandle {
     }
 
     pub(crate) fn has_scope(&self) -> bool {
-        self.0.directory.borrow().scope.is_some()
+        self.planning_scope().is_some()
+    }
+
+    /// The live home may supply the next configuration after its match and
+    /// directory are complete while the prior home's configuration is suspended.
+    pub(crate) fn planning_scope(&self) -> Option<Scope> {
+        let directory = self.0.directory.borrow();
+        let scope = directory.scope.as_ref()?;
+        if self.0.configuration.borrow().waiting_for_home
+            && !(directory.ready_to_rebind(&self.0.discovery.snapshot())
+                && self
+                    .0
+                    .mijia_path()
+                    .is_some_and(|path| path.uid == scope.uid && self.0.current_mijia(&path)))
+        {
+            return None;
+        }
+        Some(scope.clone())
     }
 
     /// Capture current diagnostics without waiting for the publication callback.

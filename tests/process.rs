@@ -1,5 +1,5 @@
 mod support;
-use diesel::connection::SimpleConnection;
+use diesel::{connection::SimpleConnection, prelude::*, sql_query, sql_types::BigInt};
 use std::{process::Command, thread};
 use support::database::open_database;
 use support::{
@@ -84,15 +84,24 @@ fn auth_check_without_credentials_reports_both_states_and_quoted_login_command()
 
 #[test]
 fn logout_clears_corrupt_credentials_and_preserves_identity_and_matter_data() {
+    #[derive(QueryableByName)]
+    struct Waiting {
+        #[diesel(sql_type = BigInt)]
+        waiting_for_home: i64,
+    }
+
     let directory = tempfile::tempdir().unwrap();
     let store = migate::storage::Store::open(directory.path()).unwrap();
     let identity = store.load_identity().unwrap();
     store.matter().put(7, b"paired").unwrap();
     open_database(store.path())
         .batch_execute(
-            "INSERT INTO xiaomi_account (id, uid, region) VALUES (1, 'uid', 'us');
+            "UPDATE configuration_metadata SET uid = 'uid', home_id = 'home';
+             INSERT INTO xiaomi_account (id, uid, region) VALUES (1, 'uid', 'us');
              INSERT INTO xiaomi_hub (id, virtual_did, private_key_pem, certificate_pem)
-             VALUES (1, '1', 'broken-key', 'broken-certificate');",
+             VALUES (1, '1', 'broken-key', 'broken-certificate');
+             INSERT INTO xiaomi_lan (did, uid, home_id, model, address, token)
+             VALUES ('42', 'uid', 'home', 'model', '192.0.2.42', zeroblob(16));",
         )
         .unwrap();
     drop(store);
@@ -119,6 +128,17 @@ fn logout_clears_corrupt_credentials_and_preserves_identity_and_matter_data() {
         let store = migate::storage::Store::open(directory.path()).unwrap();
         assert!(store.xiaomi().load().unwrap().is_none());
         assert_eq!(store.load_identity().unwrap(), identity);
+        assert_eq!(
+            sql_query(
+                "SELECT waiting_for_home FROM configuration_metadata
+                       WHERE uid = 'uid' AND home_id = 'home'
+                       AND NOT EXISTS (SELECT 1 FROM xiaomi_lan)"
+            )
+            .get_result::<Waiting>(&mut open_database(store.path()))
+            .unwrap()
+            .waiting_for_home,
+            1
+        );
         assert_eq!(
             store.matter().get(7).unwrap().as_deref(),
             Some(b"paired".as_slice())

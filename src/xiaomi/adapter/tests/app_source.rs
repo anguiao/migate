@@ -110,6 +110,14 @@ impl AppSource {
     /// only for a new database. No discovery or external transport is run.
     pub(crate) fn new(store: &Store, description: Option<PhysicalDeviceDescription>) -> Self {
         let mut configuration = store.devices().load_configuration().unwrap();
+        if configuration.waiting_for_home {
+            let previous = configuration.clone();
+            configuration.waiting_for_home = false;
+            store
+                .devices()
+                .commit_configuration(&previous, &configuration, &Default::default(), None)
+                .unwrap();
+        }
         if configuration.scope.is_none() {
             configuration.scope = Some(fixtures::scope());
             if let Some(description) = description {
@@ -185,8 +193,8 @@ impl AppSource {
     }
 
     /// Use the production account scope check against an existing database.
-    pub(crate) fn from_account(store: &Store) -> Self {
-        let adapter = adapter(store);
+    pub(crate) fn from_account(store: &Store, discovery: Discovery) -> Self {
+        let adapter = test_adapter(store, discovery);
         let handle = adapter.source_handle();
         Self {
             adapter,
@@ -240,6 +248,27 @@ impl AppSource {
         self.handle.0.directory.borrow_mut().scope = Some(scope);
     }
 
+    pub(crate) fn rematch_home(&self, scope: crate::configuration::Scope) -> mdns_sd::ServiceEvent {
+        let group_id = scope.group_id();
+        let event = super::support::home_announcement(
+            "127.0.0.1:8883".parse().unwrap(),
+            &scope.uid,
+            &scope.home_id,
+            "hub",
+            123,
+        );
+        let mut directory = self.handle.0.directory.borrow_mut();
+        directory.remember_rematch(vec![crate::xiaomi::mijia::OwnedHome {
+            uid: scope.uid.clone(),
+            home_id: scope.home_id.clone(),
+            group_id,
+            dids: Vec::new(),
+        }]);
+        directory.scope = Some(scope);
+        directory.confirm_scope();
+        event
+    }
+
     pub(crate) fn describe(&self, description: PhysicalDeviceDescription) {
         let mut live = self.handle.0.directory.borrow_mut();
         let slot = live
@@ -264,6 +293,10 @@ impl AppSource {
 fn adapter(store: &Store) -> XiaomiAdapter {
     let (_, events) = flume::unbounded();
     let (discovery, _driver) = Discovery::with_events(events);
+    test_adapter(store, discovery)
+}
+
+fn test_adapter(store: &Store, discovery: Discovery) -> XiaomiAdapter {
     let (adapter, _) = XiaomiAdapter::new(
         store.clone(),
         CloudClient::for_test("http://127.0.0.1:9", std::time::Duration::from_secs(1)).unwrap(),

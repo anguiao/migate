@@ -133,7 +133,7 @@ fn home_relay_uses_current_hub_access_before_cloud_directory_recovers() {
                     {
                         let mut cloud = control.cloud.lock().unwrap();
                         cloud.home_status = 200;
-                        cloud.other_home = true;
+                        cloud.foreign = true;
                     }
                     peer.state.borrow_mut().omit.remove("one");
                     peer.list_changed(&["one"]);

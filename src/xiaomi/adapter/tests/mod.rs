@@ -14,6 +14,7 @@ mod fan;
 mod group_composition;
 mod groups;
 mod heater;
+mod home_rematch;
 mod http_routing;
 mod initial_reads;
 mod lan;

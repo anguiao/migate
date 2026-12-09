@@ -20,6 +20,7 @@ use crate::{
     xiaomi::{
         adapter::tests::app_source::AppSource,
         auth::tests::{controlled_login, wait_for_test_signal},
+        discovery::Discovery,
     },
 };
 use async_io::{Async, Timer};
@@ -118,10 +119,12 @@ async fn account_changes(paired: bool) {
         options,
         || {
             let uid = xiaomi.current_snapshot().record.unwrap().uid;
+            let (announce, events) = flume::unbounded();
+            let (discovery, driver) = Discovery::with_events(events);
             let mut source = if uid == FIRST_UID {
                 AppSource::new(&store, Some(outlet()))
             } else {
-                AppSource::from_account(&store)
+                AppSource::from_account(&store, discovery.clone())
             };
             let late_read = source.physical.as_ref().map(|device| {
                 source.confirm_all();
@@ -155,7 +158,8 @@ async fn account_changes(paired: bool) {
                 let catalog = async {
                     if uid == SECOND_UID {
                         confirm.await;
-                        source.scope(Scope {
+                        let mut changes = discovery.subscribe();
+                        let event = source.rematch_home(Scope {
                             uid,
                             home_id: "new-home".into(),
                         });
@@ -167,6 +171,8 @@ async fn account_changes(paired: bool) {
                         .unwrap();
                         source.describe(new_device);
                         source.confirm_all();
+                        announce.send(event).unwrap();
+                        changes.changed().await.unwrap();
                         source.stage();
                         while source
                             .handle
@@ -180,7 +186,11 @@ async fn account_changes(paired: bool) {
                     }
                     future::pending().await
                 };
-                future::or(commands, catalog).await
+                future::or(future::or(commands, catalog), async {
+                    driver.run().await?;
+                    future::pending().await
+                })
+                .await
             };
             Ok((handle, async { Ok(()) }, network))
         },

@@ -646,3 +646,17 @@ fn v13_scope_revocation_stops_direct_without_deleting_saved_identity_or_function
         assert_eq!(status.selected_control, None);
     }));
 }
+
+#[test]
+fn a_temporarily_missing_bound_home_keeps_its_direct_lan_path() {
+    let (rig, _peer) = setup();
+    let before = rig.store.devices().load_configuration().unwrap();
+    rig.cloud.lock().unwrap().other_home = true;
+    block_on(rig.run(|c| async move {
+        eventually(|| c.context.diagnostics().catalog_problem.is_some()).await;
+        let scope = before.scope.as_ref().unwrap();
+        assert!(c.store.lan().load(scope, DID).unwrap().is_some());
+        eventually(|| c.context.direct_candidate(DID).is_ok()).await;
+        assert_eq!(c.store.devices().load_configuration().unwrap(), before);
+    }));
+}

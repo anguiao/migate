@@ -233,13 +233,17 @@ impl Context {
         withdrawals: BTreeMap<DeviceKey, Withdrawal>,
         split_devices: Option<Vec<SplitDevice>>,
     ) -> Result<(), AdapterError> {
-        if withdrawals.is_empty() && split_devices.is_none() {
+        let scope = self.directory.borrow().scope.clone();
+        let resume = {
+            let saved = self.configuration.borrow();
+            saved.waiting_for_home && saved.scope == scope
+        };
+        if withdrawals.is_empty() && split_devices.is_none() && !resume {
             return Ok(());
         }
         for key in withdrawals.keys() {
             self.remove_source_slot(&key.id);
         }
-        let scope = self.directory.borrow().scope.clone();
         if let Err(error) = crate::app::commit_withdrawals(
             &self.store,
             &super::SourceHandle(self.clone()),

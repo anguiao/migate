@@ -99,6 +99,7 @@ pub(super) fn configuration(
     write_rows(db, &before, &after, confirmed_admissions)?;
 
     if scope_changed
+        || current.waiting_for_home != next.waiting_for_home
         || current.root_version != next.root_version
         || current.max_endpoint != next.max_endpoint
     {
@@ -112,6 +113,7 @@ pub(super) fn configuration(
                 .set((
                     configuration_metadata::uid.eq(uid),
                     configuration_metadata::home_id.eq(home_id),
+                    configuration_metadata::waiting_for_home.eq(i64::from(next.waiting_for_home)),
                     configuration_metadata::root_version.eq(i64::from(next.root_version)),
                     configuration_metadata::max_endpoint.eq(i64::from(next.max_endpoint)),
                 ))

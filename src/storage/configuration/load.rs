@@ -165,6 +165,7 @@ pub(super) fn configuration(db: &mut SqliteConnection) -> QueryResult<CommittedC
 
     let configuration = CommittedConfiguration {
         scope,
+        waiting_for_home,
         root_version: number(metadata_row.root_version)?,
         max_endpoint: number(metadata_row.max_endpoint)?,
         devices: devices.into_values().collect(),

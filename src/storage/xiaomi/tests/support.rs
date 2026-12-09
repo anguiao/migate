@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::storage::schema::xiaomi_lan;
 
 pub(crate) trait XiaomiTestFixture {
     fn fixture_replace(&self, record: &XiaomiRecord) -> Result<(), StorageError>;

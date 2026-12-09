@@ -15,8 +15,10 @@ pub(in super::super) struct CloudState {
     pub(in super::super) home_more: bool,
     pub(in super::super) member_pages: usize,
     pub(in super::super) foreign: bool,
+    pub(in super::super) home_uid: Option<String>,
     pub(in super::super) missing_home: bool,
     pub(in super::super) other_home: bool,
+    pub(in super::super) extra_home: Option<Vec<String>>,
     pub(in super::super) partial: bool,
     pub(in super::super) unsupported: BTreeSet<String>,
     pub(in super::super) detail_status: u16,
@@ -595,7 +597,18 @@ impl Rig {
                 } else if state.missing_home {
                     json!({"code":0,"result":{"homelist":[],"has_more":false}})
                 } else {
-                    let mut result = json!({"homelist":[{"id":if state.other_home {"other"} else {"local"},"uid":if state.foreign {"foreign"}else {&account_uid},"roomlist":[],"dids":state.members}]});
+                    let uid = if state.foreign {
+                        "foreign"
+                    } else {
+                        state.home_uid.as_deref().unwrap_or(&account_uid)
+                    };
+                    let mut result = json!({"homelist":[{"id":if state.other_home {"other"} else {"local"},"uid":uid,"roomlist":[],"dids":state.members}]});
+                    if let Some(members) = &state.extra_home {
+                        result["homelist"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"id":"other","uid":uid,"roomlist":[],"dids":members}));
+                    }
                     if state.home_more {
                         result["has_more"] = json!(true);
                         result["max_id"] = json!("next-page");
