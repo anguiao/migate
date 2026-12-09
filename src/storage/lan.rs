@@ -1,6 +1,6 @@
-use super::{StorageError, Store};
+use super::{StorageError, Store, row::Blob, schema::xiaomi_lan};
 use crate::{configuration::Scope, xiaomi::lan::Token};
-use rusqlite::OptionalExtension;
+use diesel::prelude::*;
 use std::net::Ipv4Addr;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -14,66 +14,93 @@ pub(crate) struct LanRecord {
 
 pub(crate) struct LanStore(Store);
 
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = xiaomi_lan)]
+struct LanRow {
+    model: String,
+    address: String,
+    token: Blob,
+}
+
 impl LanStore {
     pub(super) fn new(store: Store) -> Self {
         Self(store)
     }
 
     pub(crate) fn load(&self, scope: &Scope, did: &str) -> Result<Option<LanRecord>, StorageError> {
-        let row: Option<(String, String, Vec<u8>)> = self.0.connection().query_row(
-            "SELECT model, address, token FROM xiaomi_lan WHERE uid = ?1 AND home_id = ?2 AND did = ?3",
-            (&scope.uid, &scope.home_id, did),
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional().map_err(|error| self.0.database_error("load LAN credentials", error))?;
-        row.map(|(model, address, token)| {
-            let address: Ipv4Addr = address.parse().map_err(|_| {
-                StorageError::new(self.0.path(), "validate LAN credentials", "invalid address")
-            })?;
-            if address.is_unspecified() || address.is_multicast() || address.is_broadcast() {
-                return Err(StorageError::new(
-                    self.0.path(),
-                    "validate LAN credentials",
-                    "invalid address",
-                ));
-            }
-            let token = token.try_into().map(Token::from_bytes).map_err(|_| {
-                StorageError::new(self.0.path(), "validate LAN credentials", "invalid token")
-            })?;
-            Ok(LanRecord {
-                scope: scope.clone(),
-                did: did.into(),
-                model,
-                address,
-                token,
-            })
-        })
+        let row: Option<LanRow> = xiaomi_lan::table
+            .find(did)
+            .filter(xiaomi_lan::uid.eq(&scope.uid))
+            .filter(xiaomi_lan::home_id.eq(&scope.home_id))
+            .select(LanRow::as_select())
+            .first(&mut *self.0.connection())
+            .optional()
+            .map_err(|error| self.0.database_error("load LAN credentials", error))?;
+        row.map(
+            |LanRow {
+                 model,
+                 address,
+                 token,
+             }| {
+                let address: Ipv4Addr = address.parse().map_err(|_| {
+                    StorageError::new(self.0.path(), "validate LAN credentials", "invalid address")
+                })?;
+                if address.is_unspecified() || address.is_multicast() || address.is_broadcast() {
+                    return Err(StorageError::new(
+                        self.0.path(),
+                        "validate LAN credentials",
+                        "invalid address",
+                    ));
+                }
+                let token = token.0.try_into().map(Token::from_bytes).map_err(|_| {
+                    StorageError::new(self.0.path(), "validate LAN credentials", "invalid token")
+                })?;
+                Ok(LanRecord {
+                    scope: scope.clone(),
+                    did: did.into(),
+                    model,
+                    address,
+                    token,
+                })
+            },
+        )
         .transpose()
     }
 
     /// Only a successfully authenticated record may be supplied here.
     pub(crate) fn save(&self, record: &LanRecord) -> Result<(), StorageError> {
-        self.0.connection().execute(
-            "INSERT INTO xiaomi_lan (did, uid, home_id, model, address, token) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (did) DO UPDATE SET uid=excluded.uid, home_id=excluded.home_id, model=excluded.model, address=excluded.address, token=excluded.token",
-            (&record.did, &record.scope.uid, &record.scope.home_id, &record.model, record.address.to_string(), record.token.bytes().as_slice()),
-        ).map(|_| ()).map_err(|error| self.0.database_error("save LAN credentials", error))
+        let address = record.address.to_string();
+        let values = (
+            xiaomi_lan::uid.eq(record.scope.uid.as_str()),
+            xiaomi_lan::home_id.eq(record.scope.home_id.as_str()),
+            xiaomi_lan::model.eq(record.model.as_str()),
+            xiaomi_lan::address.eq(address.as_str()),
+            xiaomi_lan::token.eq(record.token.bytes().as_slice()),
+        );
+        diesel::insert_into(xiaomi_lan::table)
+            .values((xiaomi_lan::did.eq(&record.did), values))
+            .on_conflict(xiaomi_lan::did)
+            .do_update()
+            .set(values)
+            .execute(&mut *self.0.connection())
+            .map(|_| ())
+            .map_err(|error| self.0.database_error("save LAN credentials", error))
     }
 
     pub(crate) fn remove_scope(&self, scope: &Scope) -> Result<(), StorageError> {
-        self.0
-            .connection()
-            .execute(
-                "DELETE FROM xiaomi_lan WHERE uid = ?1 AND home_id = ?2",
-                (&scope.uid, &scope.home_id),
-            )
-            .map(|_| ())
-            .map_err(|error| self.0.database_error("remove LAN scope", error))
+        diesel::delete(
+            xiaomi_lan::table
+                .filter(xiaomi_lan::uid.eq(&scope.uid))
+                .filter(xiaomi_lan::home_id.eq(&scope.home_id)),
+        )
+        .execute(&mut *self.0.connection())
+        .map(|_| ())
+        .map_err(|error| self.0.database_error("remove LAN scope", error))
     }
 
     pub(crate) fn remove(&self, did: &str) -> Result<(), StorageError> {
-        self.0
-            .connection()
-            .execute("DELETE FROM xiaomi_lan WHERE did = ?1", [did])
+        diesel::delete(xiaomi_lan::table.find(did))
+            .execute(&mut *self.0.connection())
             .map(|_| ())
             .map_err(|error| self.0.database_error("remove LAN credentials", error))
     }

@@ -9,35 +9,38 @@ impl XiaomiTestFixture for XiaomiStore {
     /// Seed an account or simulate an external credential replacement.
     fn fixture_replace(&self, record: &XiaomiRecord) -> Result<(), StorageError> {
         self.validate(record)?;
-        (|| {
-            let tx = self.store.connection().unchecked_transaction()?;
-            tx.execute("DELETE FROM xiaomi_lan WHERE uid <> ?1", [&record.uid])?;
-            tx.execute(
-                "INSERT INTO xiaomi_account (id, uid, region) VALUES (1, ?1, ?2)
-                ON CONFLICT (id) DO UPDATE SET uid = excluded.uid, region = excluded.region",
-                (&record.uid, &record.region),
-            )?;
-            for table in [
-                "xiaomi_account_recovery",
-                "xiaomi_mijia_session",
-                "xiaomi_ha_oauth",
-                "xiaomi_ha_client",
-                "xiaomi_hub",
-            ] {
-                tx.execute(&format!("DELETE FROM {table}"), [])?;
-            }
-            write_recovery(&tx, &record.recovery.credentials, record.recovery.stop)?;
-            write_session(&tx, &record.mijia)?;
-            write_ha(&tx, &record.ha)?;
-            if let Some(hub) = &record.hub {
-                write_hub(&tx, hub)?;
-            }
-            tx.commit()
-        })()
-        .map_err(|error| {
-            self.store
-                .database_error("replace Xiaomi credentials", error)
-        })?;
+        self.store
+            .connection()
+            .transaction(|db| {
+                diesel::delete(xiaomi_lan::table.filter(xiaomi_lan::uid.ne(&record.uid)))
+                    .execute(db)?;
+                let values = (
+                    xiaomi_account::uid.eq(record.uid.as_str()),
+                    xiaomi_account::region.eq(record.region.as_str()),
+                );
+                diesel::insert_into(xiaomi_account::table)
+                    .values((xiaomi_account::id.eq(1), values))
+                    .on_conflict(xiaomi_account::id)
+                    .do_update()
+                    .set(values)
+                    .execute(db)?;
+                diesel::delete(xiaomi_account_recovery::table).execute(db)?;
+                diesel::delete(xiaomi_mijia_session::table).execute(db)?;
+                diesel::delete(xiaomi_ha_oauth::table).execute(db)?;
+                diesel::delete(xiaomi_ha_client::table).execute(db)?;
+                diesel::delete(xiaomi_hub::table).execute(db)?;
+                write_recovery(db, &record.recovery.credentials, record.recovery.stop)?;
+                write_session(db, &record.mijia)?;
+                write_ha(db, &record.ha)?;
+                if let Some(hub) = &record.hub {
+                    insert_hub(db, hub)?;
+                }
+                Ok(())
+            })
+            .map_err(|error| {
+                self.store
+                    .database_error("replace Xiaomi credentials", error)
+            })?;
         if let Some(state) = self.store.xiaomi_state().borrow_mut().as_mut() {
             state.replace_login(Some(record.clone()));
         }
@@ -87,11 +90,4 @@ pub(crate) fn credentials(uid: &str) -> XiaomiRecord {
         },
         hub: None,
     }
-}
-
-fn write_hub(db: &Connection, hub: &HubIdentity) -> rusqlite::Result<()> {
-    db.execute("INSERT INTO xiaomi_hub (id, virtual_did, private_key_pem, certificate_pem) VALUES (1, ?1, ?2, ?3)
-        ON CONFLICT(id) DO UPDATE SET virtual_did=excluded.virtual_did, private_key_pem=excluded.private_key_pem, certificate_pem=excluded.certificate_pem",
-        (&hub.virtual_did, &hub.private_key_pem, &hub.certificate_pem))?;
-    Ok(())
 }

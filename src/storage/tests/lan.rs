@@ -1,4 +1,6 @@
 use super::XiaomiTestFixture;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn confirmed_records_are_scoped_and_survive_reopen() {
@@ -69,8 +71,8 @@ fn same_account_login_preserves_lan_and_logout_erases_it() {
     store.lan().save(&second_record).unwrap();
     let mut updated = old.ha.authorization.clone();
     updated.tokens.access_token = "replacement".into();
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.execute_batch("CREATE TRIGGER reject_auth BEFORE UPDATE ON xiaomi_ha_oauth BEGIN SELECT RAISE(ABORT, 'rejected'); END;").unwrap();
+    let mut db = open_database(store.path());
+    db.batch_execute("CREATE TRIGGER reject_auth BEFORE UPDATE ON xiaomi_ha_oauth BEGIN SELECT RAISE(ABORT, 'rejected'); END;").unwrap();
     assert!(
         store
             .xiaomi()
@@ -87,7 +89,7 @@ fn same_account_login_preserves_lan_and_logout_erases_it() {
         Some(record.clone())
     );
     assert_eq!(store.xiaomi().load().unwrap(), Some(old.clone()));
-    db.execute_batch("DROP TRIGGER reject_auth;").unwrap();
+    db.batch_execute("DROP TRIGGER reject_auth;").unwrap();
     store
         .xiaomi()
         .commit_login(

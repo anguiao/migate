@@ -1,8 +1,10 @@
 use super::{outlet, status};
+use crate::storage::tests::database::open_database;
 use crate::{
     app::App, configuration::Revocation, storage::Store, terminal::bridge::Context,
     xiaomi::adapter::tests::app_source::AppSource,
 };
+use diesel::connection::SimpleConnection;
 use futures_lite::future::block_on;
 use std::rc::Rc;
 
@@ -103,8 +105,8 @@ fn failed_device_withdrawal_omits_the_retired_source_from_restored_reports() {
     store.matter().put(subscription, b"same home").unwrap();
     assert_eq!(app.matter_configuration().entries.len(), 1);
     source.remove(&outlet().key().id);
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.execute_batch(
+    let mut db = open_database(store.path());
+    db.batch_execute(
         "CREATE TRIGGER reject_removal BEFORE UPDATE ON bridge_configuration
          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
     )
@@ -116,7 +118,7 @@ fn failed_device_withdrawal_omits_the_retired_source_from_restored_reports() {
         store.matter().get(subscription).unwrap().unwrap(),
         b"same home"
     );
-    db.execute_batch("DROP TRIGGER reject_removal").unwrap();
+    db.batch_execute("DROP TRIGGER reject_removal").unwrap();
     let plan = app.plan().unwrap().unwrap();
     app.apply(app.prepare(plan)).unwrap();
     assert!(app.matter_configuration().entries.is_empty());

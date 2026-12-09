@@ -1,5 +1,7 @@
 use super::*;
+use crate::storage::tests::database::open_database;
 use crate::xiaomi::cloud::CloudErrorKind;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn every_login_scans_and_exchanges_a_new_grant_even_when_credentials_exist() {
@@ -175,7 +177,7 @@ fn commit_failure_rolls_back_all_candidate_credentials_and_stop_flags() {
     let store = Store::open(dir.path()).unwrap();
     let previous = previous_record();
     store.xiaomi().fixture_replace(&previous).unwrap();
-    Connection::open(store.path()).unwrap().execute_batch("CREATE TRIGGER fail_login BEFORE INSERT ON xiaomi_mijia_session BEGIN SELECT RAISE(ABORT, 'test failure'); END;").unwrap();
+    open_database(store.path()).batch_execute("CREATE TRIGGER fail_login BEFORE INSERT ON xiaomi_mijia_session BEGIN SELECT RAISE(ABORT, 'test failure'); END;").unwrap();
     let peers = make_peers(&store, Failure::None);
     let attempt = block_on(peers.auth.begin_login()).unwrap();
     assert!(matches!(

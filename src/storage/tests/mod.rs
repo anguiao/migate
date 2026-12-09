@@ -6,6 +6,8 @@ mod configuration_fan;
 mod configuration_heater;
 mod configuration_sensors;
 mod configuration_temperature_bindings;
+mod connection;
+pub(crate) mod database;
 pub(crate) mod fixtures;
 pub(crate) use super::xiaomi::tests::{XiaomiTestFixture, credentials as xiaomi_credentials};
 mod validity;

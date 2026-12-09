@@ -6,6 +6,7 @@ mod identity;
 mod lan;
 mod lock;
 mod matter;
+mod row;
 mod schema;
 mod store;
 mod xiaomi;

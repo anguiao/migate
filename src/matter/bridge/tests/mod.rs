@@ -1,8 +1,10 @@
 use super::{Advertisement, Bridge};
+use crate::storage::tests::database::open_database;
 use crate::{
     matter::tests::support::{NoLabels, single_entry, test_device},
     storage::Store,
 };
+use diesel::connection::SimpleConnection;
 use futures_lite::future::{block_on, poll_once};
 use rs_matter::persist::KvBlobStore;
 use std::net::UdpSocket;
@@ -46,8 +48,8 @@ fn cancelled_run_keeps_a_recorded_storage_failure() {
                 |_| Ok(()),
             ));
             assert!(block_on(poll_once(running.as_mut())).is_none());
-            let db = rusqlite::Connection::open(store.path()).unwrap();
-            db.execute("ALTER TABLE blobs RENAME TO unavailable_blobs", [])
+            let mut db = open_database(store.path());
+            db.batch_execute("ALTER TABLE blobs RENAME TO unavailable_blobs")
                 .unwrap();
             bridge.write_test_blob(1).unwrap_err();
 

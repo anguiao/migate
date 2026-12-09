@@ -6,7 +6,8 @@ rust-version = "1.96"
 
 [dependencies]
 event-listener = "5"
-rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+diesel = { version = "2.4", default-features = false, features = ["sqlite"] }
+libsqlite3-sys = { version = "0.40", default-features = false, features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.23"
 isahc = { version = "2", default-features = false, features = ["rustls-tls-webpki-roots", "cookies"] }

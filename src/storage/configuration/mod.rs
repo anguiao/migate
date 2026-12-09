@@ -5,30 +5,38 @@
 //! re-created through the domain constructors. Consumers only see valid
 //! configuration values.
 
-use super::{StorageError, device::DeviceStore};
+use super::{
+    StorageError,
+    device::DeviceStore,
+    schema::{bridge_configuration, publication_revocation},
+};
 use crate::{
     configuration::{CommittedConfiguration, Revocation},
     device::DeviceKey,
 };
-use rusqlite::params;
+use diesel::{prelude::*, result::Error};
 use std::collections::BTreeSet;
 
 mod codec;
 use codec::{decode, encode};
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = publication_revocation)]
+struct RevocationRow {
+    source: String,
+    device_id: String,
+    reason: String,
+}
 
 impl DeviceStore {
     /// Load the complete committed configuration. The singleton record is
     /// validated through the domain constructors before it is returned.
     pub(crate) fn load_configuration(&self) -> Result<CommittedConfiguration, StorageError> {
         let operation = "load bridge configuration";
-        let json = self
-            .store
-            .connection()
-            .query_row(
-                "SELECT json FROM bridge_configuration WHERE id=1",
-                [],
-                |row| row.get::<_, String>(0),
-            )
+        let json = bridge_configuration::table
+            .find(1)
+            .select(bridge_configuration::json)
+            .first::<String>(&mut *self.store.connection())
             .map_err(|error| self.store.database_error(operation, error))?;
         decode(&json).map_err(|error| self.invalid(operation, error))
     }
@@ -55,34 +63,24 @@ impl DeviceStore {
     ) -> Result<(), StorageError> {
         let operation = "commit bridge configuration";
         let json = encode(configuration).map_err(|error| self.invalid(operation, error))?;
-        let transaction = self
-            .store
+        self.store
             .connection()
-            .unchecked_transaction()
-            .map_err(|error| self.store.database_error(operation, error))?;
-        if let Some(keys) = subscription_keys {
-            super::matter::delete_range(&transaction, keys)
-                .map_err(|error| self.store.database_error(operation, error))?;
-        }
-        let changed = transaction
-            .execute(
-                "UPDATE bridge_configuration SET json=?1 WHERE id=1",
-                [&json],
-            )
-            .map_err(|error| self.store.database_error(operation, error))?;
-        if changed != 1 {
-            return Err(self.invalid(operation, "Committed configuration record is missing"));
-        }
-        for key in clear_revocations {
-            transaction
-                .execute(
-                    "DELETE FROM publication_revocation WHERE source=?1 AND device_id=?2",
-                    params![key.source, key.id],
-                )
-                .map_err(|error| self.store.database_error(operation, error))?;
-        }
-        transaction
-            .commit()
+            .transaction(|db| {
+                if let Some(keys) = subscription_keys {
+                    super::matter::delete_range(db, keys)?;
+                }
+                let changed = diesel::update(bridge_configuration::table.find(1))
+                    .set(bridge_configuration::json.eq(&json))
+                    .execute(db)?;
+                if changed != 1 {
+                    return Err(Error::NotFound);
+                }
+                for key in clear_revocations {
+                    diesel::delete(publication_revocation::table.find((&key.source, &key.id)))
+                        .execute(db)?;
+                }
+                Ok(())
+            })
             .map_err(|error| self.store.database_error(operation, error))
     }
 
@@ -97,21 +95,20 @@ impl DeviceStore {
                 .and_then(|()| validate_text(&revocation.reason))
                 .map_err(|error| self.invalid(operation, error))?;
         }
-        let transaction = self
-            .store
+        self.store
             .connection()
-            .unchecked_transaction()
-            .map_err(|error| self.store.database_error(operation, error))?;
-        for revocation in revocations {
-            transaction
-                .execute(
-                    "INSERT OR REPLACE INTO publication_revocation VALUES (?1,?2,?3)",
-                    params![revocation.key.source, revocation.key.id, revocation.reason],
-                )
-                .map_err(|error| self.store.database_error(operation, error))?;
-        }
-        transaction
-            .commit()
+            .transaction(|db| {
+                for revocation in revocations {
+                    diesel::replace_into(publication_revocation::table)
+                        .values((
+                            publication_revocation::source.eq(&revocation.key.source),
+                            publication_revocation::device_id.eq(&revocation.key.id),
+                            publication_revocation::reason.eq(&revocation.reason),
+                        ))
+                        .execute(db)?;
+                }
+                Ok(())
+            })
             .map_err(|error| self.store.database_error(operation, error))
     }
 
@@ -119,26 +116,21 @@ impl DeviceStore {
     /// records fail the load instead of being treated as valid authority.
     pub(crate) fn load_revocations(&self) -> Result<Vec<Revocation>, StorageError> {
         let operation = "load revocations";
-        let rows = self
-            .store
-            .connection()
-            .prepare(
-                "SELECT source,device_id,reason FROM publication_revocation ORDER BY source,device_id",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                        ))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
+        let rows = publication_revocation::table
+            .select(RevocationRow::as_select())
+            .order((
+                publication_revocation::source,
+                publication_revocation::device_id,
+            ))
+            .load(&mut *self.store.connection())
             .map_err(|error| self.store.database_error(operation, error))?;
         let mut revocations = Vec::new();
-        for (source, device_id, reason) in rows {
+        for RevocationRow {
+            source,
+            device_id,
+            reason,
+        } in rows
+        {
             let key = DeviceKey::new(source, device_id);
             validate_key(&key)
                 .and_then(|()| validate_text(&reason))

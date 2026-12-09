@@ -1,3 +1,4 @@
+use diesel::result::{DatabaseErrorKind, Error as QueryError};
 use std::{
     error::Error,
     fmt,
@@ -29,20 +30,8 @@ impl StorageError {
         }))
     }
 
-    pub(super) fn database(
-        path: &Path,
-        operation: impl Into<String>,
-        source: rusqlite::Error,
-    ) -> Self {
-        // SQLite messages may quote stored values. Preserve the error code without that text.
-        let source = match source {
-            rusqlite::Error::SqliteFailure(code, _)
-            | rusqlite::Error::SqlInputError { error: code, .. } => {
-                rusqlite::Error::SqliteFailure(code, None)
-            }
-            source => source,
-        };
-        Self::new(path, operation, source)
+    pub(super) fn database(path: &Path, operation: impl Into<String>, source: QueryError) -> Self {
+        Self::new(path, operation, DatabaseFailure::from(source))
     }
 
     pub fn path(&self) -> &Path {
@@ -71,3 +60,53 @@ impl Error for StorageError {
         Some(self.0.source.as_ref())
     }
 }
+
+/// Database and deserialization errors can include sensitive values.
+#[derive(Debug)]
+enum DatabaseFailure {
+    ForeignKey,
+    Constraint,
+    InvalidRecord,
+    MissingRecord,
+    Transaction,
+    Statement,
+}
+
+impl From<QueryError> for DatabaseFailure {
+    fn from(error: QueryError) -> Self {
+        match error {
+            QueryError::DatabaseError(DatabaseErrorKind::ForeignKeyViolation, _) => {
+                Self::ForeignKey
+            }
+            QueryError::DatabaseError(
+                DatabaseErrorKind::UniqueViolation
+                | DatabaseErrorKind::CheckViolation
+                | DatabaseErrorKind::NotNullViolation,
+                _,
+            ) => Self::Constraint,
+            QueryError::DeserializationError(_) => Self::InvalidRecord,
+            QueryError::NotFound => Self::MissingRecord,
+            QueryError::RollbackErrorOnCommit { .. }
+            | QueryError::RollbackTransaction
+            | QueryError::AlreadyInTransaction
+            | QueryError::NotInTransaction
+            | QueryError::BrokenTransactionManager => Self::Transaction,
+            _ => Self::Statement,
+        }
+    }
+}
+
+impl fmt::Display for DatabaseFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ForeignKey => "SQLite foreign key constraint failed",
+            Self::Constraint => "SQLite constraint failed",
+            Self::InvalidRecord => "Invalid SQLite record",
+            Self::MissingRecord => "SQLite record is missing",
+            Self::Transaction => "SQLite transaction failed",
+            Self::Statement => "SQLite statement failed",
+        })
+    }
+}
+
+impl Error for DatabaseFailure {}

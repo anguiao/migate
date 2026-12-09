@@ -1,39 +1,66 @@
+#[path = "support/database.rs"]
+mod database;
+
+use database::open_database;
+use diesel::{
+    connection::SimpleConnection,
+    prelude::*,
+    sql_query,
+    sql_types::{BigInt, Binary, Text},
+};
 use migate::{config::Config, storage::Store};
-use rusqlite::Connection;
 use std::{error::Error as _, fs};
+
+#[derive(QueryableByName)]
+struct Count {
+    #[diesel(sql_type = BigInt)]
+    count: i64,
+}
 
 #[test]
 fn initializes_and_restores_independent_identities() {
+    #[derive(QueryableByName)]
+    struct Version {
+        #[diesel(sql_type = BigInt)]
+        user_version: i64,
+    }
+
+    #[derive(QueryableByName)]
+    struct Column {
+        #[diesel(sql_type = Text)]
+        name: String,
+    }
+
     let root = tempfile::tempdir().unwrap();
-    for dir in [root.path().join("new"), root.path().join("empty")] {
-        if dir.ends_with("empty") {
+    let empty = root.path().join("empty%3F?cache=private#fragment");
+    for dir in [root.path().join("new"), empty.clone()] {
+        if dir == empty {
             fs::create_dir(&dir).unwrap();
         }
         let store = Store::open(&dir).unwrap();
+        let mut db = open_database(store.path());
         assert_eq!(
-            Connection::open(store.path())
+            sql_query("PRAGMA user_version")
+                .get_result::<Version>(&mut db)
                 .unwrap()
-                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                .unwrap(),
+                .user_version,
             13
         );
         let identity = store.load_identity().unwrap();
         assert_eq!(identity.bridge_id.len(), 32);
-        let db = Connection::open(store.path()).unwrap();
         assert_eq!(
-            db.query_row("SELECT count(*) FROM bridge_configuration", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .unwrap(),
+            sql_query("SELECT count(*) AS count FROM bridge_configuration")
+                .get_result::<Count>(&mut db)
+                .unwrap()
+                .count,
             1
         );
-        let columns = db
-            .prepare("PRAGMA table_info(identity)")
+        let columns = sql_query("SELECT name FROM pragma_table_info('identity') ORDER BY cid")
+            .load::<Column>(&mut db)
             .unwrap()
-            .query_map([], |row| row.get::<_, String>(1))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
+            .into_iter()
+            .map(|column| column.name)
+            .collect::<Vec<_>>();
         assert_eq!(columns, ["id", "bridge_id"]);
         drop(store);
         assert_eq!(
@@ -46,10 +73,7 @@ fn initializes_and_restores_independent_identities() {
             .unwrap()
             .load_identity()
             .unwrap(),
-        Store::open(root.path().join("empty"))
-            .unwrap()
-            .load_identity()
-            .unwrap()
+        Store::open(empty).unwrap().load_identity().unwrap()
     );
 }
 
@@ -130,25 +154,33 @@ fn corruption_and_partial_initialization_are_preserved() {
 
 #[test]
 fn missing_identity_is_not_regenerated() {
+    #[derive(QueryableByName)]
+    struct Blob {
+        #[diesel(sql_type = Binary)]
+        value: Vec<u8>,
+    }
+
     let dir = tempfile::tempdir().unwrap();
     Store::open(dir.path())
         .unwrap()
         .matter()
         .put(7, b"secret")
         .unwrap();
-    let db = Connection::open(dir.path().join("state.db")).unwrap();
-    db.execute("DELETE FROM identity", []).unwrap();
+    let mut db = open_database(dir.path().join("state.db"));
+    db.batch_execute("DELETE FROM identity").unwrap();
     assert!(Store::open(dir.path()).unwrap().load_identity().is_err());
     assert_eq!(
-        db.query_row("SELECT count(*) FROM identity", [], |row| row
-            .get::<_, u32>(0))
-            .unwrap(),
+        sql_query("SELECT count(*) AS count FROM identity")
+            .get_result::<Count>(&mut db)
+            .unwrap()
+            .count,
         0
     );
     assert_eq!(
-        db.query_row("SELECT value FROM blobs WHERE key = 7", [], |row| row
-            .get::<_, Vec<u8>>(0))
-            .unwrap(),
+        sql_query("SELECT value FROM blobs WHERE key = 7")
+            .get_result::<Blob>(&mut db)
+            .unwrap()
+            .value,
         b"secret"
     );
 }
@@ -159,8 +191,8 @@ fn failed_mutations_preserve_data_without_exposing_contents() {
     let store = Store::open(dir.path()).unwrap().matter();
     store.put(1, b"original").unwrap();
     let path = dir.path().join("state.db");
-    let db = Connection::open(&path).unwrap();
-    db.execute_batch(
+    let mut db = open_database(&path);
+    db.batch_execute(
         "CREATE TRIGGER reject_update AFTER UPDATE ON blobs BEGIN
             SELECT RAISE(ABORT, 'SECRET CONTENT');
         END;
@@ -179,7 +211,9 @@ fn failed_mutations_preserve_data_without_exposing_contents() {
         let error = result.unwrap_err();
         assert_eq!(error.path(), path);
         assert_eq!(error.operation(), operation);
-        assert!(error.source().unwrap().is::<rusqlite::Error>());
+        let source = error.source().unwrap();
+        assert_eq!(source.to_string(), "SQLite statement failed");
+        assert!(source.source().is_none());
         assert!(!format!("{error:?} {error}").contains("SECRET CONTENT"));
         assert_eq!(
             store.get(1).unwrap().as_deref(),
@@ -231,10 +265,13 @@ fn unsupported_schema_is_rejected_without_modifying_data_or_permissions() {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let path = dir.join("state.db");
-    let db = Connection::open(&path).unwrap();
-    db.pragma_update(None, "user_version", 99).unwrap();
-    db.execute_batch("CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('keep');")
-        .unwrap();
+    let mut db = open_database(&path);
+    db.batch_execute(
+        "PRAGMA user_version = 99;
+         CREATE TABLE marker (value TEXT);
+         INSERT INTO marker VALUES ('keep');",
+    )
+    .unwrap();
     drop(db);
     #[cfg(unix)]
     {
@@ -285,15 +322,18 @@ fn invalid_current_schema_reports_sql_errors_without_replacing_identity() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let identity = store.load_identity().unwrap();
-    let db = Connection::open(store.path()).unwrap();
+    let mut db = open_database(store.path());
     drop(store);
-    db.execute_batch("ALTER TABLE blobs DROP COLUMN value;")
+    db.batch_execute("ALTER TABLE blobs DROP COLUMN value;")
         .unwrap();
 
     let reopened = Store::open(dir.path()).unwrap();
     let error = reopened.matter().get(7).unwrap_err();
     assert_eq!(error.operation(), "read Matter data for key 7");
-    assert!(error.source().unwrap().is::<rusqlite::Error>());
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "SQLite statement failed"
+    );
     assert_eq!(reopened.load_identity().unwrap(), identity);
 }
 

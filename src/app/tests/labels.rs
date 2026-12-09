@@ -1,8 +1,10 @@
 use super::{outlet, status};
+use crate::storage::tests::database::open_database;
 use crate::{
     app::App, storage::Store, terminal::bridge::Context,
     xiaomi::adapter::tests::app_source::AppSource,
 };
+use diesel::connection::SimpleConnection;
 use futures_lite::future::{block_on, poll_once};
 use std::rc::Rc;
 
@@ -106,7 +108,7 @@ fn failed_name_commit_keeps_the_saved_and_served_name() {
     let before = app.current();
     let committed = app.committed.listen();
     let changed = app.listen();
-    rusqlite::Connection::open(store.path()).unwrap().execute_batch(
+    open_database(store.path()).batch_execute(
         "CREATE TRIGGER reject_name AFTER UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected rename failure'); END;"
     ).unwrap();
     assert!(app.rename(&key, "Changed").is_err());

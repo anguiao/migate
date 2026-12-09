@@ -10,7 +10,6 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_lite::future::{self, block_on};
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
     sync::{

@@ -2,12 +2,14 @@ use super::super::{model::basic_info, storage::StoreAdapter};
 use super::support::{
     Context, entry, model_handler, read_bytes, report_dataver, report_value, single_entry,
 };
+use crate::storage::tests::database::open_database;
 use crate::{
     app::App,
     device::{Availability, CommandError, Power},
     storage::Store,
     xiaomi::adapter::tests::app_source::AppSource,
 };
+use diesel::connection::SimpleConnection;
 use futures_lite::future::{block_on, poll_once};
 use rs_matter::{
     MATTER_PORT, Matter,
@@ -561,8 +563,8 @@ fn dynamic_device_names_are_isolated_and_write_failure_preserves_names() {
                 .label,
             "Renamed first"
         );
-        let db = rusqlite::Connection::open(store.path()).unwrap();
-        db.execute_batch("CREATE TRIGGER fail_name_write BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'name write rejected'); END;").unwrap();
+        let mut db = open_database(store.path());
+        db.batch_execute("CREATE TRIGGER fail_name_write BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'name write rejected'); END;").unwrap();
         assert_eq!(
             write_label(&handler, &im, first_stored.endpoint, "Failed name")
                 .await
@@ -576,7 +578,7 @@ fn dynamic_device_names_are_isolated_and_write_failure_preserves_names() {
         // A failed configuration transaction keeps the last complete names and
         // does not poison the protocol store watcher.
         protocol.check_failure().unwrap();
-        db.execute_batch("DROP TRIGGER fail_name_write;").unwrap();
+        db.batch_execute("DROP TRIGGER fail_name_write;").unwrap();
         write_label(
             &handler,
             &im,

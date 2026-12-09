@@ -1,6 +1,7 @@
 //! Native measurement observations, timestamps and read ordering.
 
 use super::*;
+use crate::storage::tests::database::{configuration_json, open_database};
 
 #[test]
 fn committed_sensor_identities_restart_with_unknown_observations() {
@@ -24,14 +25,7 @@ fn committed_sensor_identities_restart_with_unknown_observations() {
     .map(|(did, model, text)| (did, model, serde_json::from_str(text).unwrap()));
     let rig = Rig::custom_lights(&samples);
     let stored_native = |store: &Store| {
-        let json: String = rusqlite::Connection::open(store.path())
-            .unwrap()
-            .query_row(
-                "SELECT json FROM bridge_configuration WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let json = configuration_json(&mut open_database(store.path()));
         let configuration: Value = serde_json::from_str(&json).unwrap();
         configuration["devices"]
             .as_array()

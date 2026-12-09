@@ -1,5 +1,7 @@
 use super::*;
 use crate::storage::Store;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 use std::error::Error as _;
 
 #[test]
@@ -67,8 +69,8 @@ fn database_failures_reach_fatal_watcher() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut kv = StoreAdapter::new(Store::open(dir.path()).unwrap().matter());
-        let db = rusqlite::Connection::open(dir.path().join("state.db")).unwrap();
-        db.execute("ALTER TABLE blobs RENAME TO unavailable_blobs", [])
+        let mut db = open_database(dir.path().join("state.db"));
+        db.batch_execute("ALTER TABLE blobs RENAME TO unavailable_blobs")
             .unwrap();
         let result = match operation {
             "load" => kv.load(1, &mut [0; 10]).map(|_| ()),
@@ -85,7 +87,9 @@ fn database_failures_reach_fatal_watcher() {
                 .expect("storage failure must be recorded");
         assert_eq!(error.path(), dir.path().join("state.db"));
         assert_eq!(error.operation(), context);
-        assert!(error.source().unwrap().is::<rusqlite::Error>());
+        let source = error.source().unwrap();
+        assert_eq!(source.to_string(), "SQLite statement failed");
+        assert!(source.source().is_none());
         let startup_error = kv.with_context("restore Matter data", Ok(())).unwrap_err();
         assert_eq!(startup_error.operation(), context);
     }
@@ -96,11 +100,11 @@ fn observed_failure_remains_sticky_and_stops_future_writes() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = StoreAdapter::new(Store::open(dir.path()).unwrap().matter());
     store.store(1, &[1], &mut []).unwrap();
-    let db = rusqlite::Connection::open(dir.path().join("state.db")).unwrap();
-    db.execute("ALTER TABLE blobs RENAME TO unavailable_blobs", [])
+    let mut db = open_database(dir.path().join("state.db"));
+    db.batch_execute("ALTER TABLE blobs RENAME TO unavailable_blobs")
         .unwrap();
     assert!(store.store(1, &[2], &mut []).is_err());
-    db.execute("ALTER TABLE unavailable_blobs RENAME TO blobs", [])
+    db.batch_execute("ALTER TABLE unavailable_blobs RENAME TO blobs")
         .unwrap();
     let error = store.check_failure().unwrap_err();
     assert_eq!(error.operation(), "write Matter data for key 1");

@@ -1,6 +1,7 @@
 mod support;
-use rusqlite::Connection;
+use diesel::connection::SimpleConnection;
 use std::{process::Command, thread};
+use support::database::open_database;
 use support::{
     process::{Stream, TIMEOUT, TestProcess},
     xiaomi_fixture,
@@ -26,9 +27,8 @@ fn every_auth_mode_requires_the_stored_bridge_identity() {
     for auth_command in ["login", "check", "logout"] {
         let directory = tempfile::tempdir().unwrap();
         let store = migate::storage::Store::open(directory.path()).unwrap();
-        Connection::open(store.path())
-            .unwrap()
-            .execute("DELETE FROM identity", [])
+        open_database(store.path())
+            .batch_execute("DELETE FROM identity")
             .unwrap();
         drop(store);
         let result = Command::new(env!("CARGO_BIN_EXE_migate"))
@@ -88,9 +88,8 @@ fn logout_clears_corrupt_credentials_and_preserves_identity_and_matter_data() {
     let store = migate::storage::Store::open(directory.path()).unwrap();
     let identity = store.load_identity().unwrap();
     store.matter().put(7, b"paired").unwrap();
-    Connection::open(store.path())
-        .unwrap()
-        .execute_batch(
+    open_database(store.path())
+        .batch_execute(
             "INSERT INTO xiaomi_account (id, uid, region) VALUES (1, 'uid', 'us');
              INSERT INTO xiaomi_hub (id, virtual_did, private_key_pem, certificate_pem)
              VALUES (1, '1', 'broken-key', 'broken-certificate');",

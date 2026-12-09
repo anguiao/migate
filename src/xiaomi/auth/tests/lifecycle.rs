@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn local_status_distinguishes_missing_invalid_and_repaired_certificates() {
@@ -51,9 +53,8 @@ fn corrupt_credentials_block_login_and_check_but_logout_does_not_load() {
         let store = Store::open(dir.path()).unwrap();
         let record = valid_record("uid", "access", NOW + 500, NOW + 1_000_000);
         store.xiaomi().fixture_replace(&record).unwrap();
-        Connection::open(store.path())
-            .unwrap()
-            .execute_batch(corruption)
+        open_database(store.path())
+            .batch_execute(corruption)
             .unwrap();
         let (auth, requests) = service(&store, vec![]);
         assert!(matches!(
@@ -79,9 +80,8 @@ fn certificate_binding_failures_do_not_remove_the_account() {
         let store = Store::open(dir.path()).unwrap();
         let record = valid_record("uid", "access", NOW + 500, NOW + 1_000_000);
         store.xiaomi().fixture_replace(&record).unwrap();
-        Connection::open(store.path())
-            .unwrap()
-            .execute_batch(corruption)
+        open_database(store.path())
+            .batch_execute(corruption)
             .unwrap();
         let (auth, _) = service(&store, vec![]);
         let report = auth.local_status().unwrap();

@@ -1,6 +1,7 @@
 //! Configuration persistence through the private codec and real transaction.
 //! Historical endpoint reservations are independent from current native facts.
 
+use super::database::{configuration_json, open_database, overwrite_configuration_json};
 pub(super) use crate::configuration::tests::support::{fixture, native, next, scope};
 use crate::xiaomi::capability::tests::source::SourceFixture;
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
     storage::Store,
     xiaomi::capability::parse_device_for_model,
 };
-use rusqlite::Connection;
+use diesel::connection::SimpleConnection;
 use serde_json::{Value, json};
 
 mod lighting;
@@ -93,24 +94,11 @@ pub(super) fn load(store: &Store) -> CommittedConfiguration {
 }
 
 pub(super) fn raw(store: &Store) -> String {
-    store
-        .connection()
-        .query_row(
-            "SELECT json FROM bridge_configuration WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
+    configuration_json(&mut store.connection())
 }
 
 pub(super) fn corrupt(store: &Store, value: &Value) {
-    store
-        .connection()
-        .execute(
-            "UPDATE bridge_configuration SET json=?1 WHERE id=1",
-            [value.to_string()],
-        )
-        .unwrap();
+    overwrite_configuration_json(&mut store.connection(), value.to_string());
 }
 
 pub(super) fn seed(store: &Store, devices: Vec<SourceFixture>) -> CommittedConfiguration {
@@ -174,30 +162,24 @@ fn late_write_failure_preserves_configuration_and_revocations() {
         .devices()
         .record_revocations(std::slice::from_ref(&revocation))
         .unwrap();
-    let db = Connection::open(store.path()).unwrap();
-    db.execute_batch("CREATE TRIGGER reject_clear AFTER DELETE ON publication_revocation BEGIN SELECT RAISE(ABORT, 'private details'); END;").unwrap();
+    let mut db = open_database(store.path());
+    db.batch_execute("CREATE TRIGGER reject_clear AFTER DELETE ON publication_revocation BEGIN SELECT RAISE(ABORT, 'private details'); END;").unwrap();
     let mut changed = original.clone();
     changed.devices[0].label = "Must roll back".into();
     let error = store
         .devices()
         .commit_configuration(&changed, std::slice::from_ref(&revocation.key))
         .unwrap_err();
-    let source = error
-        .source()
-        .unwrap()
-        .downcast_ref::<rusqlite::Error>()
-        .unwrap();
-    let rusqlite::Error::SqliteFailure(code, _) = source else {
-        panic!("expected trigger failure: {source}");
-    };
-    assert_eq!(code.extended_code, rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER);
+    let source = error.source().unwrap();
+    assert_eq!(source.to_string(), "SQLite statement failed");
+    assert!(source.source().is_none());
     assert!(!format!("{error:?} {error}").contains("private details"));
     assert_eq!(load(&store), original);
     assert_eq!(
         store.devices().load_revocations().unwrap(),
         std::slice::from_ref(&revocation)
     );
-    db.execute_batch("DROP TRIGGER reject_clear;").unwrap();
+    db.batch_execute("DROP TRIGGER reject_clear;").unwrap();
     store
         .devices()
         .commit_configuration(&changed, &[revocation.key])
@@ -292,12 +274,12 @@ fn failed_configuration_write_does_not_allocate_endpoints() {
     let before = load(&store);
     let multi = fixture("multi", "cuco.plug.cp7pd", MULTI);
     let planned = next(&before, scope("account", "home"), vec![multi.clone()]).configuration;
-    store.connection().execute_batch("CREATE TRIGGER reject_configuration AFTER UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'secret'); END;").unwrap();
+    store.connection().batch_execute("CREATE TRIGGER reject_configuration AFTER UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'secret'); END;").unwrap();
     assert!(store.devices().commit_configuration(&planned, &[]).is_err());
     assert_eq!(load(&store), before);
     store
         .connection()
-        .execute_batch("DROP TRIGGER reject_configuration;")
+        .batch_execute("DROP TRIGGER reject_configuration;")
         .unwrap();
     let retry = next(&load(&store), scope("account", "home"), vec![multi]).configuration;
     assert_eq!(retry.devices[0].endpoint, 2);
@@ -408,7 +390,7 @@ fn confirmed_relations_and_historical_reservations_commit_as_one_configuration()
     let mut changed = planned.clone();
     changed.groups.clear();
     changed.devices[0].label = "Must not persist".into();
-    store.connection().execute_batch("CREATE TRIGGER reject_clear AFTER DELETE ON publication_revocation BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
+    store.connection().batch_execute("CREATE TRIGGER reject_clear AFTER DELETE ON publication_revocation BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
     assert!(
         store
             .devices()
@@ -478,7 +460,7 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
     let saved_json = raw(&store);
     store
         .connection()
-        .execute_batch(
+        .batch_execute(
             "CREATE TRIGGER reject_reconfirmation AFTER DELETE ON publication_revocation
          BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
         )
@@ -508,7 +490,7 @@ fn failed_subscription_reset_and_reconfirmation_preserve_the_entire_committed_vi
 
     store
         .connection()
-        .execute_batch("DROP TRIGGER reject_reconfirmation;")
+        .batch_execute("DROP TRIGGER reject_reconfirmation;")
         .unwrap();
     store
         .devices()

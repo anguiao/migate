@@ -3,6 +3,8 @@ use super::{
     *,
 };
 use crate::device::{LightTarget, Rgb, TemperatureInterval};
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn native_rgb_group_uses_member_temperature_interval_without_repair() {
@@ -115,10 +117,10 @@ fn failed_preparation_reuses_only_the_latest_member_temperature_shape() {
                 .latest_description = Some(cached.into());
         };
         set_range(3000, 6400);
-        let db = rusqlite::Connection::open(c.store.path()).unwrap();
+        let mut db = open_database(c.store.path());
         let subscription_key = rs_matter::persist::PERSISTENT_SUBSCRIPTIONS_START;
         c.store.matter().put(subscription_key, &[1, 2, 3]).unwrap();
-        db.execute_batch(
+        db.batch_execute(
             "CREATE TRIGGER fail_config BEFORE UPDATE ON bridge_configuration
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
@@ -145,7 +147,7 @@ fn failed_preparation_reuses_only_the_latest_member_temperature_shape() {
         let latest = c
             .publication
             .prepare(c.publication.plan().unwrap().unwrap());
-        db.execute_batch("DROP TRIGGER fail_config").unwrap();
+        db.batch_execute("DROP TRIGGER fail_config").unwrap();
         c.publication.stop_actions();
         c.publication.apply(latest).unwrap();
         assert_eq!(

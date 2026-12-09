@@ -1,3 +1,5 @@
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 mod account;
 mod fabric;
 mod process;
@@ -558,13 +560,13 @@ fn terminal_mapping_restarts_the_running_matter_instance_once() {
                 let before = PublishedRelayModel::new(&app, &store);
                 before.check_relay_type(endpoint, false);
                 let original_id = before.unique_id(endpoint).await;
-                let database = rusqlite::Connection::open(store.path()).unwrap();
-                database.execute_batch("CREATE TRIGGER fail_mapping BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+                let mut database = open_database(store.path());
+                database.batch_execute("CREATE TRIGGER fail_mapping BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
                 sender.write_all(b"map-type panel relay:2 light\n").await.unwrap();
                 let mut response = String::new();
                 replies.read_line(&mut response).await.unwrap();
                 assert!(response.contains("Mapping failed"), "{response}");
-                database.execute_batch("DROP TRIGGER fail_mapping").unwrap();
+                database.batch_execute("DROP TRIGGER fail_mapping").unwrap();
                 assert!(!app.pending());
                 assert!(app.plan().unwrap().is_none());
                 assert_eq!(starts.get(), 1);
@@ -653,9 +655,8 @@ fn withdrawal_while_startup_waits_is_excluded_when_configuration_save_fails() {
                 let source = AppSource::new(&store, Some(outlet()));
                 source.confirm_all();
                 let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
-                rusqlite::Connection::open(store.path())
-                    .unwrap()
-                    .execute_batch(
+                open_database(store.path())
+                    .batch_execute(
                         "CREATE TRIGGER fail_withdrawal BEFORE UPDATE ON bridge_configuration
                          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
                     )

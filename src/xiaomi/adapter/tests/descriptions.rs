@@ -1,6 +1,8 @@
 use super::*;
 use crate::device::NumericRange;
+use crate::storage::tests::database::open_database;
 use crate::xiaomi::capability::PropertyBinding;
+use diesel::connection::SimpleConnection;
 
 const POWER: PropertyBinding = PropertyBinding { siid: 2, piid: 1 };
 const BRIGHTNESS: PropertyBinding = PropertyBinding { siid: 2, piid: 2 };
@@ -406,7 +408,7 @@ fn publication_database_failure_keeps_the_complete_cached_configuration() {
     let store = rig.store.clone();
     let before = store.devices().load_configuration().unwrap();
     rig.cloud.lock().unwrap().members = vec!["one".into(), "multi".into()];
-    rusqlite::Connection::open(store.path()).unwrap().execute_batch("CREATE TRIGGER fail_multi BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT,'publication failed'); END;").unwrap();
+    open_database(store.path()).batch_execute("CREATE TRIGGER fail_multi BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT,'publication failed'); END;").unwrap();
     block_on(rig.run(|c| async move {
         c.announce();
         let control = &c;

@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 use std::{
     future::Future,
     path::PathBuf,
@@ -385,8 +387,8 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
 
             // A failed save keeps the whole committed configuration and only
             // records the retryable failure.
-            let db = rusqlite::Connection::open(store.path()).unwrap();
-            db.execute_batch(
+            let mut db = open_database(store.path());
+            db.batch_execute(
                 "CREATE TRIGGER fail_identity BEFORE UPDATE ON bridge_configuration
                  BEGIN SELECT RAISE(ABORT, 'injected'); END;",
             )

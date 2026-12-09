@@ -1,3 +1,11 @@
+use super::database::open_database;
+use diesel::{
+    prelude::*,
+    result::QueryResult,
+    sql_query,
+    sql_types::{BigInt, Bool, Nullable, Text},
+    sqlite::SqliteConnection,
+};
 use migate::{
     storage::{
         AccountRecovery, HaAuthorization, HaClient, RecoveryStop, TokenSet, XiaomiRecord,
@@ -8,7 +16,6 @@ use migate::{
         mijia::MijiaSession,
     },
 };
-use rusqlite::{Connection, params};
 
 pub fn record() -> XiaomiRecord {
     XiaomiRecord {
@@ -52,37 +59,70 @@ pub fn record() -> XiaomiRecord {
 
 /// Seed a fresh process-test database without exposing unconditional writes in the library.
 pub fn seed(store: &XiaomiStore, record: &XiaomiRecord) {
-    let mut db = Connection::open(store.path()).unwrap();
-    let tx = db.transaction().unwrap();
-    tx.execute(
-        "INSERT INTO xiaomi_account (id, uid, region) VALUES (1, ?1, ?2)",
-        (&record.uid, &record.region),
-    )
-    .unwrap();
+    open_database(store.path())
+        .transaction(|db| write_record(db, record))
+        .unwrap();
+}
+
+fn write_record(db: &mut SqliteConnection, record: &XiaomiRecord) -> QueryResult<()> {
+    sql_query("INSERT INTO xiaomi_account (id, uid, region) VALUES (1, ?, ?)")
+        .bind::<Text, _>(&record.uid)
+        .bind::<Text, _>(&record.region)
+        .execute(db)?;
     let recovery = &record.recovery;
     let credentials = &recovery.credentials;
     let stop = recovery.stop.map(|stop| match stop {
         RecoveryStop::Rejected => "rejected",
         RecoveryStop::VerificationRequired => "verification_required",
     });
-    tx.execute("INSERT INTO xiaomi_account_recovery (id, user_id, c_user_id, pass_token, device_id, user_agent, stopped) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
-        params![credentials.user_id(), credentials.c_user_id(), credentials.pass_token(), credentials.identity().device_id(), credentials.identity().user_agent(), stop]).unwrap();
-    let session = &record.mijia;
-    tx.execute("INSERT INTO xiaomi_mijia_session (id, user_id, service_token, ssecurity, user_agent) VALUES (1, ?1, ?2, ?3, ?4)",
-        params![session.user_id(), session.service_token(), session.ssecurity(), session.user_agent()]).unwrap();
-    let ha = &record.ha;
-    tx.execute(
-        "INSERT INTO xiaomi_ha_client (id, client_uuid, stopped) VALUES (1, ?1, ?2)",
-        (&ha.client_uuid, ha.stopped),
+    sql_query(
+        "INSERT INTO xiaomi_account_recovery
+         (id, user_id, c_user_id, pass_token, device_id, user_agent, stopped)
+         VALUES (1, ?, ?, ?, ?, ?, ?)",
     )
-    .unwrap();
+    .bind::<Text, _>(credentials.user_id())
+    .bind::<Text, _>(credentials.c_user_id())
+    .bind::<Text, _>(credentials.pass_token())
+    .bind::<Text, _>(credentials.identity().device_id())
+    .bind::<Text, _>(credentials.identity().user_agent())
+    .bind::<Nullable<Text>, _>(stop)
+    .execute(db)?;
+    let session = &record.mijia;
+    sql_query(
+        "INSERT INTO xiaomi_mijia_session (id, user_id, service_token, ssecurity, user_agent)
+         VALUES (1, ?, ?, ?, ?)",
+    )
+    .bind::<Text, _>(session.user_id())
+    .bind::<Text, _>(session.service_token())
+    .bind::<Text, _>(session.ssecurity())
+    .bind::<Text, _>(session.user_agent())
+    .execute(db)?;
+    let ha = &record.ha;
+    sql_query("INSERT INTO xiaomi_ha_client (id, client_uuid, stopped) VALUES (1, ?, ?)")
+        .bind::<Text, _>(&ha.client_uuid)
+        .bind::<Bool, _>(ha.stopped)
+        .execute(db)?;
     let authorization = &ha.authorization;
     let tokens = &authorization.tokens;
-    tx.execute("INSERT INTO xiaomi_ha_oauth (id, redirect_uri, access_token, refresh_token, expires_at, refresh_at) VALUES (1, ?1, ?2, ?3, ?4, ?5)",
-        params![authorization.redirect_uri, tokens.access_token, tokens.refresh_token, tokens.expires_at, tokens.refresh_at]).unwrap();
+    sql_query(
+        "INSERT INTO xiaomi_ha_oauth (id, redirect_uri, access_token, refresh_token, expires_at, refresh_at)
+         VALUES (1, ?, ?, ?, ?, ?)",
+    )
+    .bind::<Text, _>(&authorization.redirect_uri)
+    .bind::<Text, _>(&tokens.access_token)
+    .bind::<Text, _>(&tokens.refresh_token)
+    .bind::<BigInt, _>(tokens.expires_at)
+    .bind::<BigInt, _>(tokens.refresh_at)
+    .execute(db)?;
     if let Some(hub) = &record.hub {
-        tx.execute("INSERT INTO xiaomi_hub (id, virtual_did, private_key_pem, certificate_pem) VALUES (1, ?1, ?2, ?3)",
-            (&hub.virtual_did, &hub.private_key_pem, &hub.certificate_pem)).unwrap();
+        sql_query(
+            "INSERT INTO xiaomi_hub (id, virtual_did, private_key_pem, certificate_pem)
+             VALUES (1, ?, ?, ?)",
+        )
+        .bind::<Text, _>(&hub.virtual_did)
+        .bind::<Text, _>(&hub.private_key_pem)
+        .bind::<Nullable<Text>, _>(hub.certificate_pem.as_deref())
+        .execute(db)?;
     }
-    tx.commit().unwrap();
+    Ok(())
 }

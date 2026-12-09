@@ -1,4 +1,5 @@
 use super::support::saved_relay;
+use crate::storage::tests::database::open_database;
 use crate::{
     app::App,
     configuration::RelayType,
@@ -7,6 +8,7 @@ use crate::{
     storage::{Store, tests::fixtures},
     xiaomi::adapter::tests::app_source::AppSource,
 };
+use diesel::connection::SimpleConnection;
 use futures_lite::future::{block_on, poll_once};
 use std::rc::Rc;
 
@@ -73,8 +75,8 @@ fn terminal_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_
         let terminal = crate::terminal::bridge::Context::committed(app.clone(), &status);
         let query =
             |command: &'static str| async { terminal.handle_line(command).await.unwrap().unwrap() };
-        let database = rusqlite::Connection::open(store.path()).unwrap();
-        database.execute_batch("CREATE TRIGGER fail_mapping BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        let mut database = open_database(store.path());
+        database.batch_execute("CREATE TRIGGER fail_mapping BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
         let before = app.current();
         let committed = app.committed.listen();
         let changed = app.listen();
@@ -109,7 +111,7 @@ fn terminal_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_
         source.allow("panel");
         source.describe(super::outlet());
         let plan = app.plan().unwrap().unwrap();
-        database.execute_batch("DROP TRIGGER fail_mapping").unwrap();
+        database.batch_execute("DROP TRIGGER fail_mapping").unwrap();
         app.apply(app.prepare(plan)).unwrap();
         source.confirm_all();
         assert!(
@@ -215,7 +217,7 @@ fn mapping_rebuild_keeps_late_subscriptions_and_commits_new_source_facts() {
     source.confirm_all();
     let app = App::open(source.handle.clone(), store.clone());
     let subscription = crate::matter::subscription_keys().start;
-    let database = rusqlite::Connection::open(store.path()).unwrap();
+    let mut database = open_database(store.path());
 
     store
         .matter()
@@ -235,7 +237,7 @@ fn mapping_rebuild_keeps_late_subscriptions_and_commits_new_source_facts() {
         .put(subscription, b"late subscription")
         .unwrap();
     database
-        .execute_batch(
+        .batch_execute(
             "CREATE TRIGGER reject_rewrite BEFORE UPDATE ON bridge_configuration
          BEGIN SELECT RAISE(ABORT, 'already committed'); END;",
         )
@@ -250,7 +252,7 @@ fn mapping_rebuild_keeps_late_subscriptions_and_commits_new_source_facts() {
     );
     assert!(app.plan().unwrap().is_none());
     database
-        .execute_batch("DROP TRIGGER reject_rewrite")
+        .batch_execute("DROP TRIGGER reject_rewrite")
         .unwrap();
 
     assert!(app.map_relay_type(key, RelayType::Switch).unwrap());
@@ -303,8 +305,8 @@ fn a_pending_mapping_cannot_carry_subscriptions_across_a_home_change() {
     source.scope(next_scope.clone());
     assert!(app.matter_configuration().entries.is_empty());
 
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    db.execute_batch(
+    let mut db = open_database(store.path());
+    db.batch_execute(
         "CREATE TRIGGER fail_scope AFTER UPDATE ON bridge_configuration
         BEGIN SELECT RAISE(ABORT, 'injected'); END;",
     )
@@ -314,7 +316,7 @@ fn a_pending_mapping_cannot_carry_subscriptions_across_a_home_change() {
     assert_eq!(store.devices().load_configuration().unwrap(), mapped);
     assert!(store.matter().contains(subscription).unwrap());
     assert!(app.matter_configuration().entries.is_empty());
-    db.execute_batch("DROP TRIGGER fail_scope").unwrap();
+    db.batch_execute("DROP TRIGGER fail_scope").unwrap();
     let plan = app.plan().unwrap().unwrap();
     app.apply(app.prepare(plan)).unwrap();
     assert_eq!(

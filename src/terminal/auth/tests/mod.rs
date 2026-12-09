@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::tests::database::open_database;
 use crate::{
     config::AuthCommand,
     storage::{Store, tests::XiaomiTestFixture},
@@ -11,11 +12,11 @@ use crate::{
     },
 };
 use async_io::{Async, Timer};
+use diesel::connection::SimpleConnection;
 use futures_lite::{
     future::{self, block_on},
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
 };
-use rusqlite::Connection;
 use std::{
     cell::Cell,
     future::Future,
@@ -277,7 +278,7 @@ fn terminal_identifies_failed_credential_commit_and_shows_old_status() {
     let store = Store::open(dir.path()).unwrap();
     let previous = previous_record();
     store.xiaomi().fixture_replace(&previous).unwrap();
-    Connection::open(store.path()).unwrap().execute_batch(
+    open_database(store.path()).batch_execute(
         "CREATE TRIGGER fail_login BEFORE INSERT ON xiaomi_mijia_session BEGIN SELECT RAISE(ABORT, 'test failure'); END;"
     ).unwrap();
     let peers = make_peers(&store, Failure::None);
@@ -467,8 +468,8 @@ fn online_logout_keeps_a_failed_transaction_and_waits_for_stop_after_commit() {
     store.xiaomi().fixture_replace(&previous).unwrap();
     let auth = AuthService::new(store.xiaomi(), CloudClient::new().unwrap()).unwrap();
     let online = OnlineAuth::new(&auth, Path::new("migate"), directory.path());
-    let db = Connection::open(store.path()).unwrap();
-    db.execute_batch("CREATE TRIGGER fail_logout BEFORE DELETE ON xiaomi_account BEGIN SELECT RAISE(ABORT, 'test cleanup failure'); END;").unwrap();
+    let mut db = open_database(store.path());
+    db.batch_execute("CREATE TRIGGER fail_logout BEFORE DELETE ON xiaomi_account BEGIN SELECT RAISE(ABORT, 'test cleanup failure'); END;").unwrap();
     let session = Session::default();
     let mut output = Vec::new();
     let ok = block_on(online.execute(
@@ -486,7 +487,7 @@ fn online_logout_keeps_a_failed_transaction_and_waits_for_stop_after_commit() {
             .contains("Failed to delete Xiaomi credentials")
     );
     assert_eq!(store.xiaomi().load().unwrap(), Some(previous));
-    db.execute_batch("DROP TRIGGER fail_logout;").unwrap();
+    db.batch_execute("DROP TRIGGER fail_logout;").unwrap();
 
     let (stopped, wait_for_stop) = flume::bounded(1);
     let mut output = Vec::new();

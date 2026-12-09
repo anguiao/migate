@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 use futures_lite::future::poll_once;
 
 #[test]
@@ -280,9 +282,9 @@ fn certificate_storage_failures_do_not_publish_unsaved_identity_or_certificate()
         }
         store.xiaomi().fixture_replace(&original).unwrap();
         let generation = store.xiaomi().snapshot().unwrap().ha_generation().unwrap();
-        let db = Connection::open(store.path()).unwrap();
+        let mut db = open_database(store.path());
         let operation = if fail_identity { "INSERT" } else { "UPDATE" };
-        db.execute_batch(&format!("CREATE TRIGGER fail_hub BEFORE {operation} ON xiaomi_hub BEGIN SELECT RAISE(ABORT, 'injected'); END;")).unwrap();
+        db.batch_execute(&format!("CREATE TRIGGER fail_hub BEFORE {operation} ON xiaomi_hub BEGIN SELECT RAISE(ABORT, 'injected'); END;")).unwrap();
         let (base, requests) = dynamic_mock_server(1, certificate_response);
         let auth = AuthService::new(
             store.xiaomi(),

@@ -10,13 +10,16 @@ use super::{
     xiaomi::XiaomiStore,
 };
 use crate::xiaomi::auth::HaRefreshes;
-use rusqlite::Connection;
+use diesel::{
+    connection::SimpleConnection, prelude::*, result::QueryResult, sqlite::SqliteConnection,
+};
 use std::{
-    cell::RefCell,
+    cell::{RefCell, RefMut},
     fs,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     rc::Rc,
 };
+use url::Url;
 
 /// Application storage. Clones share one connection on the local executor.
 #[derive(Clone)]
@@ -26,7 +29,7 @@ pub struct Store {
 
 struct Inner {
     path: PathBuf,
-    connection: Connection,
+    connection: RefCell<SqliteConnection>,
     xiaomi: RefCell<Option<super::xiaomi::CredentialSnapshot>>,
     ha_refreshes: HaRefreshes,
 }
@@ -50,18 +53,28 @@ impl Store {
             require_empty_directory(directory)?;
         }
 
-        let mut connection = Connection::open(&path)
-            .map_err(|e| StorageError::database(&path, "open database", e))?;
+        let absolute = path::absolute(&path)
+            .map_err(|error| StorageError::new(&path, "resolve database path", error))?;
+        let url = Url::from_file_path(absolute)
+            .map_err(|()| StorageError::new(&path, "open database", "invalid SQLite file path"))?;
+        let mut connection = SqliteConnection::establish(url.as_str())
+            .map_err(|_| StorageError::new(&path, "open database", "SQLite connection failed"))?;
+        connection
+            .batch_execute("PRAGMA busy_timeout = 5000;")
+            .map_err(|error| StorageError::database(&path, "configure database timeout", error))?;
         if !new {
             // Reject unsupported or damaged databases before changing
             // permissions, the journal mode or any other file state.
-            schema::validate(&connection)
-                .map_err(|error| StorageError::new(&path, "validate database schema", error))?;
+            schema::validate(&mut connection, &path)?;
         }
         prepare_directory(directory)?;
         private_permissions(&path, 0o600)?;
         connection
-            .execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = EXTRA;")
+            .batch_execute(
+                "PRAGMA foreign_keys = ON;
+                 PRAGMA journal_mode = DELETE;
+                 PRAGMA synchronous = EXTRA;",
+            )
             .map_err(|e| StorageError::database(&path, "configure database", e))?;
         if new {
             initialize(&mut connection)
@@ -70,7 +83,7 @@ impl Store {
         Ok(Self {
             inner: Rc::new(Inner {
                 path,
-                connection,
+                connection: RefCell::new(connection),
                 xiaomi: RefCell::new(None),
                 ha_refreshes: HaRefreshes::default(),
             }),
@@ -82,7 +95,7 @@ impl Store {
     }
 
     pub fn load_identity(&self) -> Result<Identity, StorageError> {
-        identity::load(&self.inner.connection).map_err(|e| self.database_error("load identity", e))
+        identity::load(&mut self.connection()).map_err(|e| self.database_error("load identity", e))
     }
 
     pub fn matter(&self) -> MatterStore {
@@ -101,8 +114,8 @@ impl Store {
         DeviceStore::new(self.clone())
     }
 
-    pub(super) fn connection(&self) -> &Connection {
-        &self.inner.connection
+    pub(super) fn connection(&self) -> RefMut<'_, SqliteConnection> {
+        self.inner.connection.borrow_mut()
     }
 
     pub(super) fn xiaomi_state(&self) -> &RefCell<Option<super::xiaomi::CredentialSnapshot>> {
@@ -116,7 +129,7 @@ impl Store {
     pub(super) fn database_error(
         &self,
         operation: impl Into<String>,
-        error: rusqlite::Error,
+        error: diesel::result::Error,
     ) -> StorageError {
         StorageError::database(self.path(), operation, error)
     }
@@ -149,9 +162,9 @@ fn require_empty_directory(directory: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn initialize(connection: &mut Connection) -> rusqlite::Result<()> {
-    let transaction = connection.transaction()?;
-    transaction.execute_batch(schema::SCHEMA)?;
-    identity::insert(&transaction)?;
-    transaction.commit()
+fn initialize(connection: &mut SqliteConnection) -> QueryResult<()> {
+    connection.transaction(|connection| {
+        connection.batch_execute(schema::SCHEMA)?;
+        identity::insert(connection)
+    })
 }

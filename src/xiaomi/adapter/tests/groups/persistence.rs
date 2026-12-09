@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn failed_revocation_persistence_stops_the_source_after_closing_control() {
@@ -20,8 +22,8 @@ fn failed_revocation_persistence_stops_the_source_after_closing_control() {
         let group = DeviceKey::new("xiaomi", "group-1");
         until(|| c.publication.current().published_device(&group).is_some()).await;
         let physical = c.publication.current().published_device(&group).unwrap();
-        let db = rusqlite::Connection::open(c.store.path()).unwrap();
-        db.execute_batch(
+        let mut db = open_database(c.store.path());
+        db.batch_execute(
             "CREATE TRIGGER fail_revocation BEFORE INSERT ON publication_revocation
              BEGIN SELECT RAISE(ABORT, 'injected revocation failure'); END;",
         )
@@ -128,8 +130,8 @@ fn revoked_native_group_stays_reserved_and_startup_recovery_skips_it() {
 
         // The real complete-catalog deletion closes the retained authority and
         // writes its tombstone while the identity update keeps failing.
-        let db = rusqlite::Connection::open(store.path()).unwrap();
-        db.execute_batch(
+        let mut db = open_database(store.path());
+        db.batch_execute(
             "CREATE TRIGGER fail_identity BEFORE UPDATE ON bridge_configuration
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
@@ -197,8 +199,8 @@ fn revoked_native_group_stays_reserved_and_startup_recovery_skips_it() {
         // returns with unknown state and the identity stays reserved. The
         // whole recovery stays synchronous so the running applier cannot
         // interleave.
-        let db = rusqlite::Connection::open(store.path()).unwrap();
-        db.execute_batch("DROP TRIGGER fail_identity;").unwrap();
+        let mut db = open_database(store.path());
+        db.batch_execute("DROP TRIGGER fail_identity;").unwrap();
         let restored = c.reopen_adapter().0;
         {
             let live = restored.context.directory.borrow();

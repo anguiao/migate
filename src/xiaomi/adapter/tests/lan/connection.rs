@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 fn retired_queued_lan_task_does_not_probe(recovery: bool, retire_work: bool) {
     use crate::xiaomi::lan::{Client, Failure, RequestError, SendStage};
@@ -672,9 +674,9 @@ fn failed_lan_credential_removal_still_retires_native_authority() {
         },
         async {
             until(|| context.direct_candidate(did).is_ok()).await;
-            let database = rusqlite::Connection::open(rig.store.path()).unwrap();
+            let mut database = open_database(rig.store.path());
             database
-                .execute_batch(
+                .batch_execute(
                     "CREATE TRIGGER reject_lan_removal BEFORE DELETE ON xiaomi_lan
                  BEGIN SELECT RAISE(ABORT, 'injected'); END;",
                 )

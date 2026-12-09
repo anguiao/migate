@@ -1,5 +1,7 @@
 use super::*;
+use crate::storage::tests::database::open_database;
 use crate::storage::tests::fixtures::identity;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn equivalent_startup_recomputation_keeps_versions_and_uses_no_network() {
@@ -433,8 +435,8 @@ fn failed_startup_recomputation_keeps_committed_bindings_and_revocation_overlay(
             .native
             .is_none()
     );
-    let db = rusqlite::Connection::open(rig.store.path()).unwrap();
-    db.execute_batch("CREATE TRIGGER fail_startup BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+    let mut db = open_database(rig.store.path());
+    db.batch_execute("CREATE TRIGGER fail_startup BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
     let prepared = app.prepare(plan);
     assert!(app.apply(prepared).is_err());
     assert_eq!(rig.store.devices().load_configuration().unwrap(), before);
@@ -448,7 +450,7 @@ fn failed_startup_recomputation_keeps_committed_bindings_and_revocation_overlay(
     );
     assert!(app.failure().is_some());
     assert!(rig.cloud.lock().unwrap().instance_reads.is_empty());
-    db.execute_batch("DROP TRIGGER fail_startup").unwrap();
+    db.batch_execute("DROP TRIGGER fail_startup").unwrap();
     let prepared = app.prepare(app.plan().unwrap().unwrap());
     app.apply(prepared).unwrap();
     assert!(
@@ -703,14 +705,14 @@ fn invalid_certificate_keeps_account_and_topology_while_corrupt_topology_fails()
         let client = source.cloud.clone();
         drop(source);
         drop(store);
-        let database = rusqlite::Connection::open(directory.path().join("state.db")).unwrap();
+        let mut database = open_database(directory.path().join("state.db"));
         if corrupt_credentials {
             database
-                .execute("UPDATE xiaomi_hub SET certificate_pem='broken'", [])
+                .batch_execute("UPDATE xiaomi_hub SET certificate_pem='broken'")
                 .unwrap();
         } else {
             database
-                .execute("UPDATE bridge_configuration SET json=json_set(json, '$.devices[0].native.functions', json('[]'))", [])
+                .batch_execute("UPDATE bridge_configuration SET json=json_set(json, '$.devices[0].native.functions', json('[]'))")
                 .unwrap();
         }
         drop(database);

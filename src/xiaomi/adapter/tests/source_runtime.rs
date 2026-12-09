@@ -1,6 +1,8 @@
 use super::*;
 use crate::device::TemperatureInterval;
+use crate::storage::tests::database::open_database;
 use crate::xiaomi::capability::PropertyBinding;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
@@ -40,8 +42,8 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
         })
         .into_iter()
         .collect();
-    let db = rusqlite::Connection::open(rig.store.path()).unwrap();
-    db.execute_batch(
+    let mut db = open_database(rig.store.path());
+    db.batch_execute(
         "CREATE TRIGGER block_withdrawal BEFORE UPDATE ON bridge_configuration
         BEGIN SELECT RAISE(ABORT, 'injected'); END;",
     )
@@ -91,7 +93,7 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
         assert!(context.directory.borrow().devices["one"].work.is_none());
     }
 
-    db.execute_batch("DROP TRIGGER block_withdrawal").unwrap();
+    db.batch_execute("DROP TRIGGER block_withdrawal").unwrap();
     context
         .directory
         .borrow_mut()

@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn readmitted_group_waits_for_its_new_native_description() {
@@ -6,8 +8,8 @@ fn readmitted_group_waits_for_its_new_native_description() {
     block_on(rig.run(|c| async move {
         super::super::support::repair_ready(&c).await;
         let key = DeviceKey::new("xiaomi", "group-1");
-        let db = rusqlite::Connection::open(c.store.path()).unwrap();
-        db.execute_batch(
+        let mut db = open_database(c.store.path());
+        db.batch_execute(
             "CREATE TRIGGER block_withdrawal BEFORE UPDATE ON bridge_configuration
             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
@@ -42,7 +44,7 @@ fn readmitted_group_waits_for_its_new_native_description() {
                     .all(|line| line.contains("): pending (")),
             "{list}"
         );
-        db.execute_batch("DROP TRIGGER block_withdrawal").unwrap();
+        db.batch_execute("DROP TRIGGER block_withdrawal").unwrap();
         let plan = c.publication.plan().unwrap().unwrap();
         assert!(plan.clear_revocations.is_empty());
         c.publication.apply(c.publication.prepare(plan)).unwrap();
@@ -214,8 +216,8 @@ fn native_group_publication_preserves_complete_configuration_on_storage_failure(
         assert!(!old.derive().published.contains(&member), "a member of a published group must be hidden");
         assert!(c.publication.current().published_device(&member).is_none());
 
-        let db = rusqlite::Connection::open(c.store.path()).unwrap();
-        db.execute_batch("CREATE TRIGGER fail_configuration BEFORE UPDATE ON bridge_configuration WHEN NEW.json LIKE '%member-new%' BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        let mut db = open_database(c.store.path());
+        db.batch_execute("CREATE TRIGGER fail_configuration BEFORE UPDATE ON bridge_configuration WHEN NEW.json LIKE '%member-new%' BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
         // A newly confirmed member changes the candidate relation; the serving
         // source, identity and repair inputs must remain on the old full view.
         {

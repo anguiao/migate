@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn home_relay_uses_current_hub_access_before_cloud_directory_recovers() {
@@ -133,8 +135,8 @@ fn source_to_matter_relays_keep_identity_and_reject_stale_home_commands() {
             until(|| peer.count("rpcReq", "one", 3) == 2).await;
             let mut queued = Box::pin(model.invoke(ep3, 0));
             assert!(poll_once(queued.as_mut()).await.is_none());
-            let database = rusqlite::Connection::open(control.store.path()).unwrap();
-            database.execute_batch("CREATE TRIGGER fail_relay_save BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+            let mut database = open_database(control.store.path());
+            database.batch_execute("CREATE TRIGGER fail_relay_save BEFORE UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
             assert!(model.write_label(ep3, "Unsaved").await.is_err());
             assert_eq!(model.label(ep3).await, "Middle relay");
             peer.notify_value("one", binding(3, 2), json!(1), false);
@@ -148,7 +150,7 @@ fn source_to_matter_relays_keep_identity_and_reject_stale_home_commands() {
             assert!(queued.await.is_err());
             assert!(model.invoke(ep3, 0).await.is_err());
             assert_eq!(peer.count("rpcReq", "one", 3), 2);
-            database.execute_batch("DROP TRIGGER fail_relay_save").unwrap();
+            database.batch_execute("DROP TRIGGER fail_relay_save").unwrap();
             let plan = control.publication.plan().unwrap().unwrap();
             control.publication.apply(control.publication.prepare(plan)).unwrap();
             assert_eq!(control.publication.matter_configuration().entries.len(), 2);

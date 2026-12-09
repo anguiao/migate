@@ -3,6 +3,8 @@ use super::{
     Advertisement, AppSource, BridgeOptions, Management, Rc, StartupGate, Store, WaitingDeadline,
     block_on, future, outlet, status,
 };
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 fn on_matter_stack<F: std::future::Future<Output = ()>>(
     scenario: impl FnOnce() -> F + Send + 'static,
@@ -52,7 +54,7 @@ fn a_configuration_prepare_or_apply_failure_retries_the_same_pending_change() {
         let mut advertisement = Advertisement::new(0);
         let controller = async {
             gate_entered.await;
-            let db = rusqlite::Connection::open(store.path()).unwrap();
+            let mut db = open_database(store.path());
             for (label, inject, restore) in [
                 (
                     "Plan retry",
@@ -65,7 +67,7 @@ fn a_configuration_prepare_or_apply_failure_retries_the_same_pending_change() {
                     "DROP TRIGGER reject_save",
                 ),
             ] {
-                db.execute_batch(inject).unwrap();
+                db.batch_execute(inject).unwrap();
                 source.directory_name(outlet().key(), label);
                 let committed = app.committed.listen();
                 source.stage();
@@ -77,7 +79,7 @@ fn a_configuration_prepare_or_apply_failure_retries_the_same_pending_change() {
                     app.current().configuration.descriptions[0].name.as_deref(),
                     Some(label)
                 );
-                db.execute_batch(restore).unwrap();
+                db.batch_execute(restore).unwrap();
                 committed.await;
                 assert_eq!(
                     app.current().configuration.descriptions[0].name.as_deref(),
@@ -142,7 +144,7 @@ fn stop_error_and_rebuild_propagate_the_original_matter_callback_failure() {
                 future::pending(),
             ));
             assert!(future::poll_once(run.as_mut()).await.is_none());
-            rusqlite::Connection::open(store.path()).unwrap().execute_batch(
+            open_database(store.path()).batch_execute(
                 "CREATE TRIGGER reject_callback BEFORE INSERT ON blobs WHEN NEW.key = 42 BEGIN SELECT RAISE(ABORT, 'callback'); END",
             ).unwrap();
             bridge.write_test_blob(42).unwrap_err();

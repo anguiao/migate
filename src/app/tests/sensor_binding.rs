@@ -1,4 +1,5 @@
 use super::status;
+use crate::storage::tests::database::open_database;
 use crate::{
     app::App,
     device::{
@@ -9,6 +10,7 @@ use crate::{
     terminal::bridge::Context,
     xiaomi::{adapter::tests::app_source::AppSource, capability::tests::model_fixture::native_for},
 };
+use diesel::connection::SimpleConnection;
 use futures_lite::future::block_on;
 use std::rc::Rc;
 
@@ -281,7 +283,7 @@ fn validation_multiple_targets_and_failed_saves_preserve_existing_projections() 
         assert_eq!(store.devices().load_configuration().unwrap(), saved);
         source.allow("sensor2");
         // A failed write leaves the old relation live; repeated same-source binding is a no-op.
-        rusqlite::Connection::open(store.path()).unwrap().execute_batch(
+        open_database(store.path()).batch_execute(
             "CREATE TRIGGER reject_binding AFTER UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'injected binding failure'); END;"
         ).unwrap();
         let before = app.current();
@@ -415,7 +417,7 @@ fn replacing_a_temperature_source_restores_its_binding_on_readmission() {
                 .await
                 .contains("unbound")
         );
-        rusqlite::Connection::open(store.path()).unwrap().execute_batch(
+        open_database(store.path()).batch_execute(
             "CREATE TRIGGER reject_repeat AFTER UPDATE ON bridge_configuration BEGIN SELECT RAISE(ABORT, 'unexpected write'); END;"
         ).unwrap();
         assert!(
@@ -423,9 +425,8 @@ fn replacing_a_temperature_source_restores_its_binding_on_readmission() {
                 .await
                 .contains("already unbound")
         );
-        rusqlite::Connection::open(store.path())
-            .unwrap()
-            .execute_batch("DROP TRIGGER reject_repeat;")
+        open_database(store.path())
+            .batch_execute("DROP TRIGGER reject_repeat;")
             .unwrap();
         assert!(
             run(&terminal, "status ac")

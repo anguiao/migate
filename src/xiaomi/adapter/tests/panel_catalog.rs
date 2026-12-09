@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::tests::database::{configuration_json, open_database};
+use diesel::{prelude::*, sql_query, sql_types::Text};
 
 const PANEL: &str = "urn:miot-spec-v2:device:control-panel:0000A099:xiaomi-86v1:1";
 const SWITCH: &str = "urn:miot-spec-v2:device:switch:0000A003:zimi-dhkg05:1:0000C810";
@@ -24,15 +26,7 @@ fn alias(did: &str, parent: &str, siid: u32, name: &str) -> Value {
 }
 
 fn stored_json(store: &Store) -> Value {
-    let db = rusqlite::Connection::open(store.path()).unwrap();
-    let json: String = db
-        .query_row(
-            "SELECT json FROM bridge_configuration WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    serde_json::from_str(&json).unwrap()
+    serde_json::from_str(&configuration_json(&mut open_database(store.path()))).unwrap()
 }
 
 #[test]
@@ -258,8 +252,15 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
 #[test]
 fn cached_alias_never_restores_as_a_physical_device_even_when_catalog_is_offline() {
     let mut rig = Rig::new(true, &["panel", "left-alias", "other"]);
-    let db = rusqlite::Connection::open(rig.store.path()).unwrap();
-    db.execute("UPDATE bridge_configuration SET json=json_set(json, '$.split_devices', json(?1)) WHERE id=1", [json!([{"did":"left-alias","parent_did":"panel","siid":10,"name":"Left load"}]).to_string()]).unwrap();
+    let mut db = open_database(rig.store.path());
+    sql_query(
+        "UPDATE bridge_configuration SET json=json_set(json, '$.split_devices', json(?)) WHERE id=1",
+    )
+    .bind::<Text, _>(
+        json!([{"did":"left-alias","parent_did":"panel","siid":10,"name":"Left load"}]).to_string(),
+    )
+    .execute(&mut db)
+    .unwrap();
     drop(db);
     rig.cloud.lock().unwrap().catalog_status = 503;
     let (source, ready) = rig.reopen_adapter();

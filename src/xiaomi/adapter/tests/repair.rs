@@ -2,6 +2,8 @@ use super::*;
 use crate::device::{
     Capability, DeviceKey, LightDimension, LightMode, LightTarget, Power, Rgb, TemperatureInterval,
 };
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 async fn wait_for(predicate: impl FnMut() -> bool, what: &str) {
     let stall = async_io::Timer::after(Duration::from_secs(2));
@@ -537,8 +539,8 @@ fn repaired_group_downgrade_after_commit_and_failed_save_keeps_old_plan() {
         }
 
         // A failed save keeps the committed repair plan.
-        let db = rusqlite::Connection::open(c.store.path()).unwrap();
-        db.execute_batch(
+        let mut db = open_database(c.store.path());
+        db.batch_execute(
             "CREATE TRIGGER fail_config BEFORE UPDATE ON bridge_configuration
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
@@ -550,7 +552,7 @@ fn repaired_group_downgrade_after_commit_and_failed_save_keeps_old_plan() {
             "a failed commit must retain the old repair plan"
         );
         assert!(c.context.group_repair("group-1").is_some());
-        db.execute_batch("DROP TRIGGER fail_config").unwrap();
+        db.batch_execute("DROP TRIGGER fail_config").unwrap();
 
         // The successful complete commit persists the genuine new Native input
         // and installs the native fallback profile.

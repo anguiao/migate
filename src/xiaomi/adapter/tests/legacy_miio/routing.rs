@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 #[test]
 fn uncommitted_profile_does_not_replace_the_running_direct_source() {
@@ -34,8 +36,8 @@ fn uncommitted_profile_does_not_replace_the_running_direct_source() {
         assert!(control.context.legacy_mapping(did).is_some());
         let plan = control.publication.plan().unwrap().unwrap();
         assert_eq!(plan.operations[0].kind, OperationKind::ReplacedNative);
-        let db = rusqlite::Connection::open(control.store.path()).unwrap();
-        db.execute_batch(
+        let mut db = open_database(control.store.path());
+        db.batch_execute(
             "CREATE TRIGGER reject_profile_commit BEFORE UPDATE ON bridge_configuration
              BEGIN SELECT RAISE(ABORT, 'injected profile commit failure'); END;",
         )
@@ -57,7 +59,7 @@ fn uncommitted_profile_does_not_replace_the_running_direct_source() {
             request["method"] == "set_tar_temp" && request["params"] == json!([26])
         }));
 
-        db.execute_batch("DROP TRIGGER reject_profile_commit")
+        db.batch_execute("DROP TRIGGER reject_profile_commit")
             .unwrap();
         let plan = control.publication.plan().unwrap().unwrap();
         let prepared = control.publication.prepare(plan);

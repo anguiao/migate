@@ -1,5 +1,7 @@
 use super::*;
 use crate::matter::tests::support::PublishedLightModel;
+use crate::storage::tests::database::open_database;
+use diesel::connection::SimpleConnection;
 
 fn light_rig() -> Rig {
     let rig = Rig::light("xiaomi.light.ceil04");
@@ -424,8 +426,8 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
         let root_before = c.publication.current().configuration.root_version;
         let old_matter = PublishedLightModel::new(&c.publication, &c.store);
         let old_attributes = old_matter.read(endpoint).await;
-        let db = rusqlite::Connection::open(c.store.path()).unwrap();
-        db.execute_batch(
+        let mut db = open_database(c.store.path());
+        db.batch_execute(
             "CREATE TRIGGER fail_urn_commit BEFORE UPDATE ON bridge_configuration
              BEGIN SELECT RAISE(ABORT, 'injected URN commit failure'); END;",
         )
@@ -480,7 +482,7 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
                 .unwrap(),
             "one: command accepted"
         );
-        db.execute_batch("DROP TRIGGER fail_urn_commit").unwrap();
+        db.batch_execute("DROP TRIGGER fail_urn_commit").unwrap();
         c.context.request_sync();
         until(|| {
             c.publication

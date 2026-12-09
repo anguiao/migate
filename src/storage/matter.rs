@@ -1,5 +1,11 @@
-use super::{StorageError, Store};
-use rusqlite::OptionalExtension;
+use super::{StorageError, Store, row::Blob};
+use diesel::{
+    prelude::*,
+    result::QueryResult,
+    sql_query,
+    sql_types::{Binary, Bool, Integer},
+    sqlite::SqliteConnection,
+};
 use std::{ops::Range, path::Path};
 
 /// Raw Matter records. Their encoding and key allocation belong to the protocol stack.
@@ -18,12 +24,17 @@ impl MatterStore {
     }
 
     pub fn get(&self, key: u16) -> Result<Option<Vec<u8>>, StorageError> {
-        self.store
-            .connection()
-            .query_row("SELECT value FROM blobs WHERE key = ?1", [key], |row| {
-                row.get(0)
-            })
+        #[derive(QueryableByName)]
+        struct Record {
+            #[diesel(sql_type = Binary)]
+            value: Blob,
+        }
+
+        sql_query("SELECT value FROM blobs WHERE key = ?")
+            .bind::<Integer, _>(i32::from(key))
+            .get_result::<Record>(&mut *self.store.connection())
             .optional()
+            .map(|record| record.map(|record| record.value.0))
             .map_err(|e| {
                 self.store
                     .database_error(format!("read Matter data for key {key}"), e)
@@ -31,13 +42,16 @@ impl MatterStore {
     }
 
     pub fn contains(&self, key: u16) -> Result<bool, StorageError> {
-        self.store
-            .connection()
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM blobs WHERE key = ?1)",
-                [key],
-                |row| row.get(0),
-            )
+        #[derive(QueryableByName)]
+        struct Presence {
+            #[diesel(sql_type = Bool)]
+            present: bool,
+        }
+
+        sql_query("SELECT EXISTS(SELECT 1 FROM blobs WHERE key = ?) AS present")
+            .bind::<Integer, _>(i32::from(key))
+            .get_result::<Presence>(&mut *self.store.connection())
+            .map(|presence| presence.present)
             .map_err(|e| {
                 self.store
                     .database_error(format!("check Matter data for key {key}"), e)
@@ -45,24 +59,24 @@ impl MatterStore {
     }
 
     pub fn put(&self, key: u16, value: &[u8]) -> Result<(), StorageError> {
-        self.store
-            .connection()
-            .execute(
-                "INSERT INTO blobs (key, value) VALUES (?1, ?2)
+        sql_query(
+            "INSERT INTO blobs (key, value) VALUES (?, ?)
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                (key, value),
-            )
-            .map(|_| ())
-            .map_err(|e| {
-                self.store
-                    .database_error(format!("write Matter data for key {key}"), e)
-            })
+        )
+        .bind::<Integer, _>(i32::from(key))
+        .bind::<Binary, _>(value)
+        .execute(&mut *self.store.connection())
+        .map(|_| ())
+        .map_err(|e| {
+            self.store
+                .database_error(format!("write Matter data for key {key}"), e)
+        })
     }
 
     pub fn delete(&self, key: u16) -> Result<(), StorageError> {
-        self.store
-            .connection()
-            .execute("DELETE FROM blobs WHERE key = ?1", [key])
+        sql_query("DELETE FROM blobs WHERE key = ?")
+            .bind::<Integer, _>(i32::from(key))
+            .execute(&mut *self.store.connection())
             .map(|_| ())
             .map_err(|e| {
                 self.store
@@ -71,13 +85,10 @@ impl MatterStore {
     }
 }
 
-pub(super) fn delete_range(
-    connection: &rusqlite::Connection,
-    keys: Range<u16>,
-) -> rusqlite::Result<()> {
-    connection.execute(
-        "DELETE FROM blobs WHERE key >= ?1 AND key < ?2",
-        [keys.start, keys.end],
-    )?;
+pub(super) fn delete_range(connection: &mut SqliteConnection, keys: Range<u16>) -> QueryResult<()> {
+    sql_query("DELETE FROM blobs WHERE key >= ? AND key < ?")
+        .bind::<Integer, _>(i32::from(keys.start))
+        .bind::<Integer, _>(i32::from(keys.end))
+        .execute(connection)?;
     Ok(())
 }

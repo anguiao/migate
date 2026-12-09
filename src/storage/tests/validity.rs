@@ -2,7 +2,10 @@
 //! the same constructors as the network boundary; corrupted records fail the
 //! load without being repaired.
 
-use super::fixtures::{native, planned};
+use super::{
+    database::{configuration_json, overwrite_configuration_json},
+    fixtures::{native, planned},
+};
 use crate::storage::Store;
 use serde_json::{Value, json};
 
@@ -11,25 +14,11 @@ const MULTI: &str = include_str!("../../../tests/fixtures/miot/cuco-cp7pd.json")
 const CEILING: &str = include_str!("../../../tests/fixtures/miot/xiaomi-light-ceil04.json");
 
 fn stored(store: &Store) -> Value {
-    let json: String = store
-        .connection()
-        .query_row(
-            "SELECT json FROM bridge_configuration WHERE id=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    serde_json::from_str(&json).unwrap()
+    serde_json::from_str(&configuration_json(&mut store.connection())).unwrap()
 }
 
 fn overwrite(store: &Store, value: &Value) {
-    store
-        .connection()
-        .execute(
-            "UPDATE bridge_configuration SET json=?1 WHERE id=1",
-            [value.to_string()],
-        )
-        .unwrap();
+    overwrite_configuration_json(&mut store.connection(), value.to_string());
 }
 
 fn index_of(value: &Value, id: &str) -> usize {

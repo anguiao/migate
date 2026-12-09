@@ -1,10 +1,21 @@
-use super::{StorageError, Store};
+use super::{
+    StorageError, Store,
+    schema::{
+        xiaomi_account, xiaomi_account_recovery, xiaomi_ha_client, xiaomi_ha_oauth, xiaomi_hub,
+        xiaomi_lan, xiaomi_mijia_session,
+    },
+};
 use crate::xiaomi::{
     auth::{AccountClientIdentity, AccountCredentials, HaRefreshes},
     cloud::validate_saved_redirect_uri,
     mijia::MijiaSession,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use diesel::{
+    dsl::exists,
+    prelude::*,
+    result::{Error as QueryError, QueryResult},
+    sqlite::SqliteConnection,
+};
 use std::{error::Error as StdError, fmt, path::Path};
 use uuid::Uuid;
 
@@ -159,7 +170,8 @@ impl XiaomiStore {
     }
 
     pub fn load(&self) -> Result<Option<XiaomiRecord>, StorageError> {
-        self.load_inner().map_err(|error| match error {
+        let result = self.store.connection().transaction(load_record);
+        result.map_err(|error| match error {
             LoadError::Database(error) => {
                 self.store.database_error("load Xiaomi credentials", error)
             }
@@ -226,105 +238,6 @@ impl XiaomiStore {
             })
     }
 
-    fn load_inner(&self) -> Result<Option<XiaomiRecord>, LoadError> {
-        let db = self.store.connection();
-        let invalid_slot: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM xiaomi_account WHERE id <> 1)
-                 OR EXISTS(SELECT 1 FROM xiaomi_account_recovery WHERE id <> 1)
-                 OR EXISTS(SELECT 1 FROM xiaomi_mijia_session WHERE id <> 1)
-                 OR EXISTS(SELECT 1 FROM xiaomi_ha_client WHERE id <> 1)
-                 OR EXISTS(SELECT 1 FROM xiaomi_ha_oauth WHERE id <> 1)
-                 OR EXISTS(SELECT 1 FROM xiaomi_hub WHERE id <> 1)",
-            [],
-            |row| row.get(0),
-        )?;
-        if invalid_slot {
-            return Err(LoadError::Invalid);
-        }
-        let account: Option<(String, String)> = db
-            .query_row(
-                "SELECT uid, region FROM xiaomi_account WHERE id = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let recovery_row: Option<(String, String, String, String, String, Option<String>)> = db.query_row(
-            "SELECT user_id, c_user_id, pass_token, device_id, user_agent, stopped FROM xiaomi_account_recovery WHERE id = 1", [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
-        ).optional()?;
-        let session_row: Option<(String, String, String, String)> = db.query_row(
-            "SELECT user_id, service_token, ssecurity, user_agent FROM xiaomi_mijia_session WHERE id = 1", [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        ).optional()?;
-        let client_row: Option<(String, bool)> = db
-            .query_row(
-                "SELECT client_uuid, stopped FROM xiaomi_ha_client WHERE id = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let authorization: Option<HaAuthorization> = db.query_row(
-            "SELECT redirect_uri, access_token, refresh_token, expires_at, refresh_at FROM xiaomi_ha_oauth WHERE id = 1", [],
-            |row| Ok(HaAuthorization { redirect_uri: row.get(0)?, tokens: TokenSet { access_token: row.get(1)?, refresh_token: row.get(2)?, expires_at: row.get(3)?, refresh_at: row.get(4)? } }),
-        ).optional()?;
-        let hub: Option<HubIdentity> = db
-            .query_row(
-                "SELECT virtual_did, private_key_pem, certificate_pem FROM xiaomi_hub WHERE id = 1",
-                [],
-                |row| {
-                    Ok(HubIdentity {
-                        virtual_did: row.get(0)?,
-                        private_key_pem: row.get(1)?,
-                        certificate_pem: row.get(2)?,
-                    })
-                },
-            )
-            .optional()?;
-        let Some((uid, region)) = account else {
-            if recovery_row.is_some()
-                || session_row.is_some()
-                || client_row.is_some()
-                || authorization.is_some()
-                || hub.is_some()
-            {
-                return Err(LoadError::Invalid);
-            }
-            return Ok(None);
-        };
-        let (user_id, c_user_id, pass_token, device_id, user_agent, stop) =
-            recovery_row.ok_or(LoadError::Invalid)?;
-        let identity =
-            AccountClientIdentity::new(device_id, user_agent).map_err(|_| LoadError::Invalid)?;
-        let credentials = AccountCredentials::new(user_id, c_user_id, pass_token, identity)
-            .map_err(|_| LoadError::Invalid)?;
-        let stop = stop
-            .as_deref()
-            .map(RecoveryStop::parse)
-            .transpose()
-            .map_err(|_| LoadError::Invalid)?;
-        let recovery = AccountRecovery { credentials, stop };
-        let (user_id, service_token, ssecurity, user_agent) =
-            session_row.ok_or(LoadError::Invalid)?;
-        let mijia = MijiaSession::new(user_id, service_token, ssecurity, user_agent)
-            .map_err(|_| LoadError::Invalid)?;
-        let (client_uuid, stopped) = client_row.ok_or(LoadError::Invalid)?;
-        let ha = HaClient {
-            client_uuid,
-            authorization: authorization.ok_or(LoadError::Invalid)?,
-            stopped,
-        };
-        let record = XiaomiRecord {
-            uid,
-            region,
-            recovery,
-            mijia,
-            ha,
-            hub,
-        };
-        validate_record(&record).map_err(|_| LoadError::Invalid)?;
-        Ok(Some(record))
-    }
-
     /// Commit all credentials obtained during one login while preserving the
     /// existing hub identity. This is the only maintenance operation that
     /// clears both durable stop flags.
@@ -352,14 +265,23 @@ impl XiaomiStore {
             hub: None,
         };
         self.validate(&candidate)?;
-        (|| {
-            let tx = self.store.connection().unchecked_transaction()?;
-            tx.execute("INSERT INTO xiaomi_account (id, uid, region) VALUES (1, ?1, 'cn') ON CONFLICT(id) DO NOTHING", [&candidate.uid])?;
-            write_recovery(&tx, credentials, None)?;
-            write_session(&tx, session)?;
-            write_ha(&tx, &candidate.ha)?;
-            tx.commit()
-        })().map_err(|error| self.store.database_error("commit Xiaomi login", error))?;
+        self.store
+            .connection()
+            .transaction(|db| {
+                diesel::insert_into(xiaomi_account::table)
+                    .values((
+                        xiaomi_account::id.eq(1),
+                        xiaomi_account::uid.eq(&candidate.uid),
+                        xiaomi_account::region.eq(&candidate.region),
+                    ))
+                    .on_conflict(xiaomi_account::id)
+                    .do_nothing()
+                    .execute(db)?;
+                write_recovery(db, credentials, None)?;
+                write_session(db, session)?;
+                write_ha(db, &candidate.ha)
+            })
+            .map_err(|error| self.store.database_error("commit Xiaomi login", error))?;
         if let Some(state) = self.store.xiaomi_state().borrow_mut().as_mut() {
             let mut candidate = candidate;
             candidate.hub = state.record.as_ref().and_then(|record| record.hub.clone());
@@ -380,13 +302,13 @@ impl XiaomiStore {
                 InvalidCredentials,
             ));
         }
-        (|| {
-            let tx = self.store.connection().unchecked_transaction()?;
-            write_recovery(&tx, credentials, None)?;
-            write_session(&tx, session)?;
-            tx.commit()
-        })()
-        .map_err(|error| self.store.database_error("update Xiaomi recovery", error))?;
+        self.store
+            .connection()
+            .transaction(|db| {
+                write_recovery(db, credentials, None)?;
+                write_session(db, session)
+            })
+            .map_err(|error| self.store.database_error("update Xiaomi recovery", error))?;
         if let Some(state) = self.store.xiaomi_state().borrow_mut().as_mut() {
             let record = state.record.as_mut().expect("initialized account");
             record.recovery = AccountRecovery {
@@ -400,12 +322,9 @@ impl XiaomiStore {
     }
 
     pub(crate) fn stop_recovery(&self, stop: RecoveryStop) -> Result<(), StorageError> {
-        self.store
-            .connection()
-            .execute(
-                "UPDATE xiaomi_account_recovery SET stopped = ?1 WHERE id = 1",
-                [stop.as_str()],
-            )
+        diesel::update(xiaomi_account_recovery::table.find(1))
+            .set(xiaomi_account_recovery::stopped.eq(Some(stop.as_str())))
+            .execute(&mut *self.store.connection())
             .map_err(|error| self.store.database_error("stop Xiaomi recovery", error))?;
         if let Some(state) = self.store.xiaomi_state().borrow_mut().as_mut() {
             state
@@ -419,9 +338,9 @@ impl XiaomiStore {
     }
 
     pub(crate) fn stop_ha_refresh(&self) -> Result<(), StorageError> {
-        self.store
-            .connection()
-            .execute("UPDATE xiaomi_ha_client SET stopped = 1 WHERE id = 1", [])
+        diesel::update(xiaomi_ha_client::table.find(1))
+            .set(xiaomi_ha_client::stopped.eq(true))
+            .execute(&mut *self.store.connection())
             .map_err(|error| self.store.database_error("stop HA refresh", error))?;
         if let Some(state) = self.store.xiaomi_state().borrow_mut().as_mut() {
             state
@@ -437,18 +356,14 @@ impl XiaomiStore {
     pub(crate) fn update_tokens(&self, tokens: &TokenSet) -> Result<(), StorageError> {
         validate_tokens(tokens)
             .map_err(|error| StorageError::new(self.path(), "validate Xiaomi tokens", error))?;
-        self.store
-            .connection()
-            .execute(
-                "UPDATE xiaomi_ha_oauth SET access_token = ?1, refresh_token = ?2,
-             expires_at = ?3, refresh_at = ?4 WHERE id = 1",
-                (
-                    &tokens.access_token,
-                    &tokens.refresh_token,
-                    tokens.expires_at,
-                    tokens.refresh_at,
-                ),
-            )
+        diesel::update(xiaomi_ha_oauth::table.find(1))
+            .set((
+                xiaomi_ha_oauth::access_token.eq(&tokens.access_token),
+                xiaomi_ha_oauth::refresh_token.eq(&tokens.refresh_token),
+                xiaomi_ha_oauth::expires_at.eq(tokens.expires_at),
+                xiaomi_ha_oauth::refresh_at.eq(tokens.refresh_at),
+            ))
+            .execute(&mut *self.store.connection())
             .map_err(|error| self.store.database_error("update Xiaomi tokens", error))?;
         if let Some(state) = self.store.xiaomi_state().borrow_mut().as_mut() {
             state
@@ -467,10 +382,10 @@ impl XiaomiStore {
         validate_hub(hub).map_err(|error| {
             StorageError::new(self.path(), "validate Xiaomi hub identity", error)
         })?;
-        self.store.connection().execute(
-            "INSERT INTO xiaomi_hub (id, virtual_did, private_key_pem, certificate_pem) VALUES (1, ?1, ?2, ?3)",
-            (&hub.virtual_did, &hub.private_key_pem, &hub.certificate_pem),
-        ).map_err(|error| self.store.database_error("create Xiaomi hub identity", error))?;
+        insert_hub(&mut self.store.connection(), hub).map_err(|error| {
+            self.store
+                .database_error("create Xiaomi hub identity", error)
+        })?;
         if let Some(state) = self.store.xiaomi_state().borrow_mut().as_mut() {
             state.record.as_mut().expect("initialized account").hub = Some(hub.clone());
         }
@@ -481,12 +396,9 @@ impl XiaomiStore {
         validate_pem(certificate_pem).map_err(|error| {
             StorageError::new(self.path(), "validate Xiaomi certificate", error)
         })?;
-        self.store
-            .connection()
-            .execute(
-                "UPDATE xiaomi_hub SET certificate_pem = ?1 WHERE id = 1",
-                [certificate_pem],
-            )
+        diesel::update(xiaomi_hub::table.find(1))
+            .set(xiaomi_hub::certificate_pem.eq(Some(certificate_pem)))
+            .execute(&mut *self.store.connection())
             .map_err(|error| {
                 self.store
                     .database_error("update Xiaomi certificate", error)
@@ -505,25 +417,22 @@ impl XiaomiStore {
     }
 
     pub fn logout(&self) -> Result<(), StorageError> {
-        (|| {
-            let transaction = self.store.connection().unchecked_transaction()?;
-            for table in [
-                "xiaomi_lan",
-                "xiaomi_account_recovery",
-                "xiaomi_mijia_session",
-                "xiaomi_ha_oauth",
-                "xiaomi_ha_client",
-                "xiaomi_hub",
-                "xiaomi_account",
-            ] {
-                transaction.execute(&format!("DELETE FROM {table}"), [])?;
-            }
-            transaction.commit()
-        })()
-        .map_err(|error| {
-            self.store
-                .database_error("delete Xiaomi credentials", error)
-        })?;
+        self.store
+            .connection()
+            .transaction(|db| {
+                diesel::delete(xiaomi_lan::table).execute(db)?;
+                diesel::delete(xiaomi_account_recovery::table).execute(db)?;
+                diesel::delete(xiaomi_mijia_session::table).execute(db)?;
+                diesel::delete(xiaomi_ha_oauth::table).execute(db)?;
+                diesel::delete(xiaomi_ha_client::table).execute(db)?;
+                diesel::delete(xiaomi_hub::table).execute(db)?;
+                diesel::delete(xiaomi_account::table).execute(db)?;
+                Ok(())
+            })
+            .map_err(|error| {
+                self.store
+                    .database_error("delete Xiaomi credentials", error)
+            })?;
         if let Some(state) = self.store.xiaomi_state().borrow_mut().as_mut() {
             state.replace_login(None);
         }
@@ -536,35 +445,268 @@ impl XiaomiStore {
     }
 }
 
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = xiaomi_account)]
+struct AccountRow {
+    uid: String,
+    region: String,
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = xiaomi_account_recovery)]
+struct RecoveryRow {
+    user_id: String,
+    c_user_id: String,
+    pass_token: String,
+    device_id: String,
+    user_agent: String,
+    stopped: Option<String>,
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = xiaomi_mijia_session)]
+struct SessionRow {
+    user_id: String,
+    service_token: String,
+    ssecurity: String,
+    user_agent: String,
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = xiaomi_ha_client)]
+struct HaClientRow {
+    client_uuid: String,
+    stopped: bool,
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = xiaomi_ha_oauth)]
+struct AuthorizationRow {
+    redirect_uri: String,
+    access_token: String,
+    refresh_token: String,
+    expires_at: i64,
+    refresh_at: i64,
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = xiaomi_hub)]
+struct HubRow {
+    virtual_did: String,
+    private_key_pem: String,
+    certificate_pem: Option<String>,
+}
+
+fn load_record(db: &mut SqliteConnection) -> Result<Option<XiaomiRecord>, LoadError> {
+    let invalid_slot = diesel::select(
+        exists(xiaomi_account::table.filter(xiaomi_account::id.ne(1)))
+            .or(exists(
+                xiaomi_account_recovery::table.filter(xiaomi_account_recovery::id.ne(1)),
+            ))
+            .or(exists(
+                xiaomi_mijia_session::table.filter(xiaomi_mijia_session::id.ne(1)),
+            ))
+            .or(exists(
+                xiaomi_ha_client::table.filter(xiaomi_ha_client::id.ne(1)),
+            ))
+            .or(exists(
+                xiaomi_ha_oauth::table.filter(xiaomi_ha_oauth::id.ne(1)),
+            ))
+            .or(exists(xiaomi_hub::table.filter(xiaomi_hub::id.ne(1)))),
+    )
+    .get_result::<bool>(db)?;
+    if invalid_slot {
+        return Err(LoadError::Invalid);
+    }
+
+    let account = xiaomi_account::table
+        .find(1)
+        .select(AccountRow::as_select())
+        .first::<AccountRow>(db)
+        .optional()?;
+    let recovery = xiaomi_account_recovery::table
+        .find(1)
+        .select(RecoveryRow::as_select())
+        .first::<RecoveryRow>(db)
+        .optional()?;
+    let session = xiaomi_mijia_session::table
+        .find(1)
+        .select(SessionRow::as_select())
+        .first::<SessionRow>(db)
+        .optional()?;
+    let client = xiaomi_ha_client::table
+        .find(1)
+        .select(HaClientRow::as_select())
+        .first::<HaClientRow>(db)
+        .optional()?;
+    let authorization = xiaomi_ha_oauth::table
+        .find(1)
+        .select(AuthorizationRow::as_select())
+        .first::<AuthorizationRow>(db)
+        .optional()?;
+    let hub = xiaomi_hub::table
+        .find(1)
+        .select(HubRow::as_select())
+        .first::<HubRow>(db)
+        .optional()?;
+    let Some(AccountRow { uid, region }) = account else {
+        if recovery.is_some()
+            || session.is_some()
+            || client.is_some()
+            || authorization.is_some()
+            || hub.is_some()
+        {
+            return Err(LoadError::Invalid);
+        }
+        return Ok(None);
+    };
+    let RecoveryRow {
+        user_id,
+        c_user_id,
+        pass_token,
+        device_id,
+        user_agent,
+        stopped,
+    } = recovery.ok_or(LoadError::Invalid)?;
+    let identity =
+        AccountClientIdentity::new(device_id, user_agent).map_err(|_| LoadError::Invalid)?;
+    let credentials = AccountCredentials::new(user_id, c_user_id, pass_token, identity)
+        .map_err(|_| LoadError::Invalid)?;
+    let stop = stopped
+        .as_deref()
+        .map(RecoveryStop::parse)
+        .transpose()
+        .map_err(|_| LoadError::Invalid)?;
+    let SessionRow {
+        user_id,
+        service_token,
+        ssecurity,
+        user_agent,
+    } = session.ok_or(LoadError::Invalid)?;
+    let mijia = MijiaSession::new(user_id, service_token, ssecurity, user_agent)
+        .map_err(|_| LoadError::Invalid)?;
+    let HaClientRow {
+        client_uuid,
+        stopped,
+    } = client.ok_or(LoadError::Invalid)?;
+    let AuthorizationRow {
+        redirect_uri,
+        access_token,
+        refresh_token,
+        expires_at,
+        refresh_at,
+    } = authorization.ok_or(LoadError::Invalid)?;
+
+    let record = XiaomiRecord {
+        uid,
+        region,
+        recovery: AccountRecovery { credentials, stop },
+        mijia,
+        ha: HaClient {
+            client_uuid,
+            authorization: HaAuthorization {
+                redirect_uri,
+                tokens: TokenSet {
+                    access_token,
+                    refresh_token,
+                    expires_at,
+                    refresh_at,
+                },
+            },
+            stopped,
+        },
+        hub: hub.map(|row| HubIdentity {
+            virtual_did: row.virtual_did,
+            private_key_pem: row.private_key_pem,
+            certificate_pem: row.certificate_pem,
+        }),
+    };
+    validate_record(&record).map_err(|_| LoadError::Invalid)?;
+    Ok(Some(record))
+}
+
 fn write_recovery(
-    db: &Connection,
+    db: &mut SqliteConnection,
     credentials: &AccountCredentials,
     stop: Option<RecoveryStop>,
-) -> rusqlite::Result<()> {
-    db.execute("INSERT INTO xiaomi_account_recovery (id, user_id, c_user_id, pass_token, device_id, user_agent, stopped) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
-        ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id, c_user_id=excluded.c_user_id, pass_token=excluded.pass_token, device_id=excluded.device_id, user_agent=excluded.user_agent, stopped=excluded.stopped",
-        params![credentials.user_id(), credentials.c_user_id(), credentials.pass_token(), credentials.identity().device_id(), credentials.identity().user_agent(), stop.map(RecoveryStop::as_str)])?;
+) -> QueryResult<()> {
+    use self::xiaomi_account_recovery::dsl::*;
+    let values = (
+        user_id.eq(credentials.user_id()),
+        c_user_id.eq(credentials.c_user_id()),
+        pass_token.eq(credentials.pass_token()),
+        device_id.eq(credentials.identity().device_id()),
+        user_agent.eq(credentials.identity().user_agent()),
+        stopped.eq(stop.map(RecoveryStop::as_str)),
+    );
+    diesel::insert_into(xiaomi_account_recovery)
+        .values((id.eq(1), values))
+        .on_conflict(id)
+        .do_update()
+        .set(values)
+        .execute(db)?;
     Ok(())
 }
 
-fn write_session(db: &Connection, session: &MijiaSession) -> rusqlite::Result<()> {
-    db.execute("INSERT INTO xiaomi_mijia_session (id, user_id, service_token, ssecurity, user_agent) VALUES (1, ?1, ?2, ?3, ?4)
-        ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id, service_token=excluded.service_token, ssecurity=excluded.ssecurity, user_agent=excluded.user_agent",
-        params![session.user_id(), session.service_token(), session.ssecurity(), session.user_agent()])?;
+fn write_session(db: &mut SqliteConnection, session: &MijiaSession) -> QueryResult<()> {
+    use self::xiaomi_mijia_session::dsl::*;
+    let values = (
+        user_id.eq(session.user_id()),
+        service_token.eq(session.service_token()),
+        ssecurity.eq(session.ssecurity()),
+        user_agent.eq(session.user_agent()),
+    );
+    diesel::insert_into(xiaomi_mijia_session)
+        .values((id.eq(1), values))
+        .on_conflict(id)
+        .do_update()
+        .set(values)
+        .execute(db)?;
     Ok(())
 }
 
-fn write_ha(db: &Connection, ha: &HaClient) -> rusqlite::Result<()> {
-    db.execute(
-        "INSERT INTO xiaomi_ha_client (id, client_uuid, stopped) VALUES (1, ?1, ?2)
-        ON CONFLICT(id) DO UPDATE SET client_uuid=excluded.client_uuid, stopped=excluded.stopped",
-        (&ha.client_uuid, ha.stopped),
-    )?;
+fn write_ha(db: &mut SqliteConnection, ha: &HaClient) -> QueryResult<()> {
+    use xiaomi_ha_client as client;
+    use xiaomi_ha_oauth as oauth;
+
+    let client_values = (
+        client::client_uuid.eq(ha.client_uuid.as_str()),
+        client::stopped.eq(ha.stopped),
+    );
+    diesel::insert_into(client::table)
+        .values((client::id.eq(1), client_values))
+        .on_conflict(client::id)
+        .do_update()
+        .set(client_values)
+        .execute(db)?;
+
     let authorization = &ha.authorization;
     let tokens = &authorization.tokens;
-    db.execute("INSERT INTO xiaomi_ha_oauth (id, redirect_uri, access_token, refresh_token, expires_at, refresh_at) VALUES (1, ?1, ?2, ?3, ?4, ?5)
-            ON CONFLICT(id) DO UPDATE SET redirect_uri=excluded.redirect_uri, access_token=excluded.access_token, refresh_token=excluded.refresh_token, expires_at=excluded.expires_at, refresh_at=excluded.refresh_at",
-            (&authorization.redirect_uri, &tokens.access_token, &tokens.refresh_token, tokens.expires_at, tokens.refresh_at))?;
+    let authorization_values = (
+        oauth::redirect_uri.eq(authorization.redirect_uri.as_str()),
+        oauth::access_token.eq(tokens.access_token.as_str()),
+        oauth::refresh_token.eq(tokens.refresh_token.as_str()),
+        oauth::expires_at.eq(tokens.expires_at),
+        oauth::refresh_at.eq(tokens.refresh_at),
+    );
+    diesel::insert_into(oauth::table)
+        .values((oauth::id.eq(1), authorization_values))
+        .on_conflict(oauth::id)
+        .do_update()
+        .set(authorization_values)
+        .execute(db)?;
+    Ok(())
+}
+
+fn insert_hub(db: &mut SqliteConnection, hub: &HubIdentity) -> QueryResult<()> {
+    diesel::insert_into(xiaomi_hub::table)
+        .values((
+            xiaomi_hub::id.eq(1),
+            xiaomi_hub::virtual_did.eq(&hub.virtual_did),
+            xiaomi_hub::private_key_pem.eq(&hub.private_key_pem),
+            xiaomi_hub::certificate_pem.eq(hub.certificate_pem.as_deref()),
+        ))
+        .execute(db)?;
     Ok(())
 }
 
@@ -578,11 +720,11 @@ impl fmt::Display for InvalidCredentials {
 impl StdError for InvalidCredentials {}
 
 enum LoadError {
-    Database(rusqlite::Error),
+    Database(QueryError),
     Invalid,
 }
-impl From<rusqlite::Error> for LoadError {
-    fn from(error: rusqlite::Error) -> Self {
+impl From<QueryError> for LoadError {
+    fn from(error: QueryError) -> Self {
         Self::Database(error)
     }
 }

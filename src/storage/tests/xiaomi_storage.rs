@@ -1,15 +1,15 @@
-use super::XiaomiTestFixture;
+use super::{XiaomiTestFixture, database::open_database};
 use crate::{
     storage::{
         AccountRecovery, HaAuthorization, HaClient, HubIdentity, RecoveryStop, Store, TokenSet,
-        XiaomiRecord,
+        XiaomiRecord, schema::xiaomi_account,
     },
     xiaomi::{
         auth::{AccountClientIdentity, AccountCredentials},
         mijia::MijiaSession,
     },
 };
-use rusqlite::Connection;
+use diesel::{connection::SimpleConnection, prelude::*};
 use std::error::Error as _;
 
 const UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
@@ -83,9 +83,8 @@ fn missing_core_credentials_are_rejected_at_load() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         store.xiaomi().fixture_replace(&record("complete")).unwrap();
-        Connection::open(store.path())
-            .unwrap()
-            .execute(&format!("DELETE FROM {table}"), [])
+        open_database(store.path())
+            .batch_execute(&format!("DELETE FROM {table}"))
             .unwrap();
         let error = store.xiaomi().load().unwrap_err();
         assert_eq!(
@@ -178,7 +177,11 @@ fn token_and_certificate_updates_change_only_their_fields() {
     let original = record("original");
     store.xiaomi().fixture_replace(&original).unwrap();
     let before = store.xiaomi().snapshot().unwrap();
-    let replacement_tokens = tokens("updated");
+    let replacement_tokens = TokenSet {
+        expires_at: i64::MAX,
+        refresh_at: i64::MAX - 1,
+        ..tokens("updated")
+    };
     store.xiaomi().update_tokens(&replacement_tokens).unwrap();
     let after_tokens = store.xiaomi().current_snapshot();
     assert_ne!(before.ha_generation, after_tokens.ha_generation);
@@ -214,8 +217,8 @@ fn rejected_transactional_writes_preserve_the_original_and_hide_secrets() {
         .stop_recovery(RecoveryStop::Rejected)
         .unwrap();
     store.xiaomi().stop_ha_refresh().unwrap();
-    let db = Connection::open(store.path()).unwrap();
-    db.execute_batch("CREATE TRIGGER reject_tokens AFTER UPDATE ON xiaomi_ha_oauth BEGIN SELECT RAISE(ABORT, 'SECRET CONTENT'); END;
+    let mut db = open_database(store.path());
+    db.batch_execute("CREATE TRIGGER reject_tokens AFTER UPDATE ON xiaomi_ha_oauth BEGIN SELECT RAISE(ABORT, 'SECRET CONTENT'); END;
         CREATE TRIGGER reject_certificate AFTER UPDATE ON xiaomi_hub BEGIN SELECT RAISE(ABORT, 'SECRET CONTENT'); END;").unwrap();
     let before = store.xiaomi().snapshot().unwrap();
     let oauth = HaAuthorization {
@@ -233,7 +236,9 @@ fn rejected_transactional_writes_preserve_the_original_and_hide_secrets() {
         store.xiaomi().update_certificate("SECRET"),
     ] {
         let error = result.unwrap_err();
-        assert!(error.source().unwrap().is::<rusqlite::Error>());
+        let source = error.source().unwrap();
+        assert_eq!(source.to_string(), "SQLite statement failed");
+        assert!(source.source().is_none());
         assert!(!format!("{error:?} {error}").contains("SECRET CONTENT"));
         assert_eq!(store.xiaomi().load().unwrap(), before.record);
         let current = store.xiaomi().current_snapshot();
@@ -296,7 +301,7 @@ fn recovery_credentials_and_mijia_session_roll_back_together() {
     store.xiaomi().fixture_replace(&old).unwrap();
     let before_snapshot = store.xiaomi().snapshot().unwrap();
     let before = store.xiaomi().load().unwrap();
-    Connection::open(store.path()).unwrap().execute_batch(
+    open_database(store.path()).batch_execute(
         "CREATE TRIGGER reject_session BEFORE UPDATE ON xiaomi_mijia_session BEGIN SELECT RAISE(ABORT, 'reject'); END;",
     ).unwrap();
     assert!(
@@ -346,13 +351,14 @@ fn logout_clears_malformed_account_rows_and_preserves_unrelated_state() {
         let identity = store.load_identity().unwrap();
         store.matter().put(7, b"paired").unwrap();
         store.xiaomi().fixture_replace(&record("valid")).unwrap();
-        let db = Connection::open(store.path()).unwrap();
-        db.execute_batch(corruption).unwrap();
+        let mut db = open_database(store.path());
+        db.batch_execute(corruption).unwrap();
         assert!(store.xiaomi().load().is_err());
         store.xiaomi().logout().unwrap();
         assert_eq!(
-            db.query_row("SELECT count(*) FROM xiaomi_account", [], |row| row
-                .get::<_, i64>(0))
+            xiaomi_account::table
+                .count()
+                .get_result::<i64>(&mut db)
                 .unwrap(),
             0
         );
@@ -372,11 +378,11 @@ fn rejects_invalid_semantics_without_overwriting_credentials() {
     let store = Store::open(dir.path()).unwrap();
     let original = record("original");
     store.xiaomi().fixture_replace(&original).unwrap();
-    let db = Connection::open(store.path()).unwrap();
-    db.execute("UPDATE xiaomi_account SET region = 'us'", [])
+    let mut db = open_database(store.path());
+    db.batch_execute("UPDATE xiaomi_account SET region = 'us'")
         .unwrap();
     assert!(store.xiaomi().load().is_err());
-    db.execute("UPDATE xiaomi_account SET region = 'cn'", [])
+    db.batch_execute("UPDATE xiaomi_account SET region = 'cn'")
         .unwrap();
     let mut invalid_tokens = tokens("invalid");
     invalid_tokens.refresh_at = invalid_tokens.expires_at + 1;

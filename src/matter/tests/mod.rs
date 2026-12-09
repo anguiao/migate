@@ -1,3 +1,10 @@
+use crate::storage::tests::database::open_database;
+use diesel::{
+    connection::SimpleConnection,
+    prelude::*,
+    sql_query,
+    sql_types::{Binary, Integer},
+};
 mod air_conditioner;
 mod composition;
 mod diagnostics;
@@ -289,9 +296,9 @@ fn protocol_startup_preserves_the_original_database_failure() {
             let store = Store::open(dir.path()).unwrap();
             let identity = store.load_identity().unwrap();
             store.matter().put(BASIC_INFO_KEY, b"original").unwrap();
-            let db = rusqlite::Connection::open(store.path()).unwrap();
+            let mut db = open_database(store.path());
             // Existence checks succeed, but the protocol's subsequent blob read fails.
-            db.execute_batch(
+            db.batch_execute(
                 "ALTER TABLE blobs RENAME TO stored_blobs;
                 CREATE VIEW blobs AS SELECT key, 'SECRET CONTENT' AS value FROM stored_blobs;",
             )
@@ -306,18 +313,21 @@ fn protocol_startup_preserves_the_original_database_failure() {
                 storage_error.operation(),
                 format!("read Matter data for key {BASIC_INFO_KEY}")
             );
-            assert!(matches!(
-                error.source().unwrap().downcast_ref::<rusqlite::Error>(),
-                Some(rusqlite::Error::InvalidColumnType(..))
-            ));
+            let source = error.source().unwrap();
+            assert_eq!(source.to_string(), "Invalid SQLite record");
+            assert!(source.source().is_none());
             assert!(!format!("{error:?} {error}").contains("SECRET CONTENT"));
+            #[derive(QueryableByName)]
+            struct Blob {
+                #[diesel(sql_type = Binary)]
+                value: Vec<u8>,
+            }
             assert_eq!(
-                db.query_row(
-                    "SELECT value FROM stored_blobs WHERE key = ?1",
-                    [BASIC_INFO_KEY],
-                    |row| row.get::<_, Vec<u8>>(0)
-                )
-                .unwrap(),
+                sql_query("SELECT value FROM stored_blobs WHERE key = ?")
+                    .bind::<Integer, _>(i32::from(BASIC_INFO_KEY))
+                    .get_result::<Blob>(&mut db)
+                    .unwrap()
+                    .value,
                 b"original"
             );
             assert_eq!(store.load_identity().unwrap(), identity);
