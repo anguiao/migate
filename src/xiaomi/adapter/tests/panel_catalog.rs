@@ -101,8 +101,9 @@ fn untyped_split_with_full_panel_details_publishes_and_controls_only_the_parent(
             assert_eq!(cloud.property_writes.len(), 1);
             let (did, siid, piid, value, _) = &cloud.property_writes[0];
             assert_eq!((did.as_str(), *siid, *piid, *value), ("panel", 3, 1, true));
-            cloud.catalog_overrides.get_mut("alias").unwrap()["extra"]["split"]["moduleId"] =
-                json!("3");
+            let alias = cloud.catalog_overrides.get_mut("alias").unwrap();
+            alias["extra"]["split"]["moduleId"] = json!("3");
+            alias["name"] = json!("Dining room");
         }
         c.context.request_sync();
         until(|| {
@@ -129,7 +130,13 @@ fn untyped_split_with_full_panel_details_publishes_and_controls_only_the_parent(
             .unwrap()["extra"]["split"]["moduleId"] = json!(3);
         c.clock.advance(Duration::from_secs(3));
         c.context.request_sync();
-        until(|| c.context.diagnostics().catalog_problem.is_none()).await;
+        until(|| {
+            stored_splits(&c.store)
+                .iter()
+                .any(|split| split.name.as_deref() == Some("Dining room"))
+        })
+        .await;
+        assert!(c.context.diagnostics().catalog_problem.is_none());
         assert_eq!(
             c.store
                 .devices()
@@ -241,6 +248,25 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
             })
         })
         .await;
+
+        let confirmed = stored_splits(&c.store);
+        c.cloud
+            .lock()
+            .unwrap()
+            .catalog_overrides
+            .get_mut("left-alias")
+            .unwrap()["extra"]["split"]["parentId"] = json!("single");
+        c.context.request_sync();
+        until(|| {
+            c.context.diagnostics().catalog_problem.is_some()
+                || stored_splits(&c.store) != confirmed
+        })
+        .await;
+        assert_eq!(
+            stored_splits(&c.store),
+            confirmed,
+            "an inconsistent parent cannot replace the confirmed panel"
+        );
     }));
 }
 
@@ -249,8 +275,8 @@ fn cached_alias_never_restores_as_a_physical_device_even_when_catalog_is_offline
     let mut rig = Rig::new(true, &["panel", "left-alias", "other"]);
     let mut db = open_database(rig.store.path());
     db.batch_execute(
-        "INSERT INTO split_device (did, parent_did, siid, name)
-         VALUES ('left-alias', 'panel', 10, 'Left load')",
+        "UPDATE home_configuration SET settings_json = json_insert(settings_json, '$.split_devices[#]',
+             json_object('did', 'left-alias', 'parent_did', 'panel', 'siid', 10, 'name', 'Left load'))",
     )
     .unwrap();
     drop(db);
@@ -383,9 +409,9 @@ fn complete_membership_commits_split_withdrawals_before_device_information() {
             let baseline = c.publication.current();
             let mut db = open_database(c.store.path());
             db.batch_execute(
-                "CREATE TRIGGER reject_split_update BEFORE UPDATE ON split_device BEGIN SELECT RAISE(ABORT, 'unexpected split update'); END;
-                 CREATE TRIGGER reject_split_insert BEFORE INSERT ON split_device BEGIN SELECT RAISE(ABORT, 'unexpected split insert'); END;
-                 CREATE TRIGGER reject_split_delete BEFORE DELETE ON split_device BEGIN SELECT RAISE(ABORT, 'unexpected split delete'); END;",
+                "CREATE TRIGGER reject_split_update BEFORE UPDATE OF settings_json ON home_configuration
+                 WHEN json_extract(OLD.settings_json, '$.split_devices') != json_extract(NEW.settings_json, '$.split_devices')
+                 BEGIN SELECT RAISE(ABORT, 'unexpected directory change'); END;",
             ).unwrap();
             let infos = {
                 let mut cloud = c.cloud.lock().unwrap();

@@ -15,6 +15,36 @@ use serde_json::{Value, json};
 const OUTLET: &str = include_str!("../../../tests/fixtures/miot/outlet.json");
 
 #[test]
+fn recognizing_humidity_appends_one_endpoint_to_the_existing_sensor() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::storage::Store::open(directory.path()).unwrap();
+    let full = sensor("sensor");
+    let mut temperature = full.raw.instance.clone();
+    temperature["services"][2]["properties"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|property| property["iid"] == 1001);
+    let initial = seed(
+        &store,
+        vec![SourceFixture::new("sensor", full.model(), temperature)],
+    );
+
+    let planned = next(&initial, scope("account", "home"), vec![full]).configuration;
+    save(&store, &planned);
+    drop(store);
+    let restored = load(&crate::storage::Store::open(directory.path()).unwrap());
+    let [temperature, humidity] = restored.devices[0].functions.as_slice() else {
+        panic!("expected temperature and humidity reservations");
+    };
+    assert_eq!(restored.devices[0].unique_id, initial.devices[0].unique_id);
+    assert_eq!(restored.devices[0].endpoint, initial.devices[0].endpoint);
+    assert_eq!(*temperature, initial.devices[0].functions[0]);
+    assert_eq!(humidity.id, "humidity:3:1008");
+    assert_eq!(humidity.endpoint, initial.max_endpoint + 1);
+    assert_eq!(restored, planned);
+}
+
+#[test]
 fn mixed_controls_measurements_and_battery_round_trip_without_replanning() {
     let directory = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(directory.path()).unwrap();

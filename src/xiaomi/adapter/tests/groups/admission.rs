@@ -213,7 +213,7 @@ fn native_group_publication_preserves_complete_configuration_on_storage_failure(
         assert!(c.publication.current().published_device(&member).is_none());
 
         let mut db = open_database(c.store.path());
-        db.batch_execute("CREATE TRIGGER fail_configuration BEFORE INSERT ON light_group_member WHEN NEW.member_did = 'member-new' BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        db.batch_execute("CREATE TRIGGER fail_configuration BEFORE UPDATE OF settings_json ON home_configuration WHEN EXISTS (SELECT 1 FROM json_each(NEW.settings_json, '$.groups') g, json_each(g.value, '$.members') m WHERE m.value = 'member-new') BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
         // A newly confirmed member changes the candidate relation; the serving
         // source, identity and repair inputs must remain on the old full view.
         {

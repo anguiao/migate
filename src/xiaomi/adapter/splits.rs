@@ -20,6 +20,7 @@ pub(super) fn retained(splits: &[SplitDevice], home: &BTreeSet<String>) -> Vec<S
 pub(super) fn selected(
     catalog: &CloudDeviceCatalog,
     home: &BTreeSet<String>,
+    known: &[SplitDevice],
 ) -> Result<Vec<SplitDevice>, &'static str> {
     let mut channels = BTreeSet::new();
     let mut splits = Vec::new();
@@ -27,6 +28,12 @@ pub(super) fn selected(
         let Some(split) = &record.split else { continue };
         if !home.contains(&record.did) {
             continue;
+        }
+        if known
+            .iter()
+            .any(|alias| alias.did == record.did && alias.parent_did != split.parent_did)
+        {
+            return Err("panel split conflicts with its confirmed parent");
         }
         if record.did == split.parent_did
             || !channels.insert((split.parent_did.as_str(), split.siid))

@@ -6,6 +6,7 @@ pub use light::{LightMode, LightPatch, LightProfile, LightProfileKind, LightSnap
 pub(crate) use range::mired_span;
 pub use range::{NumericRange, RangeError, TemperatureInterval};
 
+use serde::{Deserialize, Serialize};
 use std::{error::Error, fmt};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,7 +16,10 @@ pub enum Command {
     Toggle,
 }
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
 pub struct DeviceKey {
     pub source: String,
     pub id: String,
@@ -78,7 +82,8 @@ pub enum FunctionKind {
 }
 
 /// The last confirmed operating mode of a physical load relay.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RelayMode {
     Wired,
     Wireless,
@@ -674,7 +679,10 @@ impl fmt::Display for CommandError {
 
 impl Error for CommandError {}
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
 pub struct FunctionKey {
     pub device: DeviceKey,
     pub id: String,

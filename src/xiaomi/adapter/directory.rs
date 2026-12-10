@@ -70,8 +70,7 @@ impl Directory {
         self.relations = Relations::restored(&scope, &saved.groups);
         self.split_devices.clone_from(&saved.split_devices);
         self.scope = Some(scope);
-        for committed in saved.source_descriptions() {
-            let raw = &committed.raw;
+        for (raw, native) in saved.admissions() {
             if saved.is_split_alias(&raw.key) {
                 continue;
             }
@@ -85,7 +84,10 @@ impl Directory {
                         target: Some((raw.model.clone(), raw.instance_type.clone())),
                         reason: error.to_string(),
                     });
-                    committed
+                    SourceDescription {
+                        raw: raw.clone(),
+                        native: native.cloned(),
+                    }
                 }
             };
             slot.latest_description = Some(description);

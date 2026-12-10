@@ -58,13 +58,24 @@ fn initializes_and_restores_independent_identities() {
                 .get_result::<Version>(&mut db)
                 .unwrap()
                 .user_version,
-            14
+            15
         );
+        let topology_tables = sql_query(
+            "SELECT name FROM sqlite_schema WHERE type = 'table'
+             AND name NOT GLOB 'sqlite_*' AND name NOT GLOB 'xiaomi_*'
+             AND name NOT IN ('identity', 'blobs') ORDER BY name",
+        )
+        .load::<Column>(&mut db)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.name)
+        .collect::<Vec<_>>();
+        assert_eq!(topology_tables, ["device_admission", "home_configuration"]);
         let identity = store.load_identity().unwrap();
         assert_eq!(identity.bridge_id.len(), 32);
         let metadata = sql_query(
             "SELECT root_version, max_endpoint, waiting_for_home, uid, home_id
-             FROM configuration_metadata WHERE id = 1",
+             FROM home_configuration WHERE id = 1",
         )
         .get_result::<Metadata>(&mut db)
         .unwrap();
@@ -273,7 +284,13 @@ fn uses_final_config_directory_and_reports_io_failure() {
 }
 
 #[test]
-fn schema_13_is_rejected_without_modifying_data_or_permissions() {
+fn old_schemas_are_rejected_without_modifying_data_or_permissions() {
+    for version in [13, 14] {
+        assert_unsupported_schema_is_untouched(version);
+    }
+}
+
+fn assert_unsupported_schema_is_untouched(version: u8) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("data");
     fs::create_dir(&dir).unwrap();
@@ -284,9 +301,10 @@ fn schema_13_is_rejected_without_modifying_data_or_permissions() {
     }
     let path = dir.join("state.db");
     let mut db = open_database(&path);
+    db.batch_execute(&format!("PRAGMA user_version = {version}"))
+        .unwrap();
     db.batch_execute(
-        "PRAGMA user_version = 13;
-         CREATE TABLE bridge_configuration (id INTEGER PRIMARY KEY, json TEXT NOT NULL) STRICT;
+        "CREATE TABLE bridge_configuration (id INTEGER PRIMARY KEY, json TEXT NOT NULL) STRICT;
          INSERT INTO bridge_configuration VALUES (1, '{\"saved\":true}');",
     )
     .unwrap();

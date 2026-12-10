@@ -12,7 +12,7 @@ use super::{
     state::{Context, LogicalSink},
     work::DeviceWork,
 };
-use crate::xiaomi::capability::NativeDescription;
+use crate::xiaomi::capability::{NativeDescription, SourceDescription};
 use crate::{
     configuration::{
         CommittedConfiguration, DerivedConfiguration, OperationKind, Plan, PlanOperation, Scope,
@@ -288,10 +288,13 @@ impl SourceHandle {
             });
         let devices = if waiting {
             current
-                .source_descriptions()
-                .filter(|description| directory.devices.contains_key(&description.raw.key.id))
-                .map(|description| SourceDevice {
-                    description,
+                .admissions()
+                .filter(|(raw, _)| directory.devices.contains_key(&raw.key.id))
+                .map(|(raw, native)| SourceDevice {
+                    description: SourceDescription {
+                        raw: raw.clone(),
+                        native: native.cloned(),
+                    },
                     fresh: false,
                 })
                 .collect()

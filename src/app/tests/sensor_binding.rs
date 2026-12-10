@@ -1,4 +1,4 @@
-use super::status;
+use super::{status, support::assert_one_settings_write};
 use crate::storage::tests::database::open_database;
 use crate::{
     app::App,
@@ -10,7 +10,7 @@ use crate::{
     terminal::bridge::Context,
     xiaomi::{adapter::tests::app_source::AppSource, capability::tests::model_fixture::native_for},
 };
-use diesel::{connection::SimpleConnection, prelude::*, sql_query, sql_types::Text};
+use diesel::connection::SimpleConnection;
 use futures_lite::future::block_on;
 use std::rc::Rc;
 
@@ -80,15 +80,7 @@ fn setup_with_sensor_range(store: &Store, sensor_range: MeasurementRange) -> App
 }
 
 #[test]
-fn changing_a_temperature_binding_updates_only_its_target_row() {
-    #[derive(QueryableByName)]
-    struct Written {
-        #[diesel(sql_type = Text)]
-        target: String,
-        #[diesel(sql_type = Text)]
-        sensor: String,
-    }
-
+fn changing_a_temperature_binding_saves_one_home_row_and_no_device_descriptions() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     let source = setup(&store);
@@ -100,31 +92,12 @@ fn changing_a_temperature_binding_updates_only_its_target_row() {
     assert!(app.bind_sensor(target.clone(), sensor.clone()).unwrap());
     assert!(app.bind_sensor(other.clone(), sensor.clone()).unwrap());
 
-    let mut db = open_database(store.path());
-    db.batch_execute(
-        "CREATE TABLE writes (target TEXT NOT NULL, sensor TEXT NOT NULL) STRICT;
-         CREATE TRIGGER audit_binding AFTER UPDATE ON sensor_binding
-           BEGIN INSERT INTO writes VALUES (NEW.target_device_id, NEW.sensor_device_id); END;
-         CREATE TRIGGER reject_binding_insert BEFORE INSERT ON sensor_binding
-           BEGIN SELECT RAISE(ABORT, 'new binding'); END;
-         CREATE TRIGGER reject_binding_delete BEFORE DELETE ON sensor_binding
-           BEGIN SELECT RAISE(ABORT, 'deleted binding'); END;
-         CREATE TRIGGER reject_description BEFORE UPDATE ON device_admission
-           BEGIN SELECT RAISE(ABORT, 'description rewrite'); END;
-         CREATE TRIGGER reject_metadata BEFORE UPDATE ON configuration_metadata
-           BEGIN SELECT RAISE(ABORT, 'metadata rewrite'); END;",
-    )
-    .unwrap();
-    assert!(
-        app.bind_sensor(target.clone(), replacement.clone())
-            .unwrap()
-    );
-    let rows = sql_query("SELECT target, sensor FROM writes")
-        .load::<Written>(&mut db)
-        .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].target, "ac");
-    assert_eq!(rows[0].sensor, "sensor2");
+    assert_one_settings_write(&store, || {
+        assert!(
+            app.bind_sensor(target.clone(), replacement.clone())
+                .unwrap()
+        );
+    });
     let saved = store.devices().load_configuration().unwrap();
     assert_eq!(saved.sensor_bindings[&target], replacement);
     assert_eq!(saved.sensor_bindings[&other], sensor);
@@ -335,8 +308,7 @@ fn validation_multiple_targets_and_failed_saves_preserve_existing_projections() 
         source.allow("sensor2");
         // A failed write leaves the old relation live; repeated same-source binding is a no-op.
         open_database(store.path()).batch_execute(
-            "CREATE TRIGGER reject_binding AFTER UPDATE ON sensor_binding BEGIN SELECT RAISE(ABORT, 'injected binding failure'); END;
-             CREATE TRIGGER reject_unbinding AFTER DELETE ON sensor_binding BEGIN SELECT RAISE(ABORT, 'injected unbinding failure'); END;"
+            "CREATE TRIGGER reject_binding AFTER UPDATE ON home_configuration BEGIN SELECT RAISE(ABORT, 'injected binding failure'); END;"
         ).unwrap();
         let before = app.current();
         let committed = app.committed.listen();
@@ -494,7 +466,7 @@ fn removing_and_readmitting_the_bound_sensor_requires_a_new_binding() {
                 .contains("unbound")
         );
         open_database(store.path()).batch_execute(
-            "CREATE TRIGGER reject_repeat AFTER DELETE ON sensor_binding BEGIN SELECT RAISE(ABORT, 'unexpected write'); END;"
+            "CREATE TRIGGER reject_repeat AFTER UPDATE ON home_configuration BEGIN SELECT RAISE(ABORT, 'unexpected write'); END;"
         ).unwrap();
         assert!(
             run(&terminal, "unbind-sensor ac air-conditioner:3")
@@ -598,7 +570,7 @@ fn removal_clears_the_bound_target_or_all_bindings_to_a_shared_sensor() {
 }
 
 #[test]
-fn a_failure_after_deleting_identity_rolls_back_lan_and_shared_bindings() {
+fn failed_home_write_rolls_back_device_removal_lan_and_shared_bindings() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     let source = setup(&store);
@@ -626,9 +598,10 @@ fn a_failure_after_deleting_identity_rolls_back_lan_and_shared_bindings() {
     store.lan().save(&lan).unwrap();
     let mut db = open_database(store.path());
     db.batch_execute(
-        "CREATE TRIGGER fail_after_identity AFTER DELETE ON device_identity WHEN OLD.device_id = 'sensor'
+        "CREATE TRIGGER fail_after_removal AFTER UPDATE OF settings_json ON home_configuration
          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
-    ).unwrap();
+    )
+    .unwrap();
     let error = source.remove(&lan.did).unwrap_err();
     assert!(error.to_string().contains("withdraw device sources"));
     assert!(app.is_stopped());
@@ -638,8 +611,7 @@ fn a_failure_after_deleting_identity_rolls_back_lan_and_shared_bindings() {
         store.lan().load(&lan.scope, &lan.did).unwrap(),
         Some(lan.clone())
     );
-    db.batch_execute("DROP TRIGGER fail_after_identity")
-        .unwrap();
+    db.batch_execute("DROP TRIGGER fail_after_removal").unwrap();
 
     let restored = AppSource::new(&store, None);
     let app = App::open(restored.handle.clone(), store.clone());

@@ -1,4 +1,4 @@
-//! Configuration persistence through relational rows and per-device documents.
+//! Configuration persistence through household settings and per-device descriptions.
 
 use super::{
     database::{native_json, open_database, overwrite_native_json},
@@ -40,6 +40,18 @@ fn persists_the_complete_original_miot_description() {
     .configuration;
     save(&store, &configuration);
     assert_eq!(load(&store).descriptions[0].instance, expected);
+    let settings: String = crate::storage::schema::home_configuration::table
+        .select(crate::storage::schema::home_configuration::settings_json)
+        .first(&mut *store.connection())
+        .unwrap();
+    let settings: Value = serde_json::from_str(&settings).unwrap();
+    assert!(settings.get("descriptions").is_none());
+    assert!(settings["devices"][0].get("native").is_none());
+    assert!(
+        !settings
+            .to_string()
+            .contains("unrecognized-vendor-extension")
+    );
     assert_eq!(
         load(&store).descriptions[0].name.as_deref(),
         Some("devcea.light.ls2307")
@@ -234,23 +246,25 @@ fn stored_identity_names_and_endpoints_survive_withdrawal_and_republication() {
 #[test]
 fn invalid_stored_publications_preserve_the_original_bytes_and_bridge_identity() {
     for sql in [
-        "UPDATE function_reservation SET function_id = '' WHERE endpoint = 5",
-        "UPDATE function_reservation SET endpoint = 65535 WHERE endpoint = 5",
-        "UPDATE device_identity SET endpoint = 3",
-        "UPDATE device_identity SET unique_id = 'broken'",
-        "UPDATE device_identity SET configuration_version = 0",
-        "UPDATE function_reservation SET endpoint = 2 WHERE endpoint = 3",
-        "UPDATE configuration_metadata SET root_version = 0",
-        "UPDATE configuration_metadata SET max_endpoint = 3",
-        "UPDATE configuration_metadata SET uid = NULL, home_id = NULL",
-        "UPDATE configuration_metadata SET uid = NULL",
-        "UPDATE configuration_metadata SET waiting_for_home = 2",
-        "DELETE FROM configuration_metadata",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].functions[2].id', '')",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].functions[2].endpoint', 65535)",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].endpoint', 3)",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].unique_id', 'broken')",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].configuration_version', 0)",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].functions[0].endpoint', 2)",
+        "UPDATE home_configuration SET root_version = 0",
+        "UPDATE home_configuration SET max_endpoint = 3",
+        "UPDATE home_configuration SET uid = NULL, home_id = NULL",
+        "UPDATE home_configuration SET uid = NULL",
+        "UPDATE home_configuration SET waiting_for_home = 2",
+        "DELETE FROM home_configuration",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.descriptions', json('[]'))",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].native', json('{}'))",
         "UPDATE device_admission SET native_json = json_set(native_json, '$.functions[2].kind', 'unknown')",
-        "UPDATE device_identity SET label = '123456789012345678901234567890123'",
-        "DELETE FROM function_reservation",
-        "DELETE FROM function_reservation WHERE endpoint = 5",
-        "DELETE FROM device_identity",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].label', '123456789012345678901234567890123')",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].functions', json('[]'))",
+        "UPDATE home_configuration SET settings_json = json_remove(settings_json, '$.devices[0].functions[2]')",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices', json('[]'))",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -269,11 +283,11 @@ fn failed_configuration_write_does_not_allocate_endpoints() {
     let multi = fixture("multi", "cuco.plug.cp7pd", MULTI);
     let plan = next(&before, scope("account", "home"), vec![multi.clone()]);
     let planned = &plan.configuration;
-    store.connection().batch_execute("CREATE TRIGGER reject_configuration AFTER UPDATE ON configuration_metadata BEGIN SELECT RAISE(ABORT, 'secret'); END;").unwrap();
+    store.connection().batch_execute("CREATE TRIGGER reject_configuration AFTER UPDATE ON home_configuration BEGIN SELECT RAISE(ABORT, 'secret'); END;").unwrap();
     assert!(
         store
             .devices()
-            .commit_configuration(&before, planned, &plan.confirmed_admissions, None)
+            .commit_topology(&before, planned, &plan.confirmed_admissions, None)
             .is_err()
     );
     assert_eq!(load(&store), before);
@@ -358,13 +372,13 @@ fn admission_requires_confirmation_and_an_update_cannot_recreate_a_missing_row()
     assert!(
         store
             .devices()
-            .commit_configuration(&before, &plan.configuration, &Default::default(), None)
+            .commit_topology(&before, &plan.configuration, &Default::default(), None)
             .is_err()
     );
     assert_eq!(load(&store), before);
     store
         .devices()
-        .commit_configuration(
+        .commit_topology(
             &before,
             &plan.configuration,
             &plan.confirmed_admissions,
@@ -380,14 +394,14 @@ fn admission_requires_confirmation_and_an_update_cannot_recreate_a_missing_row()
     candidate.descriptions[0].name = Some("New description".into());
     let error = store
         .devices()
-        .commit_configuration(&current, &candidate, &plan.confirmed_admissions, None)
+        .commit_topology(&current, &candidate, &plan.confirmed_admissions, None)
         .unwrap_err();
     assert!(error.to_string().contains("SQLite record is missing"));
     assert!(load(&store).descriptions.is_empty());
 }
 
 #[test]
-fn unpublished_admission_changes_are_written_without_publication_or_identity_writes() {
+fn unpublished_admission_changes_preserve_other_descriptions_and_publication() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let previous = seed(&store, vec![fixture("outlet", "cuco.plug.v3", OUTLET)]);
@@ -398,24 +412,20 @@ fn unpublished_admission_changes_are_written_without_publication_or_identity_wri
     let confirmations = [unsupported.key].into_iter().collect();
     let mut db = open_database(store.path());
     db.batch_execute(
-        "CREATE TRIGGER reject_identity BEFORE UPDATE ON device_identity
-           BEGIN SELECT RAISE(ABORT, 'identity rewrite'); END;
-         CREATE TRIGGER reject_metadata BEFORE UPDATE ON configuration_metadata
-           BEGIN SELECT RAISE(ABORT, 'metadata rewrite'); END;
-         CREATE TRIGGER reject_existing_description BEFORE UPDATE ON device_admission
+        "CREATE TRIGGER reject_existing_description BEFORE UPDATE ON device_admission
            WHEN NEW.device_id = 'outlet' BEGIN SELECT RAISE(ABORT, 'unrelated description'); END;",
     )
     .unwrap();
     store
         .devices()
-        .commit_configuration(&previous, &candidate, &confirmations, None)
+        .commit_topology(&previous, &candidate, &confirmations, None)
         .unwrap();
     assert_eq!(load(&store), candidate);
     let mut changed = candidate.clone();
     changed.descriptions[1].diagnostic = Some("A different recognition issue".into());
     store
         .devices()
-        .commit_configuration(&candidate, &changed, &Default::default(), None)
+        .commit_topology(&candidate, &changed, &Default::default(), None)
         .unwrap();
     assert_eq!(load(&store), changed);
     assert_eq!(previous.derive().published, changed.derive().published);
@@ -473,11 +483,11 @@ fn confirmed_relations_and_historical_reservations_commit_as_one_configuration()
     let mut changed = planned.clone();
     changed.groups.clear();
     changed.devices[0].label = "Must not persist".into();
-    store.connection().batch_execute("CREATE TRIGGER reject_clear AFTER UPDATE ON device_identity BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
+    store.connection().batch_execute("CREATE TRIGGER reject_clear AFTER UPDATE OF settings_json ON home_configuration BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
     assert!(
         store
             .devices()
-            .commit_configuration(&planned, &changed, &Default::default(), None)
+            .commit_topology(&planned, &changed, &Default::default(), None)
             .is_err()
     );
     assert_eq!(
@@ -497,16 +507,10 @@ fn failed_topology_commit_rolls_back_the_subscription_reset_and_all_rows() {
         &store,
         vec![fixture("light", "xiaomi.light.ceil04", CEILING)],
     );
-    before.groups.push(configuration::GroupRelation {
-        group_did: "group-one".into(),
-        record_did: "record-one".into(),
-        model: "xiaomi.group".into(),
-        instance_type: None,
-        is_physical: false,
-        active: true,
-        error: None,
-        members: vec!["light".into()],
-    });
+    before.groups = vec![
+        fixtures::relation("group-one", &["light"], false, true),
+        fixtures::relation("group-two", &["light"], false, true),
+    ];
     save(&store, &before);
 
     let mut instance: Value = serde_json::from_str(CEILING).unwrap();
@@ -520,6 +524,7 @@ fn failed_topology_commit_rolls_back_the_subscription_reset_and_all_rows() {
     .configuration;
     after.groups = before.groups.clone();
     after.groups[0].members.push("other".into());
+    after.groups[1].error = Some("updated group diagnostic".into());
     assert_ne!(after.descriptions, before.descriptions);
     assert_ne!(after.devices[0].native, before.devices[0].native);
     assert_ne!(after.groups, before.groups);
@@ -534,8 +539,8 @@ fn failed_topology_commit_rolls_back_the_subscription_reset_and_all_rows() {
     store
         .connection()
         .batch_execute(
-            "CREATE TRIGGER reject_group AFTER INSERT ON light_group_member
-         BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+            "CREATE TRIGGER reject_group AFTER UPDATE OF settings_json ON home_configuration
+               BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
         )
         .unwrap();
     let saved_db = std::fs::read(store.path()).unwrap();
@@ -543,7 +548,7 @@ fn failed_topology_commit_rolls_back_the_subscription_reset_and_all_rows() {
     assert!(
         store
             .devices()
-            .commit_configuration(
+            .commit_topology(
                 &before,
                 &after,
                 &Default::default(),
@@ -568,7 +573,7 @@ fn failed_topology_commit_rolls_back_the_subscription_reset_and_all_rows() {
         .unwrap();
     store
         .devices()
-        .commit_configuration(
+        .commit_topology(
             &before,
             &after,
             &Default::default(),
@@ -594,13 +599,13 @@ fn failed_topology_commit_rolls_back_the_subscription_reset_and_all_rows() {
 #[test]
 fn storage_rejects_invalid_relay_identity_and_missing_function_reservation() {
     for sql in [
-        "UPDATE relay_channel SET mode = 'unsupported'",
-        "UPDATE relay_channel SET device_type = 'unsupported'",
-        "UPDATE relay_channel SET unique_id = 'invalid' WHERE function_id = 'relay:2'",
-        "UPDATE relay_channel SET label = '123456789012345678901234567890123'",
-        "UPDATE relay_channel SET function_id = 'relay:99' WHERE function_id = 'relay:2'",
-        "UPDATE relay_channel SET configuration_version = 4294967296",
-        "UPDATE relay_channel SET unique_id = (SELECT unique_id FROM device_identity) WHERE function_id = 'relay:2'",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.relay_channels[0].mode', 'unsupported')",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.relay_channels[0].device_type', 'unsupported')",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.relay_channels[0].unique_id', 'invalid')",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.relay_channels[0].label', '123456789012345678901234567890123')",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.relay_channels[0].key.id', 'relay:99')",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.relay_channels[0].configuration_version', 4294967296)",
+        "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.relay_channels[0].unique_id', json_extract(settings_json, '$.devices[0].unique_id'))",
     ] {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();

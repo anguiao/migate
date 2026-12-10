@@ -46,7 +46,7 @@ fn discarding_subscriptions_preserves_other_protocol_records() {
     let configuration = database.devices().load_configuration().unwrap();
     database
         .devices()
-        .commit_configuration(
+        .commit_topology(
             &configuration,
             &configuration,
             &Default::default(),

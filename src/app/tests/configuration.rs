@@ -51,11 +51,7 @@ fn directory_rename_writes_one_description_and_preserves_publication_versions() 
     db.batch_execute(
         "CREATE TABLE writes (device_id TEXT NOT NULL) STRICT;
          CREATE TRIGGER audit_description AFTER UPDATE ON device_admission
-           BEGIN INSERT INTO writes VALUES (NEW.device_id); END;
-         CREATE TRIGGER reject_identity BEFORE UPDATE ON device_identity
-           BEGIN SELECT RAISE(ABORT, 'identity rewrite'); END;
-         CREATE TRIGGER reject_metadata BEFORE UPDATE ON configuration_metadata
-           BEGIN SELECT RAISE(ABORT, 'metadata rewrite'); END;",
+           BEGIN INSERT INTO writes VALUES (NEW.device_id); END;",
     )
     .unwrap();
     source.directory_name(outlet().key(), "Updated catalog name");

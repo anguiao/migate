@@ -35,7 +35,7 @@ fn apply_directory(
         |functions, battery| matter::fixed_shape_with_battery(functions.iter().copied(), battery),
     )
     .unwrap();
-    store.devices().commit_configuration(
+    store.devices().commit_topology(
         &current,
         &plan.configuration,
         &plan.confirmed_admissions,
@@ -45,21 +45,23 @@ fn apply_directory(
 }
 
 #[test]
-fn moving_a_split_releases_its_old_channel_before_a_new_alias_uses_it() {
+fn replacing_the_home_split_directory_rolls_back_as_one_change() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
-    let stable = split("stable", "panel", 3, Some("Original"));
-    let initial =
-        apply_directory(&store, vec![split("b", "panel", 2, None), stable.clone()]).unwrap();
+    let study = split("study-left", "study-panel", 2, Some("Study"));
+    let initial = apply_directory(
+        &store,
+        vec![split("hall-left", "hall-panel", 2, None), study.clone()],
+    )
+    .unwrap();
     let replacement = vec![
-        split("a", "panel", 2, Some("Left")),
-        split("b", "other", 2, Some("Right")),
-        stable.clone(),
+        split("kitchen-left", "kitchen-panel", 2, Some("Kitchen")),
+        study,
     ];
 
     let mut db = open_database(store.path());
     db.batch_execute(
-        "CREATE TRIGGER reject_moved_split BEFORE INSERT ON split_device WHEN NEW.did = 'b'
+        "CREATE TRIGGER reject_replacement AFTER UPDATE OF settings_json ON home_configuration
          BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
     )
     .unwrap();
@@ -70,51 +72,31 @@ fn moving_a_split_releases_its_old_channel_before_a_new_alias_uses_it() {
     );
     assert_eq!(load(&store), initial);
 
-    db.batch_execute("DROP TRIGGER reject_moved_split").unwrap();
+    db.batch_execute("DROP TRIGGER reject_replacement").unwrap();
     apply_directory(&store, replacement.clone()).unwrap();
     assert_eq!(load(&store).split_devices, replacement);
 
-    let swapped = vec![
-        split("a", "other", 2, Some("Left")),
-        split("b", "panel", 2, Some("Right")),
-        stable,
-    ];
-    apply_directory(&store, swapped.clone()).unwrap();
-    assert_eq!(load(&store).split_devices, swapped);
+    apply_directory(&store, Vec::new()).unwrap();
+    assert!(load(&store).split_devices.is_empty());
 }
 
 #[test]
-fn renaming_a_split_updates_only_its_name_column_and_keeps_other_rows() {
+fn equivalent_split_directories_skip_writes_regardless_of_catalog_order() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
-    let unchanged = split("b", "panel", 3, Some("Other"));
-    apply_directory(
-        &store,
-        vec![split("a", "panel", 2, Some("Original")), unchanged.clone()],
-    )
-    .unwrap();
+    let mut splits = vec![
+        split("a", "panel", 2, Some("Left")),
+        split("b", "panel", 3, None),
+    ];
+    let initial = apply_directory(&store, splits.clone()).unwrap();
     open_database(store.path())
         .batch_execute(
-            "CREATE TRIGGER reject_relation_update BEFORE UPDATE OF did, parent_did, siid ON split_device
-               BEGIN SELECT RAISE(ABORT, 'relation rewrite'); END;
-             CREATE TRIGGER reject_other_update BEFORE UPDATE ON split_device WHEN NEW.did <> 'a'
-               BEGIN SELECT RAISE(ABORT, 'unrelated rewrite'); END;
-             CREATE TRIGGER reject_insert BEFORE INSERT ON split_device
-               BEGIN SELECT RAISE(ABORT, 'relation insert'); END;
-             CREATE TRIGGER reject_delete BEFORE DELETE ON split_device
-               BEGIN SELECT RAISE(ABORT, 'relation delete'); END;",
+            "CREATE TRIGGER reject_update BEFORE UPDATE ON home_configuration
+               BEGIN SELECT RAISE(ABORT, 'unexpected directory write'); END;",
         )
         .unwrap();
 
-    for name in [Some("Changed"), None] {
-        let renamed = split("a", "panel", 2, name);
-        let records = vec![renamed, unchanged.clone()];
-        assert_eq!(
-            apply_directory(&store, records.clone())
-                .unwrap()
-                .split_devices,
-            records,
-        );
-        assert_eq!(load(&store).split_devices, records);
-    }
+    splits.reverse();
+    apply_directory(&store, splits).unwrap();
+    assert_eq!(load(&store), initial);
 }

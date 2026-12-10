@@ -199,16 +199,24 @@ pub(super) async fn run(
         }
         let mut catalog_problem = None;
         let catalog = match result {
-            Ok(catalog) => match super::splits::selected(&catalog, &home_members) {
-                Ok(splits) => Some((catalog, splits)),
-                Err(reason) => {
-                    log::warn!(
-                        "Panel split catalog read failed; keeping confirmed relations: {reason}"
-                    );
-                    catalog_problem = Some(reason.to_owned());
-                    None
+            Ok(catalog) => {
+                let live = context.directory.borrow();
+                let known_splits = if live.scope.as_ref() == Some(&scope) {
+                    live.split_devices()
+                } else {
+                    &[]
+                };
+                match super::splits::selected(&catalog, &home_members, known_splits) {
+                    Ok(splits) => Some((catalog, splits)),
+                    Err(reason) => {
+                        log::warn!(
+                            "Panel split catalog read failed; keeping confirmed relations: {reason}"
+                        );
+                        catalog_problem = Some(reason.to_owned());
+                        None
+                    }
                 }
-            },
+            }
             Err(error) => {
                 log::warn!("Device catalog read failed; keeping confirmed relations: {error}");
                 catalog_problem = Some(error.to_string());

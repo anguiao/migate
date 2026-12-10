@@ -9,6 +9,7 @@ use crate::{
     device::{DeviceKey, FunctionKey, PhysicalDeviceDescription, RelayMode},
     xiaomi::capability::{NativeDescription, RawDescription, RepairPlan, SourceDescription},
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
@@ -16,12 +17,14 @@ use std::{
 
 mod derivation;
 mod plan;
+mod sensor_bindings;
 mod validation;
 
 pub(crate) use plan::{plan, withdraw};
 
 /// The current account and home. The bridge group id is derived, never stored.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Scope {
     pub uid: String,
     pub home_id: String,
@@ -32,7 +35,8 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GroupRelation {
     pub group_did: String,
     pub record_did: String,
@@ -44,9 +48,10 @@ pub(crate) struct GroupRelation {
     pub members: Vec<String>,
 }
 
-/// A split directory record belonging to the selected home. The parent may
-/// be outside the home; in that case the record remains an excluded alias.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A relay alias listed in the selected home. If its panel is absent from
+/// the directory, the alias is still excluded from independent admission.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SplitDevice {
     pub did: String,
     pub parent_did: String,
@@ -70,13 +75,15 @@ pub(crate) enum Withdrawal {
     Deactivated(Option<GroupRelation>),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CommittedFunction {
     pub id: String,
     pub endpoint: u16,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CommittedDevice {
     pub key: DeviceKey,
     pub unique_id: String,
@@ -84,11 +91,13 @@ pub(crate) struct CommittedDevice {
     pub label: String,
     pub configuration_version: u32,
     pub functions: Vec<CommittedFunction>,
+    #[serde(skip)]
     pub native: Option<NativeDescription>,
 }
 
 /// The reserved accessory identity and the last confirmed mode of one relay.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RelayChannel {
     pub scope: Scope,
     pub key: FunctionKey,
@@ -100,7 +109,8 @@ pub(crate) struct RelayChannel {
     pub device_type: RelayType,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum RelayType {
     Switch,
     Light,
@@ -115,17 +125,25 @@ impl RelayType {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// The household JSON contains only settings. Storage supplies metadata and admissions separately.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CommittedConfiguration {
+    #[serde(skip)]
     pub scope: Option<Scope>,
+    #[serde(skip)]
     pub waiting_for_home: bool,
+    #[serde(skip)]
     pub root_version: u32,
+    #[serde(skip)]
     pub max_endpoint: u16,
     pub devices: Vec<CommittedDevice>,
+    #[serde(skip)]
     pub descriptions: Vec<RawDescription>,
     pub groups: Vec<GroupRelation>,
     pub split_devices: Vec<SplitDevice>,
     pub relay_channels: Vec<RelayChannel>,
+    #[serde(with = "sensor_bindings")]
     pub sensor_bindings: BTreeMap<FunctionKey, FunctionKey>,
 }
 
@@ -247,14 +265,18 @@ pub(crate) struct PlanInput<'a> {
 }
 
 impl CommittedConfiguration {
-    /// Join the validated stored input with its effective model once per source.
-    pub(crate) fn source_descriptions(&self) -> impl Iterator<Item = SourceDescription> + '_ {
-        self.descriptions.iter().map(|raw| SourceDescription {
-            raw: raw.clone(),
-            native: self
-                .device(&raw.key)
-                .and_then(|device| device.native.clone()),
-        })
+    /// An admitted source can exist before it has a recognized device identity.
+    pub(crate) fn admissions(
+        &self,
+    ) -> impl Iterator<Item = (&RawDescription, Option<&NativeDescription>)> {
+        let native: BTreeMap<_, _> = self
+            .devices
+            .iter()
+            .filter_map(|device| Some((&device.key, device.native.as_ref()?)))
+            .collect();
+        self.descriptions
+            .iter()
+            .map(move |raw| (raw, native.get(&raw.key).copied()))
     }
 
     pub(crate) fn empty() -> Self {

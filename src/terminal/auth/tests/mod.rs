@@ -470,8 +470,8 @@ fn online_logout_keeps_a_failed_transaction_and_waits_for_stop_after_commit() {
     let online = OnlineAuth::new(&auth, Path::new("migate"), directory.path());
     let mut db = open_database(store.path());
     db.batch_execute(
-        "UPDATE configuration_metadata SET uid = 'first', home_id = 'home';
-         CREATE TRIGGER fail_logout BEFORE UPDATE OF waiting_for_home ON configuration_metadata
+        "UPDATE home_configuration SET uid = 'first', home_id = 'home';
+         CREATE TRIGGER fail_logout BEFORE UPDATE OF waiting_for_home ON home_configuration
          BEGIN SELECT RAISE(ABORT, 'test cleanup failure'); END;",
     )
     .unwrap();

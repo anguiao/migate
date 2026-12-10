@@ -14,22 +14,16 @@ impl App {
         source: FunctionKey,
     ) -> Result<bool, String> {
         let current = self.current();
-        let previous = current.configuration.sensor_bindings.get(&target);
-        if previous == Some(&source) {
+        if current.configuration.sensor_bindings.get(&target) == Some(&source) {
             return Ok(false);
         }
         self.validate_binding_function(&current, &target, true)?;
         self.validate_binding_function(&current, &source, false)?;
         let mut configuration = (*current.configuration).clone();
-        configuration
-            .sensor_bindings
-            .insert(target.clone(), source.clone());
-        self.commit_settings(
-            &current,
-            configuration,
-            |store| store.bind_sensor(&target, &source, previous.is_some()),
-            |next| activate_temperature_bindings(&next.configuration, &next.entries),
-        )
+        configuration.sensor_bindings.insert(target, source);
+        self.commit_settings(&current, configuration, |next| {
+            activate_temperature_bindings(&next.configuration, &next.entries)
+        })
         .map_err(|error| error.to_string())?;
         Ok(true)
     }
@@ -68,12 +62,9 @@ impl App {
         }
         let mut configuration = (*current.configuration).clone();
         configuration.sensor_bindings.remove(target);
-        self.commit_settings(
-            &current,
-            configuration,
-            |store| store.unbind_sensor(target),
-            |next| activate_temperature_bindings(&next.configuration, &next.entries),
-        )
+        self.commit_settings(&current, configuration, |next| {
+            activate_temperature_bindings(&next.configuration, &next.entries)
+        })
         .map_err(|error| error.to_string())?;
         Ok(true)
     }

@@ -1,7 +1,7 @@
 use super::{
     StorageError, Store, lan,
     schema::{
-        configuration_metadata, xiaomi_account, xiaomi_account_recovery, xiaomi_ha_client,
+        home_configuration, xiaomi_account, xiaomi_account_recovery, xiaomi_ha_client,
         xiaomi_ha_oauth, xiaomi_hub, xiaomi_mijia_session,
     },
 };
@@ -428,12 +428,12 @@ impl XiaomiStore {
                 diesel::delete(xiaomi_hub::table).execute(db)?;
                 diesel::delete(xiaomi_account::table).execute(db)?;
                 diesel::update(
-                    configuration_metadata::table
+                    home_configuration::table
                         .find(1)
-                        .filter(configuration_metadata::uid.is_not_null())
-                        .filter(configuration_metadata::waiting_for_home.eq(0)),
+                        .filter(home_configuration::uid.is_not_null())
+                        .filter(home_configuration::waiting_for_home.eq(0)),
                 )
-                .set(configuration_metadata::waiting_for_home.eq(1))
+                .set(home_configuration::waiting_for_home.eq(1))
                 .execute(db)?;
                 Ok(())
             })

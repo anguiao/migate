@@ -115,7 +115,7 @@ impl AppSource {
             configuration.waiting_for_home = false;
             store
                 .devices()
-                .commit_configuration(&previous, &configuration, &Default::default(), None)
+                .commit_topology(&previous, &configuration, &Default::default(), None)
                 .unwrap();
         }
         if configuration.scope.is_none() {

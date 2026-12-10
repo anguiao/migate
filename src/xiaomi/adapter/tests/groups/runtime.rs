@@ -341,7 +341,8 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
             // records the retryable failure.
             let mut db = open_database(store.path());
             db.batch_execute(
-                "CREATE TRIGGER fail_identity BEFORE INSERT ON light_group_member
+                "CREATE TRIGGER fail_group BEFORE UPDATE OF settings_json ON home_configuration
+                 WHEN json_extract(OLD.settings_json, '$.groups') != json_extract(NEW.settings_json, '$.groups')
                  BEGIN SELECT RAISE(ABORT, 'injected'); END;",
             )
             .unwrap();

@@ -6,7 +6,7 @@ use std::path::{self, Path};
 use url::Url;
 
 /// Current application schema version.
-pub(super) const CURRENT_VERSION: i64 = 14;
+pub(super) const CURRENT_VERSION: i64 = 15;
 
 pub(super) const SCHEMA: &str = include_str!("schema.sql");
 pub(super) const FILE_NAME: &str = "state.db";
@@ -132,46 +132,14 @@ diesel::table! {
 }
 
 diesel::table! {
-    configuration_metadata (id) {
+    home_configuration (id) {
         id -> BigInt,
         uid -> Nullable<Text>,
         home_id -> Nullable<Text>,
         waiting_for_home -> BigInt,
         root_version -> BigInt,
         max_endpoint -> BigInt,
-    }
-}
-
-diesel::table! {
-    device_identity (source, device_id) {
-        source -> Text,
-        device_id -> Text,
-        unique_id -> Text,
-        endpoint -> BigInt,
-        label -> Text,
-        configuration_version -> BigInt,
-    }
-}
-
-diesel::table! {
-    function_reservation (source, device_id, function_id) {
-        source -> Text,
-        device_id -> Text,
-        function_id -> Text,
-        endpoint -> BigInt,
-    }
-}
-
-diesel::table! {
-    relay_channel (source, device_id, function_id) {
-        source -> Text,
-        device_id -> Text,
-        function_id -> Text,
-        unique_id -> Text,
-        label -> Text,
-        configuration_version -> BigInt,
-        device_type -> Text,
-        mode -> Nullable<Text>,
+        settings_json -> Text,
     }
 }
 
@@ -185,44 +153,5 @@ diesel::table! {
         diagnostic -> Nullable<Text>,
         instance_json -> Text,
         native_json -> Nullable<Text>,
-    }
-}
-
-diesel::table! {
-    light_group (group_did) {
-        group_did -> Text,
-        record_did -> Text,
-        model -> Text,
-        instance_type -> Nullable<Text>,
-        is_physical -> BigInt,
-        active -> BigInt,
-        error -> Nullable<Text>,
-    }
-}
-
-diesel::table! {
-    light_group_member (group_did, member_did) {
-        group_did -> Text,
-        member_did -> Text,
-    }
-}
-
-diesel::table! {
-    split_device (did) {
-        did -> Text,
-        parent_did -> Text,
-        siid -> BigInt,
-        name -> Nullable<Text>,
-    }
-}
-
-diesel::table! {
-    sensor_binding (target_source, target_device_id, target_function_id) {
-        target_source -> Text,
-        target_device_id -> Text,
-        target_function_id -> Text,
-        sensor_source -> Text,
-        sensor_device_id -> Text,
-        sensor_function_id -> Text,
     }
 }

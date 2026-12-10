@@ -7,11 +7,9 @@ use super::{
         assert_corruption_preserved, native_document, set_native_document,
         set_native_with_matching_metadata,
     },
-    database::open_database,
     fixtures::{native, planned, save},
 };
 use crate::storage::Store;
-use diesel::connection::SimpleConnection;
 use serde_json::{Value, json};
 
 const OUTLET: &str = include_str!("../../../tests/fixtures/miot/outlet.json");
@@ -177,20 +175,30 @@ fn stored_split_records_require_valid_unique_aliases_and_channels() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     outlet(&store);
-    let mut db = open_database(store.path());
-    db.batch_execute("INSERT INTO split_device VALUES ('a', 'panel', 2, 'Left')")
-        .unwrap();
-
-    for sql in [
-        "INSERT INTO split_device VALUES ('zero', 'panel', 0, 'Left')",
-        "INSERT INTO split_device VALUES ('panel', 'panel', 2, 'Left')",
-        "INSERT INTO split_device VALUES ('a', 'panel', 3, NULL)",
-        "INSERT INTO split_device VALUES ('b', 'panel', 2, NULL)",
+    let mut original = store.devices().load_configuration().unwrap();
+    original
+        .split_devices
+        .push(crate::configuration::SplitDevice {
+            did: "a".into(),
+            parent_did: "panel".into(),
+            siid: 2,
+            name: Some("Left".into()),
+        });
+    store.devices().save_settings(&original).unwrap();
+    assert_eq!(store.devices().load_configuration().unwrap(), original);
+    for expression in [
+        "json_set(settings_json, '$.split_devices[0].siid', 0)",
+        "json_set(settings_json, '$.split_devices[0].parent_did', 'a')",
+        "json_insert(settings_json, '$.split_devices[#]', json_object('did', 'a', 'parent_did', 'panel', 'siid', 3))",
+        "json_insert(settings_json, '$.split_devices[#]', json_object('did', 'b', 'parent_did', 'panel', 'siid', 2))",
+        "json_set(settings_json, '$.split_devices[0].name', ' ')",
     ] {
-        assert!(db.batch_execute(sql).is_err(), "{sql}");
+        assert_corruption_preserved(
+            &store,
+            &format!("UPDATE home_configuration SET settings_json = {expression}"),
+        );
+        store.devices().save_settings(&original).unwrap();
     }
-    assert!(store.devices().load_configuration().is_ok());
-    assert_corruption_preserved(&store, "UPDATE split_device SET name = ' '");
 }
 
 #[test]
@@ -220,23 +228,19 @@ fn identity_keys_unique_ids_and_endpoints_are_enforced() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     outlet_and_light(&store);
-    let mut db = open_database(store.path());
-    for sql in [
-        "INSERT INTO device_identity SELECT * FROM device_identity WHERE device_id = 'light'",
-        "UPDATE device_identity SET endpoint = (SELECT endpoint FROM device_identity WHERE device_id = 'light')
-          WHERE device_id = 'outlet'",
-        "UPDATE device_identity SET unique_id = (SELECT unique_id FROM device_identity WHERE device_id = 'light')
-          WHERE device_id = 'outlet'",
-        "UPDATE function_reservation SET endpoint = (SELECT endpoint FROM function_reservation WHERE device_id = 'light')
-          WHERE device_id = 'outlet'",
-    ] {
-        assert!(db.batch_execute(sql).is_err(), "{sql}");
+    let original = store.devices().load_configuration().unwrap();
+    for field in ["key", "endpoint", "unique_id", "functions[0].endpoint"] {
+        let sql = format!(
+            "UPDATE home_configuration SET settings_json = json_set(settings_json,
+            '$.devices[1].{field}', json_extract(settings_json, '$.devices[0].{field}'))"
+        );
+        assert_corruption_preserved(&store, &sql);
+        store.devices().save_settings(&original).unwrap();
     }
-    assert!(store.devices().load_configuration().is_ok());
 }
 
 #[test]
-fn duplicated_and_orphaned_group_members_are_rejected() {
+fn duplicate_members_and_missing_member_lists_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     outlet(&store);
@@ -254,16 +258,16 @@ fn duplicated_and_orphaned_group_members_are_rejected() {
             members: vec!["outlet".into()],
         });
     save(&store, &configuration);
-    let mut db = open_database(store.path());
-    assert!(
-        db.batch_execute("INSERT INTO light_group_member VALUES ('group-1', 'outlet')")
-            .is_err()
-    );
-    assert!(store.devices().load_configuration().is_ok());
-    assert_corruption_preserved(
-        &store,
-        "UPDATE light_group_member SET group_did = 'missing'",
-    );
+    for expression in [
+        "json_insert(settings_json, '$.groups[0].members[#]', 'outlet')",
+        "json_remove(settings_json, '$.groups[0].members')",
+    ] {
+        assert_corruption_preserved(
+            &store,
+            &format!("UPDATE home_configuration SET settings_json = {expression}"),
+        );
+        store.devices().save_settings(&configuration).unwrap();
+    }
 }
 
 #[test]
@@ -298,7 +302,9 @@ fn stored_source_keys_must_match_their_real_bindings_without_rewriting() {
         changed["functions"][0]["id"] = json!(id);
         changed["recognition"]["core"][0] = json!(id);
         set_native_document(&store, "outlet", &changed);
-        let sql = format!("UPDATE function_reservation SET function_id = '{id}'");
+        let sql = format!(
+            "UPDATE home_configuration SET settings_json = json_set(settings_json, '$.devices[0].functions[0].id', '{id}')"
+        );
         assert_corruption_preserved(&store, &sql);
         assert_eq!(native_document(&store, "outlet"), changed);
     }

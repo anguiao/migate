@@ -564,7 +564,7 @@ fn dynamic_device_names_are_isolated_and_write_failure_preserves_names() {
             "Renamed first"
         );
         let mut db = open_database(store.path());
-        db.batch_execute("CREATE TRIGGER fail_name_write BEFORE UPDATE OF label ON device_identity BEGIN SELECT RAISE(ABORT, 'name write rejected'); END;").unwrap();
+        db.batch_execute("CREATE TRIGGER fail_name_write BEFORE UPDATE OF settings_json ON home_configuration BEGIN SELECT RAISE(ABORT, 'name write rejected'); END;").unwrap();
         assert_eq!(
             write_label(&handler, &im, first_stored.endpoint, "Failed name")
                 .await

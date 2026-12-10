@@ -374,7 +374,7 @@ impl App {
             // model resolves those paths with current ACLs; a different Xiaomi
             // account or home must not inherit the previous scope's requests.
             let scope_changed = current.configuration.scope != plan.configuration.scope;
-            if let Err(error) = self.store.devices().commit_configuration(
+            if let Err(error) = self.store.devices().commit_topology(
                 &current.configuration,
                 &plan.configuration,
                 &plan.confirmed_admissions,

@@ -96,7 +96,7 @@ fn logout_clears_corrupt_credentials_and_preserves_identity_and_matter_data() {
     store.matter().put(7, b"paired").unwrap();
     open_database(store.path())
         .batch_execute(
-            "UPDATE configuration_metadata SET uid = 'uid', home_id = 'home';
+            "UPDATE home_configuration SET uid = 'uid', home_id = 'home';
              INSERT INTO xiaomi_account (id, uid, region) VALUES (1, 'uid', 'us');
              INSERT INTO xiaomi_hub (id, virtual_did, private_key_pem, certificate_pem)
              VALUES (1, '1', 'broken-key', 'broken-certificate');
@@ -130,7 +130,7 @@ fn logout_clears_corrupt_credentials_and_preserves_identity_and_matter_data() {
         assert_eq!(store.load_identity().unwrap(), identity);
         assert_eq!(
             sql_query(
-                "SELECT waiting_for_home FROM configuration_metadata
+                "SELECT waiting_for_home FROM home_configuration
                        WHERE uid = 'uid' AND home_id = 'home'
                        AND NOT EXISTS (SELECT 1 FROM xiaomi_lan)"
             )

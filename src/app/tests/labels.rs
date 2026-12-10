@@ -1,10 +1,10 @@
-use super::{outlet, status};
+use super::{outlet, status, support::assert_one_settings_write};
 use crate::storage::tests::database::open_database;
 use crate::{
     app::App, storage::Store, terminal::bridge::Context,
     xiaomi::adapter::tests::app_source::AppSource,
 };
-use diesel::{connection::SimpleConnection, prelude::*, sql_query, sql_types::Text};
+use diesel::connection::SimpleConnection;
 use futures_lite::future::{block_on, poll_once};
 use std::rc::Rc;
 
@@ -109,7 +109,7 @@ fn failed_name_commit_keeps_the_saved_and_served_name() {
     let committed = app.committed.listen();
     let changed = app.listen();
     open_database(store.path()).batch_execute(
-        "CREATE TRIGGER reject_name AFTER UPDATE OF label ON device_identity BEGIN SELECT RAISE(ABORT, 'injected rename failure'); END;"
+        "CREATE TRIGGER reject_name AFTER UPDATE OF settings_json ON home_configuration BEGIN SELECT RAISE(ABORT, 'injected rename failure'); END;"
     ).unwrap();
     assert!(app.rename(&key, "Changed").is_err());
     assert_eq!(
@@ -142,38 +142,12 @@ fn failed_name_commit_keeps_the_saved_and_served_name() {
 }
 
 #[test]
-fn rename_updates_only_the_selected_device_label_column() {
-    #[derive(QueryableByName)]
-    struct Written {
-        #[diesel(sql_type = Text)]
-        device_id: String,
-    }
-
+fn label_write_saves_the_home_once_and_leaves_device_descriptions_alone() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     let source = AppSource::new(&store, Some(outlet()));
     let app = App::open(source.handle.clone(), store.clone());
-    let mut db = open_database(store.path());
-    db.batch_execute(
-        "CREATE TABLE writes (device_id TEXT NOT NULL) STRICT;
-         CREATE TRIGGER audit_label AFTER UPDATE OF label ON device_identity
-           BEGIN INSERT INTO writes VALUES (NEW.device_id); END;
-         CREATE TRIGGER reject_identity BEFORE UPDATE OF source, device_id, unique_id, endpoint,
-           configuration_version ON device_identity BEGIN SELECT RAISE(ABORT, 'identity rewrite'); END;
-         CREATE TRIGGER reject_description BEFORE UPDATE ON device_admission
-           BEGIN SELECT RAISE(ABORT, 'description rewrite'); END;
-         CREATE TRIGGER reject_metadata BEFORE UPDATE ON configuration_metadata
-           BEGIN SELECT RAISE(ABORT, 'metadata rewrite'); END;",
-    )
-    .unwrap();
-    app.rename(outlet().key(), "Renamed").unwrap();
-    let written = sql_query("SELECT device_id FROM writes")
-        .load::<Written>(&mut db)
-        .unwrap()
-        .into_iter()
-        .map(|row| row.device_id)
-        .collect::<Vec<_>>();
-    assert_eq!(written, [outlet().key().id.clone()]);
+    assert_one_settings_write(&store, || app.rename(outlet().key(), "Renamed").unwrap());
     assert_eq!(
         store.devices().load_configuration().unwrap().devices[0].label,
         "Renamed"
@@ -181,14 +155,14 @@ fn rename_updates_only_the_selected_device_label_column() {
 }
 
 #[test]
-fn renaming_a_missing_saved_identity_keeps_the_live_view() {
+fn missing_home_settings_leave_the_live_label_intact() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     let source = AppSource::new(&store, Some(outlet()));
     let app = App::open(source.handle.clone(), store.clone());
     let before = app.current();
     open_database(store.path())
-        .batch_execute("DELETE FROM device_identity WHERE device_id = 'test-outlet'")
+        .batch_execute("DELETE FROM home_configuration")
         .unwrap();
 
     let error = app.rename(outlet().key(), "Changed").unwrap_err();

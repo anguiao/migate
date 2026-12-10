@@ -124,7 +124,7 @@ fn mcn02_saved_scope_rebuilds_offline_with_the_same_identity_and_controls() {
         FunctionKey::new(DeviceKey::new("xiaomi", did), "air-conditioner:2"),
         FunctionKey::new(DeviceKey::new("xiaomi", "sensor"), "temperature:3:1001"),
     );
-    crate::storage::tests::fixtures::save(&rig.store, &before);
+    rig.store.devices().save_settings(&before).unwrap();
     rig.store
         .matter()
         .put(rs_matter::persist::FABRIC_KEYS_START + 1, b"fabric")

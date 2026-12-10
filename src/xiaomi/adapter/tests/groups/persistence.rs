@@ -22,7 +22,12 @@ fn failed_group_withdrawal_stops_the_source_and_rolls_back_its_admission() {
     let result = block_on(rig.run_result(|c| async move {
         c.announce();
         let group = DeviceKey::new("xiaomi", "group-1");
-        until(|| c.publication.current().published_device(&group).is_some()).await;
+        let member = DeviceKey::new("xiaomi", "one");
+        until(|| {
+            let current = c.publication.current();
+            current.published_device(&group).is_some() && current.configuration.admitted(&member)
+        })
+        .await;
         let physical = c.publication.current().published_device(&group).unwrap();
         *before.borrow_mut() = Some(c.store.devices().load_configuration().unwrap());
         let mut db = open_database(c.store.path());

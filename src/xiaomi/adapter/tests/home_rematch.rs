@@ -14,7 +14,7 @@ fn waiting_for_home(store: &Store) -> bool {
         waiting_for_home: i64,
     }
 
-    sql_query("SELECT waiting_for_home FROM configuration_metadata")
+    sql_query("SELECT waiting_for_home FROM home_configuration")
         .get_result::<Waiting>(&mut open_database(store.path()))
         .unwrap()
         .waiting_for_home
@@ -62,11 +62,14 @@ fn announce_home(c: &Control, home: &str, hub: u64) {
 fn restarted_rematch_waits_for_one_owned_home_and_restores_the_original_identity() {
     let mut rig = Rig::new(true, &["one"]);
     let key = DeviceKey::new("xiaomi", "one");
-    rig.store
-        .devices()
-        .rename_device(&key, "Saved name")
-        .unwrap();
-    let before = rig.store.devices().load_configuration().unwrap();
+    let mut before = rig.store.devices().load_configuration().unwrap();
+    before
+        .devices
+        .iter_mut()
+        .find(|device| device.key == key)
+        .unwrap()
+        .label = "Saved name".into();
+    rig.store.devices().save_settings(&before).unwrap();
     let subscription = subscription_keys().start;
     rig.store
         .matter()
@@ -148,11 +151,14 @@ fn returning_to_the_same_home_withdraws_departed_members_before_device_informati
 fn switching_home_with_the_same_did_rolls_back_as_one_configuration() {
     let mut rig = Rig::new(true, &["one", "multi"]);
     let key = DeviceKey::new("xiaomi", "one");
-    rig.store
-        .devices()
-        .rename_device(&key, "Saved name")
-        .unwrap();
-    let before = rig.store.devices().load_configuration().unwrap();
+    let mut before = rig.store.devices().load_configuration().unwrap();
+    before
+        .devices
+        .iter_mut()
+        .find(|device| device.key == key)
+        .unwrap()
+        .label = "Saved name".into();
+    rig.store.devices().save_settings(&before).unwrap();
     let bridge = rig.store.load_identity().unwrap();
     let subscriptions = subscription_keys();
     rig.store
@@ -215,7 +221,10 @@ fn switching_home_with_the_same_did_rolls_back_as_one_configuration() {
         c.cloud.lock().unwrap().instance_gates.clear();
         release.send(()).unwrap();
         until(|| c.publication.plan().unwrap().is_some()).await;
-        for operation in ["BEFORE INSERT ON device_identity", "BEFORE DELETE ON blobs"] {
+        for operation in [
+            "BEFORE UPDATE ON home_configuration",
+            "BEFORE DELETE ON blobs",
+        ] {
             db.batch_execute(&format!(
                 "CREATE TRIGGER fail_home_switch {operation}
                  BEGIN SELECT RAISE(ABORT, 'test home switch failure'); END;"

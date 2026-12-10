@@ -96,7 +96,7 @@ pub(crate) fn save(
         .collect();
     store
         .devices()
-        .commit_configuration(&current, &configuration, &confirmations, None)
+        .commit_topology(&current, &configuration, &confirmations, None)
         .unwrap();
     store.devices().load_configuration().unwrap()
 }
