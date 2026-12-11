@@ -78,11 +78,7 @@ fn confirm_group_members(c: &Control, members: &[&str]) {
         }],
     };
     let scope = directory.scope.clone().unwrap();
-    directory.confirm_catalog(
-        &catalog,
-        &scope,
-        &["member-a".into(), "member-b".into()].into(),
-    );
+    directory.confirm_catalog(&catalog, &scope);
 }
 
 #[test]

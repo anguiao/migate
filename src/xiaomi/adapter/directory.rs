@@ -259,13 +259,20 @@ impl Directory {
         self.relations.snapshot()
     }
 
+    pub(super) fn remove_departed_groups(
+        &mut self,
+        scope: &Scope,
+        home: &BTreeSet<String>,
+    ) -> Vec<String> {
+        self.relations.remove_departed(scope, home)
+    }
+
     pub(super) fn confirm_catalog(
         &mut self,
         catalog: &CloudDeviceCatalog,
         scope: &Scope,
-        members: &BTreeSet<String>,
     ) -> RelationUpdate {
-        self.relations.apply(catalog, scope, members)
+        self.relations.apply(catalog, scope)
     }
 
     pub(super) fn matches_group_fetch(
@@ -376,7 +383,7 @@ pub(super) struct DeviceSlot {
     pub(super) latest_description: Option<SourceDescription>,
     pub(super) description_problems: Vec<DescriptionProblem>,
     pub(super) confirmed: bool,
-    /// A name from the account catalog, retained only after home membership is confirmed.
+    /// A name from the selected home's device catalog.
     pub(super) catalog_name: Option<String>,
     /// The installed native runtime; native control and subscriptions live here.
     pub(super) work: Option<Rc<DeviceWork>>,

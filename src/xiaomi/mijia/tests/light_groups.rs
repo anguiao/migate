@@ -28,13 +28,9 @@ fn malformed_panel_split_invalidates_the_directory_snapshot() {
         let record = json!({"did":"alias","model":"xiaomi.controller.86v1",
             "spec_type":urn,"isOnline":true,"extra":{"split":split}});
         assert_eq!(
-            read_catalog(vec![response(catalog_page(
-                vec![record, panel.clone()],
-                false,
-                None
-            ))])
-            .unwrap_err()
-            .kind(),
+            read_records(vec![record, panel.clone()])
+                .unwrap_err()
+                .kind(),
             &CloudErrorKind::Protocol
         );
     }
@@ -47,12 +43,7 @@ fn split_alias_uses_parent_and_integer_module_not_a_did_suffix_or_parent_roster(
         "spec_type":urn,"isOnline":true,"extra":{"split":{"splitFlag":1,"subDids":["arbitrary"]}}});
     let child = json!({"did":"arbitrary","model":"zimi.switch.dhkg05",
         "spec_type":urn,"isOnline":true,"name":"Kitchen","extra":{"split":{"parentId":"panel","moduleId":3}}});
-    let catalog = read_catalog(vec![response(catalog_page(
-        vec![parent, child],
-        false,
-        None,
-    ))])
-    .unwrap();
+    let catalog = read_records(vec![parent, child]).unwrap();
     let panel = catalog
         .devices
         .iter()
@@ -90,7 +81,17 @@ fn untyped_split_needs_a_known_panel_parent_from_the_complete_catalog() {
     typed_light["extra"] = json!({"split":{"parentId":"panel","moduleId":3}});
     let mut light_child = split("light-child", "light");
     light_child["extra"]["split"]["moduleId"] = json!("3");
-    let catalog = read_catalog(vec![
+    let selected = home([
+        "channel",
+        "unknown-parent",
+        "light-child",
+        "nested-child",
+        "typed-light",
+        "panel",
+        "light",
+        "typed-alias",
+    ]);
+    let catalog = read_catalog(selected, vec![
         response(catalog_page(
             vec![
                 split("channel", "panel"),
@@ -174,10 +175,18 @@ fn catalog_page(records: Vec<Value>, has_more: bool, cursor: Option<&str>) -> Va
     result
 }
 
-fn read_catalog(responses: Vec<MockResponse>) -> Result<CloudDeviceCatalog, CloudError> {
+fn read_catalog(
+    selected: OwnedHome,
+    responses: Vec<MockResponse>,
+) -> Result<CloudDeviceCatalog, CloudError> {
     let (base, _) = mock_server(responses);
-    let cloud = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-    future::block_on(cloud.get_device_catalog(&token_session("access-secret")))
+    let cloud = MijiaClient::for_test(&base, Duration::from_secs(1));
+    block_on(cloud.get_home_catalog(&token_session("access-secret"), &selected))
+}
+
+fn read_records(records: Vec<Value>) -> Result<CloudDeviceCatalog, CloudError> {
+    let selected = home(records.iter().map(|record| record["did"].as_str().unwrap()));
+    read_catalog(selected, vec![response(catalog_page(records, false, None))])
 }
 
 fn confirmed(catalog: &CloudDeviceCatalog, did: &str) -> CloudGroupMembership {
@@ -223,16 +232,19 @@ fn envelope(records: &[String], has_more: bool, cursor: Option<&str>) -> String 
 }
 
 #[test]
-fn device_catalog_reads_the_full_account_directory_without_dids_filter() {
+fn device_catalog_only_reads_and_classifies_the_selected_home_on_every_page() {
     let responses = vec![
         response(catalog_page(
             vec![
                 ordinary("plain-1"),
+                group("foreign-group", "foreign-group", false, &["outside"]),
+                json!({"did":"outside","model":null,"isOnline":"invalid"}),
                 group("group-1", "group-1", true, &["member-1", "member-2"]),
             ],
             true,
             Some("cursor-1"),
         )),
+        response(catalog_page(vec![], false, None)),
         response(catalog_page(
             vec![group(
                 "group-3",
@@ -246,8 +258,14 @@ fn device_catalog_reads_the_full_account_directory_without_dids_filter() {
     ];
     let (base, requests) = mock_server(responses);
     let cloud = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
+    let mut selected = home(["plain-1", "group-1", "member-1", "member-2", "member-3"]);
+    selected
+        .dids
+        .extend((selected.dids.len()..150).map(|i| format!("device-{i}")));
+    selected.dids.push("group-3".into());
     let catalog =
-        future::block_on(cloud.get_device_catalog(&token_session("access-secret"))).unwrap();
+        future::block_on(cloud.get_home_catalog(&token_session("access-secret"), &selected))
+            .unwrap();
 
     assert_eq!(
         catalog
@@ -288,7 +306,7 @@ fn device_catalog_reads_the_full_account_directory_without_dids_filter() {
     );
 
     let captured = requests.try_iter().collect::<Vec<_>>();
-    assert_eq!(captured.len(), 2);
+    assert_eq!(captured.len(), 3);
     for (index, request) in captured.iter().enumerate() {
         assert_eq!(request.target, "/app/v2/home/device_list_page");
         assert!(
@@ -297,13 +315,18 @@ fn device_catalog_reads_the_full_account_directory_without_dids_filter() {
                 .to_ascii_lowercase()
                 .contains("servicetoken=access-secret")
         );
-        let mut expected = json!({"limit":200,"get_split_device":true,"get_third_device":true});
+        let batch = if index < 2 {
+            &selected.dids[..150]
+        } else {
+            &selected.dids[150..]
+        };
+        let mut expected =
+            json!({"limit":200,"get_split_device":true,"get_third_device":true,"dids":batch});
         if index == 1 {
             expected["start_did"] = json!("cursor-1");
         }
         let body: Value = form_data(&request.body);
         assert_eq!(body, expected);
-        assert!(body.get("dids").is_none());
     }
 }
 
@@ -313,7 +336,7 @@ fn device_catalog_parses_real_native_group_samples_with_physical_and_virtual_fla
         "../../../../tests/fixtures/xiaomi/native-light-groups.json"
     ))
     .unwrap();
-    let catalog = read_catalog(vec![response(catalog_page(records, false, None))]).unwrap();
+    let catalog = read_records(records).unwrap();
 
     assert_eq!(catalog.devices.len(), 8);
     assert!(catalog.devices.iter().all(|device| {
@@ -362,7 +385,7 @@ fn device_catalog_parses_real_native_group_samples_with_physical_and_virtual_fla
 fn device_catalog_keeps_confirmed_membership_for_offline_groups() {
     let mut offline = group("group-1", "group-1", true, &["member-1", "member-2"]);
     offline["isOnline"] = json!(false);
-    let catalog = read_catalog(vec![response(catalog_page(vec![offline], false, None))]).unwrap();
+    let catalog = read_records(vec![offline]).unwrap();
 
     let device = catalog
         .devices
@@ -395,17 +418,13 @@ fn device_catalog_keeps_identity_and_membership_without_miot_description() {
     let mut empty_description = ordinary("empty-description");
     empty_description["spec_type"] = json!("");
 
-    let catalog = read_catalog(vec![response(catalog_page(
-        vec![
-            speaker,
-            no_description_group,
-            null_description,
-            empty_description,
-            group("group-2", "group-2", false, &["member-2"]),
-        ],
-        false,
-        None,
-    ))])
+    let catalog = read_records(vec![
+        speaker,
+        no_description_group,
+        null_description,
+        empty_description,
+        group("group-2", "group-2", false, &["member-2"]),
+    ])
     .unwrap();
 
     let speaker = catalog
@@ -468,8 +487,16 @@ fn device_catalog_snapshot_is_invariant_to_record_and_member_order() {
         false,
         None,
     );
-    let first = read_catalog(vec![MockResponse::json(200, &ascending)]).unwrap();
-    let second = read_catalog(vec![MockResponse::json(200, &descending)]).unwrap();
+    let first = read_catalog(
+        home(["group-a", "group-b"]),
+        vec![MockResponse::json(200, &ascending)],
+    )
+    .unwrap();
+    let second = read_catalog(
+        home(["group-a", "group-b"]),
+        vec![MockResponse::json(200, &descending)],
+    )
+    .unwrap();
 
     assert_eq!(first, second);
     assert_eq!(first.devices[0].did, "group-a");
@@ -491,17 +518,13 @@ fn device_catalog_keeps_ordinary_missing_and_confirmed_empty_membership_distinct
         "member_list": {"group_did": "missing-membership", "status": "1", "is_physical": true},
     });
 
-    let catalog = read_catalog(vec![response(catalog_page(
-        vec![
-            ordinary("plain"),
-            extra_only,
-            null_membership,
-            missing_membership,
-            group("empty-group", "empty-group", true, &[]),
-        ],
-        false,
-        None,
-    ))])
+    let catalog = read_records(vec![
+        ordinary("plain"),
+        extra_only,
+        null_membership,
+        missing_membership,
+        group("empty-group", "empty-group", true, &[]),
+    ])
     .unwrap();
 
     assert_eq!(group_status(&catalog, "plain"), CloudGroupStatus::NotGroup);
@@ -652,7 +675,7 @@ fn device_catalog_marks_malformed_group_membership_as_failed() {
     let client = MijiaClient::for_test(&base, Duration::from_secs(1));
     let session = session();
     for (label, _) in cases {
-        let catalog = block_on(client.get_device_catalog(&session))
+        let catalog = block_on(client.get_home_catalog(&session, &home(["group-x"])))
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         assert_eq!(
             group_status(&catalog, "group-x"),
@@ -660,7 +683,7 @@ fn device_catalog_marks_malformed_group_membership_as_failed() {
             "{label}"
         );
     }
-    let catalog = block_on(client.get_device_catalog(&session)).unwrap();
+    let catalog = block_on(client.get_home_catalog(&session, &home(["group-x"]))).unwrap();
     assert_eq!(
         confirmed(&catalog, "group-x"),
         CloudGroupMembership {
@@ -677,20 +700,28 @@ fn device_catalog_marks_duplicate_member_keys_and_non_object_extra_as_failed() {
     let duplicate_member = format!(
         r#"{{"code":0,"result":{{"list":[{{"did":"group-x","model":"{GROUP_MODEL}","spec_type":"{GROUP_SPEC}","isOnline":true,"extra":{{"member_list":{{"group_did":"group-x","status":"1","member_ship":{{"member-1":"1","member-1":"1"}},"is_physical":true}}}}}}],"has_more":false}}}}"#
     );
-    let catalog = read_catalog(vec![MockResponse::json(200, &duplicate_member)]).unwrap();
+    let catalog = read_catalog(
+        home(["group-x"]),
+        vec![MockResponse::json(200, &duplicate_member)],
+    )
+    .unwrap();
     assert_eq!(group_status(&catalog, "group-x"), CloudGroupStatus::Failed);
 
     let duplicate_list = format!(
         r#"{{"code":0,"result":{{"list":[{{"did":"group-x","model":"{GROUP_MODEL}","spec_type":"{GROUP_SPEC}","isOnline":true,"extra":{{"member_list":{{"group_did":"group-x","status":"1","member_ship":{{"member-1":"1"}},"is_physical":true}},"member_list":{{"group_did":"group-x","status":"1","member_ship":{{"member-2":"1"}},"is_physical":true}}}}}}],"has_more":false}}}}"#
     );
-    let catalog = read_catalog(vec![MockResponse::json(200, &duplicate_list)]).unwrap();
+    let catalog = read_catalog(
+        home(["group-x"]),
+        vec![MockResponse::json(200, &duplicate_list)],
+    )
+    .unwrap();
     assert_eq!(group_status(&catalog, "group-x"), CloudGroupStatus::Failed);
 
     for extra in [json!("extra"), json!(7), json!(["extra"])] {
         let mut device = ordinary("plain");
         device["extra"] = extra.clone();
-        let catalog = read_catalog(vec![response(catalog_page(vec![device], false, None))])
-            .unwrap_or_else(|error| panic!("extra {extra}: {error}"));
+        let catalog =
+            read_records(vec![device]).unwrap_or_else(|error| panic!("extra {extra}: {error}"));
         assert_eq!(
             group_status(&catalog, "plain"),
             CloudGroupStatus::Failed,
@@ -703,20 +734,16 @@ fn device_catalog_marks_duplicate_member_keys_and_non_object_extra_as_failed() {
 fn device_catalog_isolates_group_read_failures_per_record() {
     let mut malformed = group("group-bad", "group-bad", true, &["member-2"]);
     malformed["extra"]["member_list"]["status"] = json!("0");
-    let catalog = read_catalog(vec![response(catalog_page(
-        vec![
-            group("group-good", "group-good", true, &["member-1"]),
-            malformed,
-            ordinary("plain"),
-            {
-                let mut named = group("group-good-2", "group-good-2", false, &["member-2"]);
-                named["name"] = json!("  ");
-                named
-            },
-        ],
-        false,
-        None,
-    ))])
+    let catalog = read_records(vec![
+        group("group-good", "group-good", true, &["member-1"]),
+        malformed,
+        ordinary("plain"),
+        {
+            let mut named = group("group-good-2", "group-good-2", false, &["member-2"]);
+            named["name"] = json!("  ");
+            named
+        },
+    ])
     .unwrap();
 
     assert_eq!(
@@ -756,24 +783,22 @@ fn device_catalog_rejects_duplicate_records_and_invalidates_duplicate_group_iden
     let (base, requests) = mock_server(responses);
     let cloud = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
     assert_eq!(
-        future::block_on(cloud.get_device_catalog(&token_session("token")))
-            .unwrap_err()
-            .kind(),
+        future::block_on(
+            cloud.get_home_catalog(&token_session("token"), &home(["plain", "other"]))
+        )
+        .unwrap_err()
+        .kind(),
         &CloudErrorKind::Protocol
     );
     assert_eq!(requests.try_iter().count(), 2);
 
-    let catalog = read_catalog(vec![response(catalog_page(
-        vec![
-            group("group-1", "group-1", true, &["member-1"]),
-            group("group-2", "group-1", true, &["member-2"]),
-            group("group-3", "group-3", true, &["member-3"]),
-            ordinary("group-9"),
-            group("group-8", "group-9", true, &["member-4"]),
-        ],
-        false,
-        None,
-    ))])
+    let catalog = read_records(vec![
+        group("group-1", "group-1", true, &["member-1"]),
+        group("group-2", "group-1", true, &["member-2"]),
+        group("group-3", "group-3", true, &["member-3"]),
+        ordinary("group-9"),
+        group("group-8", "group-9", true, &["member-4"]),
+    ])
     .unwrap();
     assert_eq!(group_status(&catalog, "group-1"), CloudGroupStatus::Failed);
     assert_eq!(group_status(&catalog, "group-2"), CloudGroupStatus::Failed);
@@ -808,8 +833,11 @@ fn device_catalog_rejects_malformed_record_identity() {
         json!({"did": "plain", "model": GROUP_MODEL, "spec_type": false, "isOnline": true}),
     ] {
         let label = format!("record {record}");
-        let error =
-            read_catalog(vec![response(catalog_page(vec![record], false, None))]).unwrap_err();
+        let error = read_catalog(
+            home(["plain"]),
+            vec![response(catalog_page(vec![record], false, None))],
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), &CloudErrorKind::Protocol, "{label}");
     }
 }
@@ -878,16 +906,21 @@ fn device_catalog_invalidates_the_snapshot_when_any_page_or_cursor_fails() {
     ] {
         let (base, requests) = mock_server(responses);
         let cloud = crate::xiaomi::mijia::MijiaClient::for_test(&base, Duration::from_secs(1));
-        let error =
-            future::block_on(cloud.get_device_catalog(&token_session("token"))).unwrap_err();
+        let error = future::block_on(
+            cloud.get_home_catalog(&token_session("token"), &home(["plain", "other"])),
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), &expected_kind, "{label}");
         assert_eq!(requests.try_iter().count(), expected_requests, "{label}");
     }
 
-    let catalog = read_catalog(vec![MockResponse::json(
-        200,
-        r#"{"code":0,"result":{"list":null,"has_more":false}}"#,
-    )])
+    let catalog = read_catalog(
+        home(["plain"]),
+        vec![MockResponse::json(
+            200,
+            r#"{"code":0,"result":{"list":null,"has_more":false}}"#,
+        )],
+    )
     .unwrap();
     assert!(catalog.devices.is_empty());
 }

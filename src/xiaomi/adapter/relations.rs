@@ -1,11 +1,7 @@
 //! Independent confirmation of native group relations.
 //!
-//! Each group's relation is confirmed separately from the complete account
-//! catalog. A present record whose membership is missing or malformed is a
-//! read failure that keeps the last confirmed relation; only a confirmed empty
-//! relation withdraws the published group, and only absence from the complete
-//! directory deletes it. `group_did` is authoritative and may differ from the
-//! outer record DID used to fetch details.
+//! The home roster establishes ownership by catalog record DID. Group details
+//! establish membership and the group DID used for control.
 
 use crate::{
     configuration::{GroupRelation, Scope},
@@ -28,8 +24,7 @@ pub(super) struct ConfirmedGroup {
     pub(super) name: Option<String>,
     /// Online observation from the same authoritative catalog record.
     pub(super) online: bool,
-    /// True while the relation publishes; a confirmed empty or out-of-home
-    /// relation withdraws the endpoint but keeps the reserved identity.
+    /// A confirmed empty relation withdraws the endpoint and keeps its identity.
     pub(super) active: bool,
     pub(super) error: Option<String>,
 }
@@ -53,7 +48,6 @@ impl ConfirmedGroup {
 pub(super) struct RelationUpdate {
     pub(super) active: Vec<ConfirmedGroup>,
     pub(super) deactivated: Vec<ConfirmedGroup>,
-    pub(super) removed: Vec<String>,
     pub(super) errors: Vec<(String, String)>,
 }
 
@@ -115,119 +109,76 @@ impl Relations {
         }
     }
 
-    /// Merge one complete account catalog into the confirmed relations.
-    /// `home` is the selected home's ordinary DID set; a group is in scope
-    /// when it has at least one canonical member and at least one of those
-    /// members belongs to that home. Members outside the selected home stay in
-    /// the confirmed list; only a fully-outside group is inactive.
-    pub(super) fn apply(
+    pub(super) fn remove_departed(
         &mut self,
-        catalog: &CloudDeviceCatalog,
         scope: &Scope,
         home: &BTreeSet<String>,
-    ) -> RelationUpdate {
-        let before: BTreeSet<String> = self.active_keys();
-        let mut confirmations: BTreeMap<String, (CloudGroupMembership, &CloudCatalogDevice)> =
-            BTreeMap::new();
+    ) -> Vec<String> {
+        self.groups
+            .extract_if(.., |_, group| {
+                &group.scope == scope && !home.contains(&group.record_did)
+            })
+            .map(|(did, _)| did)
+            .collect()
+    }
+
+    /// Confirm memberships from the selected home's device details.
+    pub(super) fn apply(&mut self, catalog: &CloudDeviceCatalog, scope: &Scope) -> RelationUpdate {
+        self.groups.retain(|_, group| &group.scope == scope);
+        let mut confirmations = BTreeMap::new();
         let mut records: BTreeMap<&str, &CloudCatalogDevice> = BTreeMap::new();
         for device in &catalog.devices {
             records.insert(device.did.as_str(), device);
             if let CloudGroupStatus::Confirmed(membership) = &device.group {
-                confirmations.insert(membership.group_did.clone(), (membership.clone(), device));
+                confirmations.insert(membership.group_did.as_str(), (membership, device));
             }
         }
-        let retain_previous = |group: &ConfirmedGroup| {
-            records.contains_key(group.record_did.as_str())
-                && group.scope.uid == scope.uid
-                && group.scope.home_id == scope.home_id
-        };
         let mut errors = Vec::new();
-        let nested: BTreeSet<String> = confirmations
-            .iter()
-            .filter(|(_, (membership, _))| {
-                membership.members.iter().any(|member| {
-                    member != &membership.group_did
-                        && (confirmations.contains_key(member)
-                            || self.groups.get(member).is_some_and(retain_previous))
-                })
-            })
-            .map(|(did, _)| did.clone())
-            .collect();
-        for (group_did, (membership, record)) in &confirmations {
+        let mut deactivated = Vec::new();
+        for (&group_did, &(membership, record)) in &confirmations {
             let previous = self.groups.get(group_did);
             let empty = membership.members.is_empty();
             if empty && previous.is_none() {
-                // An empty relation cannot establish a new group's scope.
                 continue;
             }
-            let error = if empty {
-                None
-            } else if nested.contains(group_did) {
-                Some("nested group members are not supported".to_owned())
-            } else if !membership
-                .members
-                .iter()
-                .any(|member| home.contains(member))
-            {
-                Some("group members are outside the selected home".to_owned())
-            } else {
-                None
-            };
+            let nested = membership.members.iter().any(|did| {
+                confirmations.contains_key(did.as_str()) || self.groups.contains_key(did)
+            });
+            let error = nested.then(|| "nested group members are not supported".to_owned());
             if let Some(error) = &error {
-                errors.push((group_did.clone(), error.clone()));
+                errors.push((group_did.to_owned(), error.clone()));
             }
-            let active = !empty && error.is_none();
-            // Only a successful in-home confirmation establishes a new scope.
-            let scope = if active {
-                scope.clone()
-            } else {
-                previous.map(|group| &group.scope).unwrap_or(scope).clone()
+            let group = ConfirmedGroup {
+                membership: membership.clone(),
+                scope: scope.clone(),
+                record_did: record.did.clone(),
+                model: record.model.clone(),
+                instance_type: record.instance_type.clone(),
+                name: record.name.clone(),
+                online: record.online,
+                active: !empty && error.is_none(),
+                error,
             };
-            self.groups.insert(
-                group_did.clone(),
-                ConfirmedGroup {
-                    membership: membership.clone(),
-                    scope,
-                    record_did: record.did.clone(),
-                    model: record.model.clone(),
-                    instance_type: record.instance_type.clone(),
-                    name: record.name.clone(),
-                    online: record.online,
-                    active,
-                    error,
-                },
-            );
+            if !group.active && previous.is_some_and(|old| old.active) {
+                deactivated.push(group.clone());
+            }
+            self.groups.insert(group_did.to_owned(), group);
         }
-        // Present records that no longer carry a confirmable member list keep
-        // the last relation. Absence from the complete directory deletes it.
-        let mut absent = Vec::new();
-        let mut removed = Vec::new();
-        for (group_did, group) in self.groups.iter_mut() {
-            if confirmations.contains_key(group_did) {
+        for (group_did, group) in &mut self.groups {
+            if confirmations.contains_key(group_did.as_str()) {
                 continue;
             }
-            if retain_previous(group) {
-                let reason = "group membership is missing or invalid for a present record";
-                // Membership confirmation failed, but a present record's own
-                // trusted access metadata still updates; the confirmed member
-                // list is retained untouched.
-                if let Some(record) = records.get(group.record_did.as_str()).copied() {
-                    group.model = record.model.clone();
-                    group.instance_type = record.instance_type.clone();
-                    group.name = record.name.clone();
-                    group.online = record.online;
-                }
-                group.error = Some(reason.into());
-                errors.push((group_did.clone(), reason.into()));
-            } else {
-                absent.push(group_did.clone());
-                if &group.scope == scope {
-                    removed.push(group_did.clone());
-                }
+            // The home roster still lists this group. A missing detail record
+            // or unreadable member list leaves its last membership in effect.
+            if let Some(record) = records.get(group.record_did.as_str()) {
+                group.model = record.model.clone();
+                group.instance_type = record.instance_type.clone();
+                group.name = record.name.clone();
+                group.online = record.online;
             }
-        }
-        for group_did in &absent {
-            self.groups.remove(group_did);
+            let reason = "group membership is missing or invalid for a home device";
+            group.error = Some(reason.into());
+            errors.push((group_did.clone(), reason.into()));
         }
         RelationUpdate {
             active: self
@@ -236,22 +187,8 @@ impl Relations {
                 .filter(|group| group.active)
                 .cloned()
                 .collect(),
-            deactivated: before
-                .iter()
-                .filter_map(|did| self.groups.get(did))
-                .filter(|group| !group.active && &group.scope == scope)
-                .cloned()
-                .collect(),
-            removed,
+            deactivated,
             errors,
         }
-    }
-
-    fn active_keys(&self) -> BTreeSet<String> {
-        self.groups
-            .values()
-            .filter(|group| group.active)
-            .map(|group| group.membership.group_did.clone())
-            .collect()
     }
 }

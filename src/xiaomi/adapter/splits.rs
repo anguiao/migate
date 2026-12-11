@@ -15,7 +15,6 @@ pub(super) fn retained(splits: &[SplitDevice], home: &BTreeSet<String>) -> Vec<S
 /// Save only channels whose alias and panel both belong to the selected home.
 pub(super) fn selected(
     catalog: &CloudDeviceCatalog,
-    home: &BTreeSet<String>,
     known: &[SplitDevice],
 ) -> Result<Vec<SplitDevice>, &'static str> {
     let mut channels = BTreeSet::new();
@@ -24,9 +23,6 @@ pub(super) fn selected(
         let Some(CloudSplit::Channel { parent_did, siid }) = &record.split else {
             continue;
         };
-        if !home.contains(&record.did) || !home.contains(parent_did) {
-            continue;
-        }
         if known
             .iter()
             .any(|alias| alias.did == record.did && &alias.parent_did != parent_did)

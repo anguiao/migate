@@ -146,8 +146,6 @@ fn native_group_cloud_permission_recovers_only_after_fresh_confirmation() {
         {
             let mut cloud = c.cloud.lock().unwrap();
             cloud.property_code = 0;
-            // A group can also appear in the ordinary home list.
-            cloud.members.push("group-1".into());
             cloud.catalog_groups[0]["extra"]["member_list"]["status"] = json!("invalid");
         }
         c.context.request_sync();
@@ -291,34 +289,36 @@ fn new_group_does_not_wait_for_a_held_member_description() {
 }
 
 #[test]
-fn first_binding_applies_the_initial_catalog_without_a_cached_scope() {
+fn first_binding_only_admits_and_saves_groups_listed_in_the_selected_home() {
     let rig = Rig::new(false, &["one"]);
-    rig.cloud.lock().unwrap().catalog_groups =
-        vec![group_record("group-record", "group-1", &["one"], false)];
-    let (_release, gate) = flume::bounded(1);
-    rig.cloud.lock().unwrap().detail_gate = Some(gate);
-    block_on(rig.run(|control| async move {
-        control.announce();
-        until(|| control.cloud.lock().unwrap().homes > 0).await;
-        until(|| {
-            control
-                .context
-                .directory
-                .borrow()
-                .confirmed_groups()
-                .iter()
-                .any(|group| {
-                    group.active
-                        && group
-                            .membership
-                            .members
-                            .iter()
-                            .any(|member| member == "one")
-                })
-        })
-        .await;
-        assert!(control.context.directory.borrow().scope.is_some());
-        assert_eq!(control.cloud.lock().unwrap().catalogs, 1);
+    let instance = group_instance();
+    let (release, gate) = flume::bounded(1);
+    {
+        let mut cloud = rig.cloud.lock().unwrap();
+        cloud.detail_gate = Some(gate);
+        cloud.extra_home = Some(vec!["other-group".into(), "other-light".into()]);
+        cloud.catalog_groups = vec![
+            group_record("own-group", "own-group", &["one"], false),
+            group_record("other-group", "other-group", &["other-light"], false),
+        ];
+        cloud
+            .catalog_instances
+            .insert(instance["type"].as_str().unwrap().into(), instance);
+    }
+    block_on(rig.run(|c| async move {
+        c.announce();
+        let own = DeviceKey::new("xiaomi", "own-group");
+        let other = DeviceKey::new("xiaomi", "other-group");
+        until(|| c.context.directory.borrow().group("own-group").is_some()).await;
+        assert_eq!(c.cloud.lock().unwrap().catalogs, 1);
+        release.send(()).unwrap();
+        until(|| c.publication.current().published_device(&own).is_some()).await;
+        let saved = c.store.devices().load_configuration().unwrap();
+        assert_eq!(saved.groups.len(), 1);
+        assert_eq!(saved.groups[0].group_did, "own-group");
+        assert_eq!(saved.groups[0].members, ["one"]);
+        assert!(saved.device(&other).is_none());
+        assert!(c.context.directory.borrow().group("other-group").is_none());
     }));
 }
 

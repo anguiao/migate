@@ -189,18 +189,6 @@ impl MijiaClient {
             .ok_or_else(|| CloudError::protocol(operation))?;
         serde_json::from_str(raw.get()).map_err(|_| CloudError::protocol(operation))
     }
-    pub(super) async fn protected_post_raw(
-        &self,
-        operation: &'static str,
-        path: &str,
-        session: &MijiaSession,
-        body: Value,
-    ) -> Result<Box<RawValue>, CloudError> {
-        self.exchange(operation, path, session, body, READ_TIMEOUT)
-            .await?
-            .result
-            .ok_or_else(|| CloudError::protocol(operation))
-    }
 }
 
 fn signed_fields(

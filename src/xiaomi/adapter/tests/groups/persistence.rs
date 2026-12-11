@@ -9,9 +9,6 @@ fn failed_group_withdrawal_stops_the_source_and_rolls_back_its_admission() {
     let urn = instance["type"].as_str().unwrap().to_string();
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        // Keep the group DID in the selected home so withdrawal reaches the
-        // group-sync retirement path instead of the ordinary member removal.
-        cloud.members.push("group-1".into());
         cloud.catalog_groups = vec![group_record("record-1", "group-1", &["one"], false)];
         cloud.catalog_instances.insert(urn, instance);
     }

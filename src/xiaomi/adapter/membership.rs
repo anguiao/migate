@@ -182,7 +182,7 @@ impl Context {
         self.commands.remove(did);
         self.changed.notify(usize::MAX);
     }
-    /// Membership can confirm removal before the account catalog or any
+    /// The home roster confirms removal before its catalog or any
     /// individual device information has been fetched.
     pub(super) fn remove_departed_members(
         self: &Rc<Self>,
@@ -190,7 +190,8 @@ impl Context {
         members: &BTreeSet<String>,
     ) -> Result<(), AdapterError> {
         let (removed, committed_splits, live_splits) = {
-            let live = self.directory.borrow();
+            let mut live = self.directory.borrow_mut();
+            let departed_groups = live.remove_departed_groups(scope, members);
             if live.scope.as_ref() != Some(scope) {
                 return Ok(());
             }
@@ -207,6 +208,7 @@ impl Context {
                         .map(|device| device.key.id.as_str()),
                 )
                 .filter(|did| !members.contains(*did) && live.group(did).is_none())
+                .chain(departed_groups.iter().map(String::as_str))
                 .map(|did| (DeviceKey::new("xiaomi", did), Withdrawal::Removed))
                 .collect();
 

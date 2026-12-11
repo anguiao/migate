@@ -3,13 +3,15 @@ use super::{
     response::{Members, Room, description, null_list, valid_description},
 };
 use crate::xiaomi::{cloud::CloudError, http::Identifier, lan::Token};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
 use std::{
     collections::{HashMap, HashSet},
     net::Ipv4Addr,
 };
+
+pub(super) const DEVICE_BATCH_SIZE: usize = 150;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::xiaomi) struct OwnedHome {
@@ -279,6 +281,22 @@ impl MijiaClient {
         Ok(catalog)
     }
 
+    pub(super) async fn device_list_page<T: DeserializeOwned>(
+        &self,
+        credential: &MijiaSession,
+        dids: &[impl Serialize],
+        cursor: Option<&str>,
+        operation: &'static str,
+    ) -> Result<T, CloudError> {
+        let mut body =
+            json!({"limit":200,"get_split_device":true,"get_third_device":true,"dids":dids});
+        if let Some(cursor) = cursor {
+            body["start_did"] = json!(cursor);
+        }
+        self.protected_post(operation, "/app/v2/home/device_list_page", credential, body)
+            .await
+    }
+
     /// Read every device-information page for the requested home members.
     /// Missing members remain absent from this result: only the owned-home
     /// directory establishes membership, and an absent record is not online.
@@ -301,16 +319,12 @@ impl MijiaClient {
         }
         let mut devices = Vec::new();
         let mut seen = HashSet::new();
-        for dids in requested_dids.chunks(150) {
+        for dids in requested_dids.chunks(DEVICE_BATCH_SIZE) {
             let mut cursor = None;
             let mut pages = Pagination::default();
             loop {
-                let mut body = json!({"limit":200,"get_split_device":true,"get_third_device":true,"dids":dids});
-                if let Some(start_did) = &cursor {
-                    body["start_did"] = json!(start_did);
-                }
                 let result: HomeDevicesResponse = self
-                    .protected_post(operation, "/app/v2/home/device_list_page", credential, body)
+                    .device_list_page(credential, dids, cursor.as_deref(), operation)
                     .await?;
                 for record in result.list {
                     if !targets.contains(record.did.as_str()) {
@@ -359,13 +373,8 @@ impl MijiaClient {
         let mut pages = Pagination::default();
         let mut found = None;
         loop {
-            let mut body =
-                json!({"limit":200,"get_split_device":true,"get_third_device":true,"dids":[did]});
-            if let Some(start_did) = &cursor {
-                body["start_did"] = json!(start_did);
-            }
             let result: DevicesResponse = self
-                .protected_post(operation, "/app/v2/home/device_list_page", credential, body)
+                .device_list_page(credential, &[did], cursor.as_deref(), operation)
                 .await?;
             for record in result.list {
                 if record.did == did {

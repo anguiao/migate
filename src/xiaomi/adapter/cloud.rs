@@ -7,6 +7,7 @@ use crate::{
         catalog::{self, CatalogError},
         cloud::CloudClient,
         discovery::Discovery,
+        mijia::CloudGroupStatus,
     },
 };
 use futures_lite::future;
@@ -186,7 +187,7 @@ pub(super) async fn run(
                 context.mijia_retired(token).await;
                 None
             },
-            async { Some(context.mijia.get_device_catalog(&token.session).await) },
+            async { Some(context.mijia.get_home_catalog(&token.session, &home).await) },
         )
         .await
         else {
@@ -206,7 +207,7 @@ pub(super) async fn run(
                 } else {
                     &[]
                 };
-                match super::splits::selected(&catalog, &home_members, known_splits) {
+                match super::splits::selected(&catalog, known_splits) {
                     Ok(splits) => Some((catalog, splits)),
                     Err(reason) => {
                         log::warn!(
@@ -246,30 +247,17 @@ pub(super) async fn run(
             Some((catalog, _)) => catalog
                 .devices
                 .iter()
-                .filter(|record| record.split.is_some() && home_members.contains(&record.did))
+                .filter(|record| record.split.is_some())
                 .map(|record| record.did.as_str())
                 .collect(),
             None => splits.iter().map(|split| split.did.as_str()).collect(),
         };
-        let mut members = {
-            let live = context.directory.borrow();
-            home_members
-                .iter()
-                .filter(|did| {
-                    !aliases.contains(did.as_str())
-                        && (live.devices.contains_key(*did) && live.group(did).is_none()
-                            || catalog.is_some())
-                })
-                .cloned()
-                .collect::<BTreeSet<_>>()
-        };
-        // Group absence and confirmed deactivation are authoritative as soon as
-        // the complete account catalog arrives, even if device information fails.
+        // A confirmed empty group can be deactivated before access details arrive.
         let relation_update = catalog.as_ref().map(|(catalog, _)| {
             context
                 .directory
                 .borrow_mut()
-                .confirm_catalog(catalog, &scope, &members)
+                .confirm_catalog(catalog, &scope)
         });
         if expected_scope.as_ref() == Some(&scope)
             && let Some(update) = &relation_update
@@ -288,12 +276,6 @@ pub(super) async fn run(
                     .map(|key| (key, Withdrawal::Removed))
                     .collect::<BTreeMap<_, _>>()
             };
-            withdrawals.extend(
-                update
-                    .removed
-                    .iter()
-                    .map(|did| (DeviceKey::new("xiaomi", did), Withdrawal::Removed)),
-            );
             withdrawals.extend(update.deactivated.iter().map(|group| {
                 (
                     DeviceKey::new("xiaomi", &group.membership.group_did),
@@ -302,16 +284,26 @@ pub(super) async fn run(
             }));
             context.withdraw(withdrawals, None)?;
         }
-        let group_records = catalog
-            .iter()
-            .flat_map(|(catalog, _)| &catalog.devices)
-            .filter(|record| crate::xiaomi::capability::is_light_group(&record.did, &record.model))
-            .map(|record| record.did.as_str())
-            .collect::<BTreeSet<_>>();
+        let mut members = home_members;
         let requested = {
             let live = context.directory.borrow();
-            members
-                .retain(|did| live.group(did).is_none() && !group_records.contains(did.as_str()));
+            members.retain(|did| {
+                !aliases.contains(did.as_str())
+                    && (catalog.is_some() || live.devices.contains_key(did))
+            });
+            for group in live.confirmed_groups() {
+                members.remove(&group.record_did);
+                members.remove(&group.membership.group_did);
+            }
+            if let Some((catalog, _)) = &catalog {
+                for record in &catalog.devices {
+                    if matches!(record.group, CloudGroupStatus::Confirmed(_))
+                        || crate::xiaomi::capability::is_light_group(&record.did, &record.model)
+                    {
+                        members.remove(&record.did);
+                    }
+                }
+            }
             live.devices
                 .iter()
                 .filter(|(did, slot)| {
@@ -395,7 +387,7 @@ pub(super) async fn run(
             .expect("the selected Mijia session is current");
         let token = &path;
         for did in members {
-            // A home member missing from a complete account catalog remains
+            // A home member missing from the home catalog remains
             // visible to group membership, but cannot be described until its
             // directory record establishes whether it is a split alias.
             let known = context.directory.borrow().devices[&did].work.is_some()

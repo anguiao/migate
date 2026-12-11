@@ -4,7 +4,7 @@ use super::*;
 fn all_home_member_and_device_pages_are_scoped_and_preserve_group_relations() {
     let (base, requests) = mock_server(vec![
         response(
-            json!({"homelist":[{"uid":123,"id":9,"dids":["one"],"roomlist":[{"dids":["two"]}]}],"has_more":true,"max_id":"next"}),
+            json!({"homelist":[{"uid":123,"id":9,"dids":["one","group"],"roomlist":[{"dids":["two"]}]}],"has_more":true,"max_id":"next"}),
         ),
         response(
             json!({"info":[{"id":9,"dids":["three"],"roomlist":[{"dids":["one"]}]}],"has_more":false}),
@@ -26,14 +26,14 @@ fn all_home_member_and_device_pages_are_scoped_and_preserve_group_relations() {
     let session = session();
     let homes = block_on(client.get_owned_homes(&session)).unwrap();
     assert_eq!(homes.uid.as_deref(), Some("123"));
-    assert_eq!(homes.homes[0].dids, ["one", "two", "three"]);
+    assert_eq!(homes.homes[0].dids, ["one", "group", "two", "three"]);
     let home = &homes.homes[0];
     let devices = block_on(client.get_home_devices(&session, home, &home.dids)).unwrap();
     assert_eq!(devices.len(), 2);
     assert!(devices[0].online);
     assert!(matches!(devices[0].lan, LanCredentials::Candidate(_)));
     assert!(!devices[1].online);
-    let catalog = block_on(client.get_device_catalog(&session)).unwrap();
+    let catalog = block_on(client.get_home_catalog(&session, home)).unwrap();
     assert_eq!(catalog.devices.len(), 2);
     assert!(
         matches!(&catalog.devices[0].group, CloudGroupStatus::Confirmed(group) if group.members == ["one", "two"])
@@ -45,9 +45,13 @@ fn all_home_member_and_device_pages_are_scoped_and_preserve_group_relations() {
     assert_eq!(captured[0].target, "/app/v2/homeroom/gethome");
     assert_eq!(captured[1].target, "/app/v2/homeroom/get_dev_room_page");
     assert_eq!(data(&captured[1])["start_id"], "next");
-    assert_eq!(data(&captured[2])["dids"], json!(["one", "two", "three"]));
+    assert_eq!(
+        data(&captured[2])["dids"],
+        json!(["one", "group", "two", "three"])
+    );
     assert_eq!(data(&captured[3])["start_did"], "cursor");
-    assert!(data(&captured[4]).get("dids").is_none());
+    assert_eq!(data(&captured[4])["dids"], json!(home.dids));
+    assert_eq!(data(&captured[5])["dids"], json!(home.dids));
     assert_eq!(data(&captured[5])["start_did"], "group");
     assert!(requests.try_recv().is_err());
 }

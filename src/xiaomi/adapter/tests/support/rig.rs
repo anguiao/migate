@@ -73,10 +73,9 @@ pub(in super::super) struct CloudState {
     pub(in super::super) read_values: BTreeMap<(String, u32, u32), bool>,
     pub(in super::super) read_gates: BTreeMap<(String, u32, u32), flume::Receiver<()>>,
     pub(in super::super) read_status: u16,
-    /// Full unfiltered account-catalog records appended after the ordinary
-    /// home members. Tests inject real `extra.member_list` shapes here.
+    /// Additional device records, including native groups with their member lists.
     pub(in super::super) catalog_groups: Vec<Value>,
-    /// Override account-directory records without changing per-device details.
+    /// Override home-directory records without changing per-device details.
     pub(in super::super) catalog_overrides: BTreeMap<String, Value>,
     pub(in super::super) detail_requests: Vec<Vec<String>>,
     pub(in super::super) catalog_status: u16,
@@ -361,6 +360,7 @@ impl Rig {
             .certificate_pem
             .clone()
             .unwrap();
+        let mut home_rosters = Vec::new();
         let (base, cloud_server) = scoped_dynamic_mock_server(200, move |request| {
             let detail_finished = responses.clone();
             let token_finished = responses.clone();
@@ -602,13 +602,31 @@ impl Rig {
                     } else {
                         state.home_uid.as_deref().unwrap_or(&account_uid)
                     };
-                    let mut result = json!({"homelist":[{"id":if state.other_home {"other"} else {"local"},"uid":uid,"roomlist":[],"dids":state.members}]});
+                    let mut members = state.members.clone();
+                    for record in &state.catalog_groups {
+                        let did = record["did"].as_str().unwrap().to_owned();
+                        if !members.contains(&did)
+                            && !state
+                                .extra_home
+                                .as_ref()
+                                .is_some_and(|other| other.contains(&did))
+                        {
+                            members.push(did);
+                        }
+                    }
+                    let mut result = json!({"homelist":[{"id":if state.other_home {"other"} else {"local"},"uid":uid,"roomlist":[],"dids":members}]});
                     if let Some(members) = &state.extra_home {
                         result["homelist"]
                             .as_array_mut()
                             .unwrap()
                             .push(json!({"id":"other","uid":uid,"roomlist":[],"dids":members}));
                     }
+                    home_rosters = result["homelist"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|home| home["dids"].clone())
+                        .collect();
                     if state.home_more {
                         result["has_more"] = json!(true);
                         result["max_id"] = json!("next-page");
@@ -617,10 +635,11 @@ impl Rig {
                 }
             } else if request.target.ends_with("/device_list_page") {
                 let body = data();
-                let requested = body.get("dids").and_then(Value::as_array);
-                if requested.is_none() {
-                    // Full unfiltered account catalog. Ordinary home members are
-                    // returned together with injectable real group records.
+                let requested = body["dids"]
+                    .as_array()
+                    .expect("device requests must be scoped");
+                if home_rosters.contains(&body["dids"]) {
+                    home_rosters.clear();
                     state.catalogs += 1;
                     if state.catalog_status != 200 {
                         return MockResponse::json(state.catalog_status, "{}");
@@ -637,11 +656,11 @@ impl Rig {
                         })
                         .collect::<Vec<_>>();
                     list.extend(state.catalog_groups.iter().cloned());
+                    list.retain(|record| requested.contains(&record["did"]));
                     let value = json!({"code":0,"result":{"list":list,"has_more":state.catalog_partial,"next_start_did":Value::Null}});
                     return MockResponse::json(200, &value.to_string());
                 }
                 if requested
-                    .unwrap()
                     .iter()
                     .all(|did| info_dids.contains(did.as_str().unwrap()))
                 {
@@ -665,7 +684,6 @@ impl Rig {
                 state.details += 1;
                 state.detail_requests.push(
                     requested
-                        .unwrap()
                         .iter()
                         .map(|did| did.as_str().unwrap().to_owned())
                         .collect(),

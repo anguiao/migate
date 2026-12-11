@@ -265,6 +265,7 @@ fn pending_first_description_keeps_the_confirmed_home_catalog_name() {
         cloud
             .catalog_groups
             .push(group_record("record", "group-1", &["one"], false));
+        cloud.extra_home = Some(vec!["foreign".into()]);
         cloud.catalog_groups.push(json!({
             "did":"foreign", "name":"Other home's outlet", "model":"cuco.plug.v3",
             "spec_type":rig.data[0].instance_type(), "isOnline":true

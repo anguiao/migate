@@ -1,13 +1,8 @@
-//! Account-wide device directory with native group and panel split metadata.
-//!
-//! The Xiaomi device-list endpoint is not scoped to a home and may return
-//! records for any home owned by the account. This boundary therefore reads
-//! the complete directory without a DID filter and leaves home selection to
-//! the caller, which owns the authoritative home directory.
+//! Device records, native groups and panel splits from the selected home.
 
 use super::{
-    MijiaClient, MijiaSession,
-    catalog::Pagination,
+    MijiaClient, MijiaSession, OwnedHome,
+    catalog::{DEVICE_BATCH_SIZE, Pagination},
     response::{description, null_list, valid_description},
 };
 use crate::xiaomi::cloud::CloudError;
@@ -15,24 +10,19 @@ use serde::{
     Deserialize, Deserializer,
     de::{self, MapAccess, Visitor},
 };
-use serde_json::{json, value::RawValue};
+use serde_json::value::RawValue;
 use std::{
     collections::{HashMap, HashSet},
     fmt,
 };
 
-/// A complete account device directory read.
-///
-/// An `Ok` value was read from every directory page without a request or
-/// envelope failure, so it is an authoritative snapshot and absences may be
-/// treated as deletions. Any page failure returns `Err` and no partial
-/// snapshot; callers must keep the previous confirmed state instead.
+/// Device details from all requested batches in one home.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::xiaomi) struct CloudDeviceCatalog {
     pub(in crate::xiaomi) devices: Vec<CloudCatalogDevice>,
 }
 
-/// One device record of the account directory.
+/// One device record of the home directory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::xiaomi) struct CloudCatalogDevice {
     pub(in crate::xiaomi) did: String,
@@ -86,9 +76,15 @@ pub(in crate::xiaomi) struct CloudGroupMembership {
 #[derive(Deserialize)]
 struct CatalogResponse {
     #[serde(deserialize_with = "null_list")]
-    list: Vec<CatalogRecord>,
+    list: Vec<Box<RawValue>>,
     has_more: Option<bool>,
     next_start_did: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RecordIdentity {
+    #[serde(deserialize_with = "description")]
+    did: String,
 }
 
 #[derive(Deserialize)]
@@ -146,79 +142,80 @@ struct RawMemberList {
 }
 
 impl MijiaClient {
-    /// Read every page of the account device directory, including native
-    /// group membership and panel split metadata, without a DID filter.
-    ///
-    /// `Ok` is a complete authoritative snapshot: request, pagination, cursor
-    /// and envelope failures return `Err` instead of a partial result. The
-    /// caller selects the owned home by comparing record DIDs with its home
-    /// directory; the response is never labeled as belonging to one home.
-    pub(in crate::xiaomi) async fn get_device_catalog(
+    pub(in crate::xiaomi) async fn get_home_catalog(
         &self,
         credential: &MijiaSession,
+        home: &OwnedHome,
     ) -> Result<CloudDeviceCatalog, CloudError> {
         let operation = "read Xiaomi device catalog";
-        let mut devices = Vec::new();
-        let mut parent_records = HashMap::new();
-        let mut split_parents = Vec::new();
-        let mut pages = Pagination::default();
-        let mut cursor = None;
-        loop {
-            let mut body = json!({"limit":200,"get_split_device":true,"get_third_device":true});
-            if let Some(start_did) = &cursor {
-                body["start_did"] = json!(start_did);
-            }
-            let raw = self
-                .protected_post_raw(operation, "/app/v2/home/device_list_page", credential, body)
-                .await?;
-            let response: CatalogResponse =
-                serde_json::from_str(raw.get()).map_err(|_| CloudError::protocol(operation))?;
-            for record in response.list {
-                let panel = record
-                    .spec_type
-                    .as_deref()
-                    .is_some_and(crate::xiaomi::capability::is_load_panel_type);
-                let split = if panel || record.spec_type.is_none() {
-                    match read_split_parent(record.extra.as_deref()) {
-                        Ok(Some(parent)) => {
-                            split_parents.push((devices.len(), parent));
-                            Some(CloudSplit::Unmatched)
-                        }
-                        Err(()) if panel => return Err(CloudError::protocol(operation)),
-                        _ => None,
+        let mut records = Vec::new();
+        for dids in home.dids.chunks(DEVICE_BATCH_SIZE) {
+            let mut pages = Pagination::default();
+            let mut cursor = None;
+            loop {
+                let page: CatalogResponse = self
+                    .device_list_page(credential, dids, cursor.as_deref(), operation)
+                    .await?;
+                for raw in page.list {
+                    let id: RecordIdentity = serde_json::from_str(raw.get())
+                        .map_err(|_| CloudError::protocol(operation))?;
+                    if dids.contains(&id.did) {
+                        records.push(
+                            serde_json::from_str::<CatalogRecord>(raw.get())
+                                .map_err(|_| CloudError::protocol(operation))?,
+                        );
                     }
-                } else {
-                    None
-                };
-                if parent_records
-                    .insert(record.did.clone(), split.is_none().then_some(devices.len()))
-                    .is_some()
-                {
-                    return Err(CloudError::protocol(operation));
                 }
-                let group = read_group(record.extra.as_deref());
-                devices.push(CloudCatalogDevice {
-                    did: record.did,
-                    name: record.name.filter(|name| {
-                        !name.trim().is_empty() && !name.chars().any(char::is_control)
-                    }),
-                    model: record.model,
-                    instance_type: record.spec_type,
-                    online: record.online,
-                    group,
-                    split,
-                });
-            }
-            cursor = pages.advance(
-                response.has_more,
-                response.next_start_did.filter(|did| valid_description(did)),
-                operation,
-            )?;
-            if cursor.is_none() {
-                break;
+                cursor = pages.advance(
+                    page.has_more,
+                    page.next_start_did.filter(|did| valid_description(did)),
+                    operation,
+                )?;
+                if cursor.is_none() {
+                    break;
+                }
             }
         }
-        // A split's panel may appear on a later page.
+        let mut devices = Vec::with_capacity(records.len());
+        let mut parent_records = HashMap::new();
+        let mut split_parents = Vec::new();
+        for record in records {
+            let panel = record
+                .spec_type
+                .as_deref()
+                .is_some_and(crate::xiaomi::capability::is_load_panel_type);
+            let split = if panel || record.spec_type.is_none() {
+                match read_split_parent(record.extra.as_deref()) {
+                    Ok(Some(parent)) => {
+                        split_parents.push((devices.len(), parent));
+                        Some(CloudSplit::Unmatched)
+                    }
+                    Err(()) if panel => return Err(CloudError::protocol(operation)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if parent_records
+                .insert(record.did.clone(), split.is_none().then_some(devices.len()))
+                .is_some()
+            {
+                return Err(CloudError::protocol(operation));
+            }
+            let group = read_group(record.extra.as_deref());
+            devices.push(CloudCatalogDevice {
+                did: record.did,
+                name: record
+                    .name
+                    .filter(|name| !name.trim().is_empty() && !name.chars().any(char::is_control)),
+                model: record.model,
+                instance_type: record.spec_type,
+                online: record.online,
+                group,
+                split,
+            });
+        }
+        // A split's panel may appear on a later page or in another batch.
         for (index, parent) in split_parents {
             let Some(&Some(root)) = parent_records.get(&parent.did) else {
                 continue;

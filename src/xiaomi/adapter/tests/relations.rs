@@ -3,17 +3,12 @@ use crate::configuration::Scope;
 use crate::xiaomi::mijia::{
     CloudCatalogDevice, CloudDeviceCatalog, CloudGroupMembership, CloudGroupStatus,
 };
-use std::collections::BTreeSet;
 
 fn scope() -> Scope {
     Scope {
         uid: "account".into(),
         home_id: "home".into(),
     }
-}
-
-fn home(dids: &[&str]) -> BTreeSet<String> {
-    dids.iter().map(|did| (*did).to_string()).collect()
 }
 
 fn membership(group_did: &str, members: &[&str], physical: bool) -> CloudGroupMembership {
@@ -52,16 +47,10 @@ fn present_record_with_missing_membership_keeps_the_last_relation() {
                 CloudGroupStatus::Confirmed(membership("group-1", &["member-2"], true)),
             )]),
             &scope(),
-            &home(&["member-2"]),
         );
-        let update = relations.apply(
-            &catalog(vec![device("outer-1", status)]),
-            &scope(),
-            &home(&["member-2"]),
-        );
+        let update = relations.apply(&catalog(vec![device("outer-1", status)]), &scope());
         assert_eq!(update.active.len(), 1, "last relation must be preserved");
         assert!(update.deactivated.is_empty());
-        assert!(update.removed.is_empty());
         assert_eq!(update.errors.len(), 1);
         assert_eq!(update.active[0].membership.group_did, "group-1");
         assert!(update.active[0].error.is_some());
@@ -77,7 +66,6 @@ fn confirmed_empty_withdraws_while_the_record_remains_reserved() {
             CloudGroupStatus::Confirmed(membership("group-1", &["member-2"], false)),
         )]),
         &scope(),
-        &home(&["member-2"]),
     );
     let update = relations.apply(
         &catalog(vec![device(
@@ -85,7 +73,6 @@ fn confirmed_empty_withdraws_while_the_record_remains_reserved() {
             CloudGroupStatus::Confirmed(membership("group-1", &[], false)),
         )]),
         &scope(),
-        &home(&["member-2"]),
     );
     assert!(update.active.is_empty());
     assert_eq!(
@@ -102,65 +89,40 @@ fn confirmed_empty_withdraws_while_the_record_remains_reserved() {
     let update = relations.apply(
         &catalog(vec![device("group-1", CloudGroupStatus::Failed)]),
         &scope(),
-        &home(&["member-2"]),
     );
     assert!(relations.get("group-1").is_some());
     assert!(!update.errors.is_empty());
     assert!(update.deactivated.is_empty());
-    assert!(update.removed.is_empty());
     assert!(update.active.is_empty());
 }
 
 #[test]
-fn complete_directory_absence_deletes_a_known_group() {
+fn a_listed_group_keeps_its_members_until_its_record_leaves_the_home() {
     let mut relations = Relations::default();
     relations.apply(
         &catalog(vec![device(
-            "group-1",
-            CloudGroupStatus::Confirmed(membership("group-1", &["member-2"], true)),
+            "record",
+            CloudGroupStatus::Confirmed(membership("group", &["light"], true)),
         )]),
         &scope(),
-        &home(&["member-2"]),
     );
-    let update = relations.apply(&catalog(vec![]), &scope(), &home(&["member-2"]));
-    assert_eq!(update.removed, ["group-1"]);
-    assert!(update.active.is_empty());
-    assert!(update.errors.is_empty());
-    assert!(relations.get("group-1").is_none());
+    assert!(
+        relations
+            .remove_departed(&scope(), &["record".into(), "light".into()].into())
+            .is_empty()
+    );
+    let missing = relations.apply(&catalog(vec![]), &scope());
+    assert_eq!(missing.active[0].membership.members, ["light"]);
+    assert_eq!(missing.errors.len(), 1);
+    assert_eq!(
+        relations.remove_departed(&scope(), &["light".into()].into()),
+        ["group"]
+    );
+    assert!(relations.get("group").is_none());
 }
 
 #[test]
-fn out_of_home_members_are_inactive_and_authorship_did_may_differ() {
-    let mut relations = Relations::default();
-    let update = relations.apply(
-        &catalog(vec![device(
-            "outer-record",
-            CloudGroupStatus::Confirmed(membership("authoritative-group", &["elsewhere"], false)),
-        )]),
-        &scope(),
-        &home(&["member-2"]),
-    );
-    assert!(update.active.is_empty());
-    assert_eq!(update.errors.len(), 1);
-    assert_eq!(update.errors[0].0, "authoritative-group");
-    // A later in-home confirmation under a different outer record reactivates
-    // the same authoritative group identity without duplicating it.
-    let update = relations.apply(
-        &catalog(vec![device(
-            "outer-record-2",
-            CloudGroupStatus::Confirmed(membership("authoritative-group", &["member-2"], false)),
-        )]),
-        &scope(),
-        &home(&["member-2"]),
-    );
-    assert_eq!(update.active.len(), 1);
-    assert_eq!(update.active[0].record_did, "outer-record-2");
-    assert!(update.deactivated.is_empty());
-    assert!(update.removed.is_empty());
-}
-
-#[test]
-fn first_time_empty_relation_cannot_establish_scope() {
+fn first_time_empty_group_waits_for_confirmed_members() {
     let mut relations = Relations::default();
     let update = relations.apply(
         &catalog(vec![device(
@@ -168,17 +130,14 @@ fn first_time_empty_relation_cannot_establish_scope() {
             CloudGroupStatus::Confirmed(membership("group-1", &[], false)),
         )]),
         &scope(),
-        &home(&[]),
     );
     assert!(update.active.is_empty());
     assert!(update.deactivated.is_empty());
-    assert!(update.removed.is_empty());
     assert!(update.errors.is_empty());
-    // No invented scope exists, so a later failed record cannot revive one.
+    // A later read failure still has no confirmed membership to restore.
     let update = relations.apply(
         &catalog(vec![device("group-1", CloudGroupStatus::Failed)]),
         &scope(),
-        &home(&[]),
     );
     assert!(update.active.is_empty());
     assert!(update.errors.is_empty());
@@ -191,7 +150,6 @@ fn nested_group_members_produce_a_diagnostic_without_hiding() {
         "outer",
         CloudGroupStatus::Confirmed(membership("outer", &["inner", "member-3"], false)),
     );
-    let members = home(&["member-2", "member-3"]);
     // A failed read must still identify the retained relation as a group.
     for inner in [
         CloudGroupStatus::Confirmed(membership("inner", &["member-2"], false)),
@@ -200,7 +158,6 @@ fn nested_group_members_produce_a_diagnostic_without_hiding() {
         let update = relations.apply(
             &catalog(vec![outer.clone(), device("inner-record", inner)]),
             &scope(),
-            &members,
         );
         assert_eq!(update.active.len(), 1);
         assert_eq!(update.active[0].membership.group_did, "inner");
@@ -210,10 +167,13 @@ fn nested_group_members_produce_a_diagnostic_without_hiding() {
     }
     // Once the complete directory removes the inner group, its old identity
     // must not keep rejecting an otherwise valid relation with an unknown member.
-    let update = relations.apply(&catalog(vec![outer]), &scope(), &members);
+    assert_eq!(
+        relations.remove_departed(&scope(), &["outer".into()].into()),
+        ["inner"]
+    );
+    let update = relations.apply(&catalog(vec![outer]), &scope());
     assert_eq!(update.active.len(), 1);
     assert_eq!(update.active[0].membership.group_did, "outer");
-    assert_eq!(update.removed, ["inner"]);
     assert!(update.errors.is_empty());
 }
 
@@ -226,7 +186,6 @@ fn home_switch_scopes_successful_confirmation_and_drops_old_home_retention() {
             CloudGroupStatus::Confirmed(membership("group-1", &["member-2"], false)),
         )]),
         &scope(),
-        &home(&["member-2"]),
     );
     let other = Scope {
         uid: "account".into(),
@@ -237,11 +196,9 @@ fn home_switch_scopes_successful_confirmation_and_drops_old_home_retention() {
     let update = relations.apply(
         &catalog(vec![device("record-1", CloudGroupStatus::Failed)]),
         &other,
-        &home(&["member-2"]),
     );
     assert!(update.active.is_empty());
     assert!(update.deactivated.is_empty());
-    assert!(update.removed.is_empty());
     // A successful confirmation in the new home uses the current scope, so a
     // later native fetch is not discarded by a stale scope guard.
     let update = relations.apply(
@@ -250,35 +207,7 @@ fn home_switch_scopes_successful_confirmation_and_drops_old_home_retention() {
             CloudGroupStatus::Confirmed(membership("group-1", &["member-2"], false)),
         )]),
         &other,
-        &home(&["member-2"]),
     );
     assert_eq!(update.active.len(), 1);
     assert_eq!(update.active[0].scope.home_id, "other");
-}
-
-#[test]
-fn mixed_home_members_keep_the_full_confirmed_list_and_stay_active() {
-    let mut relations = Relations::default();
-    let update = relations.apply(
-        &catalog(vec![device(
-            "mixed-record",
-            CloudGroupStatus::Confirmed(membership(
-                "mixed-group",
-                &["member-2", "elsewhere"],
-                false,
-            )),
-        )]),
-        &scope(),
-        &home(&["member-2"]),
-    );
-    assert!(update.errors.is_empty(), "{:?}", update.errors);
-    assert!(update.deactivated.is_empty());
-    assert!(update.removed.is_empty());
-    assert_eq!(update.active.len(), 1);
-    assert_eq!(update.active[0].record_did, "mixed-record");
-    assert!(!update.active[0].membership.is_physical);
-    assert_eq!(
-        update.active[0].membership.members,
-        ["member-2", "elsewhere"]
-    );
 }

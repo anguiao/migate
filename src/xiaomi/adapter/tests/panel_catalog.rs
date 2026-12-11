@@ -510,6 +510,7 @@ fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
             "own-alias".into(),
             alias("own-alias", "panel", 10, "Own load"),
         );
+        cloud.extra_home = Some(vec!["foreign-panel".into(), "outside-alias".into()]);
         let mut foreign_alias = alias("foreign-alias", "foreign-panel", 10, "Foreign load");
         foreign_alias.as_object_mut().unwrap().remove("spec_type");
         cloud
