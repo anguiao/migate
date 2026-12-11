@@ -9,6 +9,43 @@ const BRIGHTNESS: PropertyBinding = PropertyBinding { siid: 2, piid: 2 };
 const TEMPERATURE: PropertyBinding = PropertyBinding { siid: 2, piid: 3 };
 
 #[test]
+fn catalog_renames_update_stored_source_names_without_refetching_instances() {
+    let rig = Rig::unrestored_with_member_light(&["one", "two"]);
+    {
+        let mut cloud = rig.cloud.lock().unwrap();
+        let instance = group_instance();
+        cloud
+            .catalog_instances
+            .insert(instance["type"].as_str().unwrap().into(), instance);
+        cloud
+            .catalog_groups
+            .push(group_record("record", "group", &["one"], false));
+    }
+    block_on(rig.run(|c| async move {
+        c.announce();
+        until(|| c.publication.current().configuration.devices.len() == 3).await;
+        let mut expected = c.store.devices().load_configuration().unwrap();
+        let instance_reads = {
+            let mut cloud = c.cloud.lock().unwrap();
+            cloud.names.insert("two".into(), "Desk outlet".into());
+            cloud.catalog_groups[0]["name"] = json!("Ceiling lights");
+            cloud.instance_reads.clone()
+        };
+        for raw in &mut expected.descriptions {
+            match raw.key.id.as_str() {
+                "two" => raw.name = Some("Desk outlet".into()),
+                "group" => raw.name = Some("Ceiling lights".into()),
+                _ => {}
+            }
+        }
+        c.context.request_sync();
+        until(|| c.publication.current().configuration.descriptions == expected.descriptions).await;
+        assert_eq!(c.store.devices().load_configuration().unwrap(), expected);
+        assert_eq!(c.cloud.lock().unwrap().instance_reads, instance_reads);
+    }));
+}
+
+#[test]
 fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
     let rig = Rig::new(false, &["one"]);
     {
@@ -400,15 +437,26 @@ fn endpoint_exhaustion_is_pending_and_does_not_stop_cached_devices() {
 #[test]
 fn publication_database_failure_keeps_the_complete_cached_configuration() {
     let rig = Rig::new(true, &["one"]);
-    let store = rig.store.clone();
-    let before = store.devices().load_configuration().unwrap();
-    rig.cloud.lock().unwrap().members = vec!["one".into(), "multi".into()];
-    open_database(store.path()).batch_execute("CREATE TRIGGER fail_multi BEFORE INSERT ON device_admission BEGIN SELECT RAISE(ABORT,'publication failed'); END;").unwrap();
     block_on(rig.run(|c| async move {
         c.announce();
         let control = &c;
         c.peer(Rc::new(Peer::default()), |peer| async move {
             initialized(control, &peer, &["one"]).await;
+            until(|| {
+                control.publication.current().configuration.descriptions[0]
+                    .name
+                    .is_some()
+            })
+            .await;
+            let before = control.store.devices().load_configuration().unwrap();
+            open_database(control.store.path())
+                .batch_execute(
+                    "CREATE TRIGGER fail_multi BEFORE INSERT ON device_admission
+                     BEGIN SELECT RAISE(ABORT, 'publication failed'); END;",
+                )
+                .unwrap();
+            control.cloud.lock().unwrap().members.push("multi".into());
+            control.context.request_sync();
             until(|| control.publication.failure().is_some()).await;
             assert_eq!(control.context.physical_devices().len(), 1);
             assert_eq!(

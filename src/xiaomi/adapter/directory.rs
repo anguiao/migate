@@ -174,7 +174,9 @@ impl Directory {
         if let Some(catalog) = catalog {
             for record in &catalog.devices {
                 if members.contains(&record.did) {
-                    self.devices.get_mut(&record.did).unwrap().catalog_name = record.name.clone();
+                    let slot = self.devices.get_mut(&record.did).unwrap();
+                    slot.update_description_name(&record.name);
+                    slot.catalog_name.clone_from(&record.name);
                 }
             }
         }
@@ -290,6 +292,7 @@ impl Directory {
     pub(super) fn confirm_group(&mut self, group: &ConfirmedGroup) -> Option<Rc<Lifetime>> {
         let did = &group.membership.group_did;
         let slot = self.devices.entry(did.clone()).or_default();
+        slot.update_description_name(&group.name);
         // A retained relation with a read error cannot establish admission.
         if group.error.is_none() {
             slot.confirmed = true;
@@ -312,8 +315,11 @@ impl Directory {
         slot.retarget_loading(&target)
     }
 
-    pub(super) fn accept_description(&mut self, did: &str, description: SourceDescription) {
+    pub(super) fn accept_description(&mut self, did: &str, mut description: SourceDescription) {
         if let Some(slot) = self.devices.get_mut(did) {
+            if slot.catalog_name.is_some() {
+                description.raw.name.clone_from(&slot.catalog_name);
+            }
             slot.latest_description = Some(description);
             slot.description_problems.clear();
         }
@@ -426,6 +432,14 @@ pub(super) struct Loading {
     pub(super) target: Option<(String, String)>,
 }
 impl DeviceSlot {
+    fn update_description_name(&mut self, name: &Option<String>) {
+        if name.is_some()
+            && let Some(source) = &mut self.latest_description
+        {
+            source.raw.name.clone_from(name);
+        }
+    }
+
     pub(super) fn description_failed(&mut self, problem: DescriptionProblem) {
         self.description_problems
             .retain(|old| old.operation != problem.operation);
