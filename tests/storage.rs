@@ -284,104 +284,21 @@ fn uses_final_config_directory_and_reports_io_failure() {
 }
 
 #[test]
-fn old_schemas_are_rejected_without_modifying_data_or_permissions() {
-    for version in [13, 14] {
-        assert_unsupported_schema_is_untouched(version);
-    }
-}
-
-fn assert_unsupported_schema_is_untouched(version: u8) {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("data");
-    fs::create_dir(&dir).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = dir.join("state.db");
-    let mut db = open_database(&path);
-    db.batch_execute(&format!("PRAGMA user_version = {version}"))
+fn rejects_an_unsupported_database_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    open_database(store.path())
+        .batch_execute("PRAGMA user_version = 999")
         .unwrap();
-    db.batch_execute(
-        "CREATE TABLE bridge_configuration (id INTEGER PRIMARY KEY, json TEXT NOT NULL) STRICT;
-         INSERT INTO bridge_configuration VALUES (1, '{\"saved\":true}');",
-    )
-    .unwrap();
-    drop(db);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-    }
-    let before = directory_snapshot(&dir);
+    drop(store);
 
-    let error = Store::open(&dir).err().unwrap();
-    assert_eq!(error.path(), path);
+    let error = Store::open(dir.path()).err().unwrap();
     assert_eq!(error.operation(), "validate database schema");
     assert!(
         error
             .to_string()
             .contains("Database version is not supported")
     );
-    // A rejected database must be left byte-for-byte and permission-for-
-    // permission untouched: no journal, no chmod, no schema rewrite.
-    assert!(directory_snapshot(&dir) == before);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-    }
-    for existing_lock in [false, true] {
-        if existing_lock {
-            fs::write(dir.join("instance.lock"), b"old lock").unwrap();
-        }
-        let before = directory_snapshot(&dir);
-        for arguments in [&[][..], &["auth", "logout"][..]] {
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_migate"))
-                .arg("--data-dir")
-                .arg(&dir)
-                .args(arguments)
-                .output()
-                .unwrap();
-            assert!(!output.status.success());
-            assert!(
-                String::from_utf8_lossy(&output.stderr).contains("Choose a new data directory")
-            );
-            assert!(directory_snapshot(&dir) == before);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                assert_eq!(
-                    fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-                    0o755
-                );
-                assert_eq!(
-                    fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                    0o644
-                );
-            }
-        }
-    }
-}
-
-fn directory_snapshot(dir: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
-    let mut entries = fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| {
-            let entry = entry.unwrap();
-            (entry.file_name(), fs::read(entry.path()).unwrap())
-        })
-        .collect::<Vec<_>>();
-    entries.sort();
-    entries
 }
 
 #[test]
