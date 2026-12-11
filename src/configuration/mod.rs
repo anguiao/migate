@@ -48,8 +48,7 @@ pub(crate) struct GroupRelation {
     pub members: Vec<String>,
 }
 
-/// A relay alias listed in the selected home. If its panel is absent from
-/// the directory, the alias is still excluded from independent admission.
+/// A relay alias matched to a panel in the selected home.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SplitDevice {
@@ -72,7 +71,7 @@ pub(crate) struct GroupRule {
 
 pub(crate) enum Withdrawal {
     Removed,
-    Deactivated(Option<GroupRelation>),
+    Deactivated(GroupRelation),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

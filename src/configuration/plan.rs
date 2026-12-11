@@ -255,8 +255,8 @@ pub(crate) fn withdraw<Shape: PartialEq>(
     next.groups.retain_mut(|group| {
         match withdrawals.get(&DeviceKey::new("xiaomi", &group.group_did)) {
             Some(Withdrawal::Removed) => return false,
-            Some(Withdrawal::Deactivated(Some(relation))) => *group = relation.clone(),
-            _ => {}
+            Some(Withdrawal::Deactivated(relation)) => *group = relation.clone(),
+            None => {}
         }
         true
     });

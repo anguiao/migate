@@ -50,9 +50,13 @@ pub(in crate::xiaomi) struct CloudCatalogDevice {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::xiaomi) struct CloudSplit {
-    pub(in crate::xiaomi) parent_did: String,
-    pub(in crate::xiaomi) siid: u32,
+pub(in crate::xiaomi) enum CloudSplit {
+    Channel {
+        parent_did: String,
+        siid: u32,
+    },
+    /// Explicit split record without a matching panel in this catalog.
+    Unmatched,
 }
 
 /// Native group membership read status for one directory record.
@@ -124,15 +128,6 @@ struct SplitParent {
     siid: Option<u32>,
 }
 
-impl SplitParent {
-    fn into_panel_split(self, operation: &'static str) -> Result<CloudSplit, CloudError> {
-        Ok(CloudSplit {
-            parent_did: self.did,
-            siid: self.siid.ok_or_else(|| CloudError::protocol(operation))?,
-        })
-    }
-}
-
 fn present_raw<'de, D>(deserializer: D) -> Result<Option<Box<RawValue>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -164,8 +159,8 @@ impl MijiaClient {
     ) -> Result<CloudDeviceCatalog, CloudError> {
         let operation = "read Xiaomi device catalog";
         let mut devices = Vec::new();
-        let mut panel_parent_by_did = HashMap::new();
-        let mut untyped_splits = Vec::new();
+        let mut parent_records = HashMap::new();
+        let mut split_parents = Vec::new();
         let mut pages = Pagination::default();
         let mut cursor = None;
         loop {
@@ -185,10 +180,9 @@ impl MijiaClient {
                     .is_some_and(crate::xiaomi::capability::is_load_panel_type);
                 let split = if panel || record.spec_type.is_none() {
                     match read_split_parent(record.extra.as_deref()) {
-                        Ok(Some(parent)) if panel => Some(parent.into_panel_split(operation)?),
                         Ok(Some(parent)) => {
-                            untyped_splits.push((devices.len(), parent));
-                            None
+                            split_parents.push((devices.len(), parent));
+                            Some(CloudSplit::Unmatched)
                         }
                         Err(()) if panel => return Err(CloudError::protocol(operation)),
                         _ => None,
@@ -196,8 +190,8 @@ impl MijiaClient {
                 } else {
                     None
                 };
-                if panel_parent_by_did
-                    .insert(record.did.clone(), panel && split.is_none())
+                if parent_records
+                    .insert(record.did.clone(), split.is_none().then_some(devices.len()))
                     .is_some()
                 {
                     return Err(CloudError::protocol(operation));
@@ -224,10 +218,22 @@ impl MijiaClient {
                 break;
             }
         }
-        // A split without its own type needs a panel parent, possibly on a later page.
-        for (index, parent) in untyped_splits {
-            if panel_parent_by_did.get(&parent.did) == Some(&true) {
-                devices[index].split = Some(parent.into_panel_split(operation)?);
+        // A split's panel may appear on a later page.
+        for (index, parent) in split_parents {
+            let Some(&Some(root)) = parent_records.get(&parent.did) else {
+                continue;
+            };
+            let child_type = devices[index].instance_type.as_deref();
+            match devices[root].instance_type.as_deref().or(child_type) {
+                Some(urn) if crate::xiaomi::capability::is_load_panel_type(urn) => {
+                    devices[index].split = Some(CloudSplit::Channel {
+                        parent_did: parent.did,
+                        siid: parent.siid.ok_or_else(|| CloudError::protocol(operation))?,
+                    });
+                }
+                // Other device types also use Xiaomi's split metadata.
+                Some(_) if child_type.is_none() => devices[index].split = None,
+                _ => {}
             }
         }
         resolve_group_identity_conflicts(&mut devices);

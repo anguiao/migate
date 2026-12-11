@@ -16,6 +16,8 @@ fn ordinary(did: &str) -> Value {
 #[test]
 fn malformed_panel_split_invalidates_the_directory_snapshot() {
     let urn = "urn:miot-spec-v2:device:control-panel:0000A099:xiaomi-86v1:1";
+    let panel =
+        json!({"did":"panel","model":"xiaomi.controller.86v1","spec_type":urn,"isOnline":true});
     for split in [
         json!({"parentId":"panel","moduleId":"10"}),
         json!({"parentId":"panel","moduleId":0}),
@@ -26,9 +28,13 @@ fn malformed_panel_split_invalidates_the_directory_snapshot() {
         let record = json!({"did":"alias","model":"xiaomi.controller.86v1",
             "spec_type":urn,"isOnline":true,"extra":{"split":split}});
         assert_eq!(
-            read_catalog(vec![response(catalog_page(vec![record], false, None))])
-                .unwrap_err()
-                .kind(),
+            read_catalog(vec![response(catalog_page(
+                vec![record, panel.clone()],
+                false,
+                None
+            ))])
+            .unwrap_err()
+            .kind(),
             &CloudErrorKind::Protocol
         );
     }
@@ -58,9 +64,13 @@ fn split_alias_uses_parent_and_integer_module_not_a_did_suffix_or_parent_roster(
         .iter()
         .find(|device| device.did == "arbitrary")
         .unwrap();
-    let split = alias.split.as_ref().unwrap();
-    assert_eq!(split.parent_did, "panel");
-    assert_eq!(split.siid, 3);
+    assert_eq!(
+        alias.split,
+        Some(CloudSplit::Channel {
+            parent_did: "panel".into(),
+            siid: 3
+        })
+    );
     assert_eq!(alias.name.as_deref(), Some("Kitchen"));
 }
 
@@ -110,12 +120,29 @@ fn untyped_split_needs_a_known_panel_parent_from_the_complete_catalog() {
             record
                 .split
                 .as_ref()
-                .map(|split| (record.did.as_str(), split.parent_did.as_str(), split.siid))
+                .map(|split| (record.did.as_str(), split))
         })
         .collect::<Vec<_>>();
     assert_eq!(
         aliases,
-        [("channel", "panel", 3), ("typed-alias", "panel", 2)]
+        [
+            (
+                "channel",
+                &CloudSplit::Channel {
+                    parent_did: "panel".into(),
+                    siid: 3
+                }
+            ),
+            ("nested-child", &CloudSplit::Unmatched),
+            (
+                "typed-alias",
+                &CloudSplit::Channel {
+                    parent_did: "panel".into(),
+                    siid: 2
+                }
+            ),
+            ("unknown-parent", &CloudSplit::Unmatched),
+        ]
     );
 }
 

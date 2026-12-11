@@ -12,7 +12,7 @@ pub(in crate::xiaomi) use catalog::{CloudDeviceInfo, OwnedHome};
 pub(in crate::xiaomi) use catalog::{LanCandidate, LanCredentials};
 pub(in crate::xiaomi) use client::MijiaClient;
 pub(in crate::xiaomi) use light_groups::{
-    CloudCatalogDevice, CloudDeviceCatalog, CloudGroupMembership, CloudGroupStatus,
+    CloudCatalogDevice, CloudDeviceCatalog, CloudGroupMembership, CloudGroupStatus, CloudSplit,
 };
 pub use session::MijiaSession;
 

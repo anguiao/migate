@@ -1,22 +1,18 @@
-use crate::{configuration::SplitDevice, xiaomi::mijia::CloudDeviceCatalog};
+use crate::{
+    configuration::SplitDevice,
+    xiaomi::mijia::{CloudDeviceCatalog, CloudSplit},
+};
 use std::collections::BTreeSet;
 
 pub(super) fn retained(splits: &[SplitDevice], home: &BTreeSet<String>) -> Vec<SplitDevice> {
     splits
         .iter()
-        .filter(|split| home.contains(&split.did))
+        .filter(|split| home.contains(&split.did) && home.contains(&split.parent_did))
         .cloned()
-        .map(|mut split| {
-            if !home.contains(&split.parent_did) {
-                split.name = None;
-            }
-            split
-        })
         .collect()
 }
 
-/// Preserve only split records that occur in the selected home's directory.
-/// The parent need not be listed there for an alias to be excluded.
+/// Save only channels whose alias and panel both belong to the selected home.
 pub(super) fn selected(
     catalog: &CloudDeviceCatalog,
     home: &BTreeSet<String>,
@@ -25,30 +21,26 @@ pub(super) fn selected(
     let mut channels = BTreeSet::new();
     let mut splits = Vec::new();
     for record in &catalog.devices {
-        let Some(split) = &record.split else { continue };
-        if !home.contains(&record.did) {
+        let Some(CloudSplit::Channel { parent_did, siid }) = &record.split else {
+            continue;
+        };
+        if !home.contains(&record.did) || !home.contains(parent_did) {
             continue;
         }
         if known
             .iter()
-            .any(|alias| alias.did == record.did && alias.parent_did != split.parent_did)
+            .any(|alias| alias.did == record.did && &alias.parent_did != parent_did)
         {
             return Err("panel split conflicts with its confirmed parent");
         }
-        if record.did == split.parent_did
-            || !channels.insert((split.parent_did.as_str(), split.siid))
-        {
+        if !channels.insert((parent_did, siid)) {
             return Err("conflicting panel split records");
         }
         splits.push(SplitDevice {
             did: record.did.clone(),
-            parent_did: split.parent_did.clone(),
-            siid: split.siid,
-            name: if home.contains(&split.parent_did) {
-                record.name.clone()
-            } else {
-                None
-            },
+            parent_did: parent_did.clone(),
+            siid: *siid,
+            name: record.name.clone(),
         });
     }
     Ok(splits)

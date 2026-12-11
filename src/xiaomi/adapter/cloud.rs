@@ -242,10 +242,15 @@ pub(super) async fn run(
         } else {
             Vec::new()
         };
-        let aliases = splits
-            .iter()
-            .map(|split| split.did.as_str())
-            .collect::<BTreeSet<_>>();
+        let aliases: BTreeSet<_> = match &catalog {
+            Some((catalog, _)) => catalog
+                .devices
+                .iter()
+                .filter(|record| record.split.is_some() && home_members.contains(&record.did))
+                .map(|record| record.did.as_str())
+                .collect(),
+            None => splits.iter().map(|split| split.did.as_str()).collect(),
+        };
         let mut members = {
             let live = context.directory.borrow();
             home_members
@@ -266,34 +271,35 @@ pub(super) async fn run(
                 .borrow_mut()
                 .confirm_catalog(catalog, &scope, &members)
         });
-        if expected_scope.as_ref() == Some(&scope) {
+        if expected_scope.as_ref() == Some(&scope)
+            && let Some(update) = &relation_update
+        {
             let mut withdrawals = {
                 let live = context.directory.borrow();
+                let current = context.configuration.borrow();
                 aliases
                     .iter()
-                    .filter(|did| live.devices.contains_key(**did))
-                    .map(|did| {
-                        (
-                            DeviceKey::new("xiaomi", *did),
-                            Withdrawal::Deactivated(None),
-                        )
+                    .map(|did| DeviceKey::new("xiaomi", *did))
+                    .filter(|key| {
+                        live.devices.contains_key(&key.id)
+                            || current.scope.as_ref() == Some(&scope)
+                                && (current.device(key).is_some() || current.admitted(key))
                     })
+                    .map(|key| (key, Withdrawal::Removed))
                     .collect::<BTreeMap<_, _>>()
             };
-            if let Some(update) = &relation_update {
-                withdrawals.extend(
-                    update
-                        .removed
-                        .iter()
-                        .map(|did| (DeviceKey::new("xiaomi", did), Withdrawal::Removed)),
-                );
-                withdrawals.extend(update.deactivated.iter().map(|group| {
-                    (
-                        DeviceKey::new("xiaomi", &group.membership.group_did),
-                        Withdrawal::Deactivated(Some(group.relation())),
-                    )
-                }));
-            }
+            withdrawals.extend(
+                update
+                    .removed
+                    .iter()
+                    .map(|did| (DeviceKey::new("xiaomi", did), Withdrawal::Removed)),
+            );
+            withdrawals.extend(update.deactivated.iter().map(|group| {
+                (
+                    DeviceKey::new("xiaomi", &group.membership.group_did),
+                    Withdrawal::Deactivated(group.relation()),
+                )
+            }));
             context.withdraw(withdrawals, None)?;
         }
         let group_records = catalog

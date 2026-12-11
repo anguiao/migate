@@ -31,9 +31,10 @@ fn stored_splits(store: &Store) -> Vec<SplitDevice> {
 
 #[test]
 fn untyped_split_with_full_panel_details_publishes_and_controls_only_the_parent() {
-    let rig = Rig::new(false, &["panel", "alias"]);
+    let rig = Rig::new(false, &["panel", "alias", "other"]);
     {
         let mut cloud = rig.cloud.lock().unwrap();
+        cloud.members.retain(|did| did != "other");
         for did in ["panel", "alias"] {
             cloud.models.insert(did.into(), "zimi.switch.dhkg05".into());
             cloud.instance_types.insert(did.into(), SWITCH.into());
@@ -144,6 +145,31 @@ fn untyped_split_with_full_panel_details_publishes_and_controls_only_the_parent(
                 .unwrap()
                 .relay_channels,
             current.configuration.relay_channels
+        );
+
+        c.cloud.lock().unwrap().members = vec!["alias".into(), "other".into()];
+        c.context.request_sync();
+        let other = DeviceKey::new("xiaomi", "other");
+        until(|| c.publication.current().configuration.admitted(&other)).await;
+        let saved = c.store.devices().load_configuration().unwrap();
+        assert!(saved.split_devices.is_empty());
+        assert!(saved.relay_channels.is_empty());
+        assert!(!c.context.directory.borrow().devices.contains_key("alias"));
+        assert!(
+            c.publication
+                .matter_configuration()
+                .entries
+                .iter()
+                .all(|entry| entry.device.key() == &other)
+        );
+        assert!(
+            c.cloud
+                .lock()
+                .unwrap()
+                .detail_requests
+                .iter()
+                .flatten()
+                .all(|did| did != "alias")
         );
     }));
 }
@@ -280,7 +306,17 @@ fn cached_alias_never_restores_as_a_physical_device_even_when_catalog_is_offline
     )
     .unwrap();
     drop(db);
-    rig.cloud.lock().unwrap().catalog_status = 503;
+    {
+        let mut cloud = rig.cloud.lock().unwrap();
+        cloud.catalog_status = 503;
+        cloud
+            .catalog_overrides
+            .insert("panel".into(), record("panel", PANEL, "Panel", None));
+        cloud.catalog_overrides.insert(
+            "left-alias".into(),
+            alias("left-alias", "panel", 10, "Left load"),
+        );
+    }
     let (source, ready) = rig.reopen_adapter();
     assert!(
         source
@@ -338,13 +374,25 @@ fn cached_alias_never_restores_as_a_physical_device_even_when_catalog_is_offline
                 .flatten()
                 .all(|did| did != "left-alias")
         );
+        c.cloud.lock().unwrap().catalog_status = 200;
+        c.clock.advance(Duration::from_secs(3));
+        c.context.request_sync();
+        until(|| c.context.diagnostics().catalog_problem.is_none()).await;
+        let saved = c.store.devices().load_configuration().unwrap();
+        let key = DeviceKey::new("xiaomi", "left-alias");
+        assert!(saved.device(&key).is_none());
+        assert!(!saved.admitted(&key));
+        assert!(saved.is_split_alias(&key));
     }));
 }
 
 #[test]
 fn complete_membership_commits_split_withdrawals_before_device_information() {
     for remove_panel in [false, true] {
-        let mut rig = Rig::new(true, &["panel", "left-alias", "right-alias", "other"]);
+        let mut rig = Rig::new(
+            true,
+            &["panel", "left-alias", "right-alias", "other", "other-alias"],
+        );
         let mut saved = rig.store.devices().load_configuration().unwrap();
         saved
             .devices
@@ -352,26 +400,38 @@ fn complete_membership_commits_split_withdrawals_before_device_information() {
         saved
             .descriptions
             .retain(|raw| !raw.key.id.ends_with("-alias"));
-        saved.split_devices = [("left-alias", 10, "Left"), ("right-alias", 11, "Right")]
-            .into_iter()
-            .map(|(did, siid, name)| SplitDevice {
-                did: did.into(),
-                parent_did: "panel".into(),
-                siid,
-                name: Some(name.into()),
-            })
-            .collect();
+        saved.split_devices = [
+            ("left-alias", "panel", 10, "Left"),
+            ("other-alias", "other", 10, "Other"),
+            ("right-alias", "panel", 11, "Right"),
+        ]
+        .into_iter()
+        .map(|(did, parent, siid, name)| SplitDevice {
+            did: did.into(),
+            parent_did: parent.into(),
+            siid,
+            name: Some(name.into()),
+        })
+        .collect();
         let saved = crate::storage::tests::fixtures::save(&rig.store, &saved);
         {
             let mut cloud = rig.cloud.lock().unwrap();
-            cloud.catalog_overrides.insert(
-                "left-alias".into(),
-                alias("left-alias", "panel", 10, "Left"),
-            );
-            cloud.catalog_overrides.insert(
-                "right-alias".into(),
-                alias("right-alias", "panel", 11, "Right"),
-            );
+            for panel in ["panel", "other"] {
+                cloud
+                    .catalog_overrides
+                    .insert(panel.into(), record(panel, PANEL, panel, None));
+            }
+            for split in &saved.split_devices {
+                cloud.catalog_overrides.insert(
+                    split.did.clone(),
+                    alias(
+                        &split.did,
+                        &split.parent_did,
+                        split.siid,
+                        split.name.as_deref().unwrap(),
+                    ),
+                );
+            }
         }
         (rig.source, rig.ready) = rig.reopen_adapter();
         block_on(rig.run_result_without_publication(|c| async move {
@@ -384,6 +444,7 @@ fn complete_membership_commits_split_withdrawals_before_device_information() {
             let infos = {
                 let mut cloud = c.cloud.lock().unwrap();
                 cloud.members.retain(|did| did != "right-alias" && (!remove_panel || did != "panel"));
+                if remove_panel { cloud.catalog_status = 503; }
                 cloud.info_status = 503;
                 cloud.info_gate = Some(gate);
                 cloud.infos
@@ -393,11 +454,12 @@ fn complete_membership_commits_split_withdrawals_before_device_information() {
             let stored = c.store.devices().load_configuration().unwrap();
             let panel = DeviceKey::new("xiaomi", "panel");
             assert_eq!(stored.device(&panel).is_none(), remove_panel);
-            let mut left = saved.split_devices[0].clone();
+            let remaining: Vec<_> = stored.split_devices.iter().map(|split| split.did.as_str()).collect();
             if remove_panel {
-                left.name = None;
+                assert_eq!(remaining, ["other-alias"]);
+            } else {
+                assert_eq!(remaining, ["left-alias", "other-alias"]);
             }
-            assert_eq!(stored.split_devices, [left], "the complete member list already proves which split facts must be cleared");
             assert_eq!(stored.root_version, saved.root_version + u32::from(remove_panel));
             assert_eq!(c.context.directory.borrow().split_devices(), stored.split_devices);
             assert_eq!(*c.publication.current().configuration, stored);
@@ -429,7 +491,16 @@ fn complete_membership_commits_split_withdrawals_before_device_information() {
 
 #[test]
 fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
-    let rig = Rig::new(false, &["panel", "foreign-alias", "own-alias", "other"]);
+    let rig = Rig::new(
+        false,
+        &[
+            "panel",
+            "foreign-alias",
+            "own-alias",
+            "unmatched-alias",
+            "other",
+        ],
+    );
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud
@@ -444,6 +515,10 @@ fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
         cloud
             .catalog_overrides
             .insert("foreign-alias".into(), foreign_alias);
+        cloud.catalog_overrides.insert(
+            "unmatched-alias".into(),
+            alias("unmatched-alias", "absent", 11, "Unmatched load"),
+        );
         cloud
             .catalog_groups
             .push(record("foreign-panel", PANEL, "Foreign panel", None));
@@ -455,17 +530,18 @@ fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
         c.announce();
         until(|| c.publication.current().published_devices().len() >= 2).await;
         let channels = stored_splits(&c.store);
-        assert!(channels.iter().any(|item| item.did == "own-alias"));
-        assert!(
+        assert_eq!(
             channels
                 .iter()
-                .any(|item| item.did == "foreign-alias" && item.name.is_none())
+                .map(|item| item.did.as_str())
+                .collect::<Vec<_>>(),
+            ["own-alias"]
         );
-        assert!(!channels.iter().any(|item| item.did == "outside-alias"));
         for did in [
             "own-alias",
             "foreign-alias",
             "outside-alias",
+            "unmatched-alias",
             "foreign-panel",
         ] {
             assert!(!c.context.directory.borrow().devices.contains_key(did));
