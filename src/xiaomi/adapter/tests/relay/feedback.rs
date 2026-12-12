@@ -144,7 +144,7 @@ fn mode_notification_stays_live_when_every_power_subscription_is_rejected() {
 }
 
 #[test]
-fn rejected_mode_subscription_does_not_block_power_feedback() {
+fn rejected_mode_subscription_keeps_power_notifications_and_polls_mode() {
     block_on(rig().run(|c| async move {
         c.announce();
         let peer = panel_peer(RelayMode::Wired);
@@ -163,6 +163,7 @@ fn rejected_mode_subscription_does_not_block_power_feedback() {
                 work.test_local_exhausted()
                     && work.function_observer("relay:3").is_some()
                     && relay.snapshot().power() == Some(Power::Off)
+                    && relay.snapshot().relay_mode() == Some(RelayMode::Wired)
             })
             .await;
             let terminal = control.terminal();
@@ -177,8 +178,20 @@ fn rejected_mode_subscription_does_not_block_power_feedback() {
                 .find(|line| line.contains("Power: property 3.1"))
                 .unwrap();
             assert!(power.contains("hub subscription ready"), "{power}");
+            assert!(!work.test_local_subscribed_contains(binding(3, 2)));
+            peer.value("one", binding(3, 1), json!(true));
             peer.notify_value("one", binding(3, 1), json!(true), false);
             until(|| relay.snapshot().power() == Some(Power::On)).await;
+            assert_eq!(relay.snapshot().relay_mode(), Some(RelayMode::Wired));
+
+            let start = peer.state.borrow().seen.len();
+            peer.value("one", binding(3, 2), json!(1));
+            control.clock.advance(Duration::from_secs(61));
+            until(|| relay.snapshot().relay_mode() == Some(RelayMode::Wireless)).await;
+            assert!(peer.state.borrow().seen[start..].iter().any(|(op, value)| {
+                op == "get" && value["did"] == "one" && value["siid"] == 3 && value["piid"] == 2
+            }));
+            assert_eq!(relay.snapshot().power(), Some(Power::On));
         })
         .await;
     }));
@@ -252,64 +265,6 @@ fn retained_and_stale_modes_do_not_replace_confirmed_feedback() {
                 .await;
             until(|| !work.refresh.borrow().contains("relay:2", binding(2, 2))).await;
             assert_eq!(relay.snapshot().relay_mode(), Some(RelayMode::Wired));
-        })
-        .await;
-    }));
-}
-
-#[test]
-fn mode_without_notify_is_polled_but_never_treated_as_a_power_notification() {
-    let mut instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/zimi-dhkg05.json"
-    ))
-    .unwrap();
-    let left = instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|service| service["iid"] == 2)
-        .unwrap();
-    left["properties"][1]["access"] = json!(["read", "write"]);
-    let rig = Rig::profile_light("zimi.switch.dhkg05", instance);
-    block_on(rig.run(|c| async move {
-        c.announce();
-        let peer = panel_peer(RelayMode::Wireless);
-        let control = &c;
-        c.peer(peer, |peer| async move {
-            let relay = function(&control.context, "one", "relay:2");
-            let work = control.context.directory.borrow().devices["one"]
-                .work
-                .clone()
-                .unwrap();
-            until(|| {
-                relay.snapshot().relay_mode() == Some(RelayMode::Wireless)
-                    && relay.snapshot().power() == Some(Power::Off)
-                    && work.function_observer("relay:2").is_some()
-            })
-            .await;
-            assert!(!work.test_local_subscribed_contains(binding(2, 2)));
-            let source = work.function_observer("relay:2").unwrap();
-            control.context.property_value_event(
-                &source,
-                "one",
-                binding(2, 2),
-                &json!(true),
-                None,
-                false,
-            );
-            control.context.property_value_event(
-                &source,
-                "one",
-                binding(2, 2),
-                &json!(0),
-                None,
-                false,
-            );
-            assert_eq!(relay.snapshot().power(), Some(Power::Off));
-            assert_eq!(relay.snapshot().relay_mode(), Some(RelayMode::Wireless));
-            peer.value("one", binding(2, 2), json!(0));
-            control.clock.advance(Duration::from_secs(61));
-            until(|| relay.snapshot().relay_mode() == Some(RelayMode::Wired)).await;
         })
         .await;
     }));
