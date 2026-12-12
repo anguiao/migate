@@ -243,7 +243,7 @@ fn identity_keys_unique_ids_and_endpoints_are_enforced() {
 fn duplicate_members_and_missing_member_lists_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    outlet(&store);
+    outlet_and_light(&store);
     let mut configuration = store.devices().load_configuration().unwrap();
     configuration
         .groups
@@ -255,11 +255,11 @@ fn duplicate_members_and_missing_member_lists_are_rejected() {
             is_physical: true,
             active: false,
             error: None,
-            members: vec!["outlet".into()],
+            members: vec!["light".into()],
         });
     save(&store, &configuration);
     for expression in [
-        "json_insert(settings_json, '$.groups[0].members[#]', 'outlet')",
+        "json_insert(settings_json, '$.groups[0].members[#]', 'light')",
         "json_remove(settings_json, '$.groups[0].members')",
     ] {
         assert_corruption_preserved(

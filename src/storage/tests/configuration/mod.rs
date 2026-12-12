@@ -503,13 +503,21 @@ fn failed_topology_commit_rolls_back_the_subscription_reset_and_all_rows() {
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
+    let household = |light| {
+        let mut devices = vec![light];
+        devices.extend(
+            ["second", "third", "fourth", "other"]
+                .map(|did| fixture(did, "xiaomi.light.ceil04", CEILING)),
+        );
+        devices
+    };
     let mut before = seed(
         &store,
-        vec![fixture("light", "xiaomi.light.ceil04", CEILING)],
+        household(fixture("light", "xiaomi.light.ceil04", CEILING)),
     );
     before.groups = vec![
-        fixtures::relation("group-one", &["light"], false, true),
-        fixtures::relation("group-two", &["light"], false, true),
+        fixtures::relation("group-one", &["light", "second"], false, true),
+        fixtures::relation("group-two", &["third", "fourth"], false, true),
     ];
     save(&store, &before);
 
@@ -519,14 +527,18 @@ fn failed_topology_commit_rolls_back_the_subscription_reset_and_all_rows() {
     let mut after = next(
         &before,
         scope("account", "home"),
-        vec![native("light", "xiaomi.light.ceil04", instance)],
+        household(native("light", "xiaomi.light.ceil04", instance)),
     )
     .configuration;
     after.groups = before.groups.clone();
     after.groups[0].members.push("other".into());
     after.groups[1].error = Some("updated group diagnostic".into());
     assert_ne!(after.descriptions, before.descriptions);
-    assert_ne!(after.devices[0].native, before.devices[0].native);
+    let key = DeviceKey::new("xiaomi", "light");
+    assert_ne!(
+        after.device(&key).unwrap().native,
+        before.device(&key).unwrap().native
+    );
     assert_ne!(after.groups, before.groups);
 
     let subscription = [4, 5, 6];

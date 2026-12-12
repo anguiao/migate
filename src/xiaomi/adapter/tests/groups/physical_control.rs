@@ -321,7 +321,7 @@ fn failed_membership_keeps_relation_while_offline_own_source_clears_state() {
 
 #[test]
 fn physical_group_retires_subscriptions_on_virtual_transition_and_withdrawal() {
-    let mut rig = Rig::new(false, &["one"]);
+    let mut rig = Rig::light("xiaomi.light.ceil04");
     let instance: Value = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/miot/group3-instance.json"
     ))
@@ -353,6 +353,7 @@ fn physical_group_retires_subscriptions_on_virtual_transition_and_withdrawal() {
     block_on(rig.run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
+        peer.state.borrow_mut().omit.insert("one".into());
         for (piid, value) in [(1, json!(true)), (2, json!(50)), (3, json!(2700))] {
             peer.value(
                 "group-p",

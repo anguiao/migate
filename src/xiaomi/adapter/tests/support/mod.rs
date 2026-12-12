@@ -51,8 +51,8 @@ pub(super) use cloud_peer::{
     CloudBroker, CloudPeer, cloud_active, with_cloud_peer, with_cloud_rig, with_cloud_sensors,
 };
 pub(super) use groups::{
-    MEMBER_COLOR, MEMBER_MODE, confirmed_for, group_instance, group_record, ls2307_instance,
-    repair_ready, repair_rig,
+    MEMBER_COLOR, MEMBER_MODE, color_group_rig, confirmed_for, group_instance, group_record,
+    ls2307_instance, repair_ready, repair_rig,
 };
 pub(super) use network::TestNetwork;
 pub(super) use peer::{Peer, peer_run, response, topic_key};

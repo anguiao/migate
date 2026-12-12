@@ -251,12 +251,10 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
 
 #[test]
 fn pending_first_description_keeps_the_confirmed_home_catalog_name() {
-    let rig = Rig::new(false, &["one"]);
+    let rig = Rig::fresh_light("xiaomi.light.ceil04");
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        cloud
-            .names
-            .insert("one".into(), "Living room outlet".into());
+        cloud.names.insert("one".into(), "Living room light".into());
         cloud.detail_status = 503;
         let instance = group_instance();
         cloud
@@ -267,7 +265,7 @@ fn pending_first_description_keeps_the_confirmed_home_catalog_name() {
             .push(group_record("record", "group-1", &["one"], false));
         cloud.extra_home = Some(vec!["foreign".into()]);
         cloud.catalog_groups.push(json!({
-            "did":"foreign", "name":"Other home's outlet", "model":"cuco.plug.v3",
+            "did":"foreign", "name":"Other home's light", "model":"xiaomi.light.ceil04",
             "spec_type":rig.data[0].instance_type(), "isOnline":true
         }));
     }
@@ -301,14 +299,12 @@ fn pending_first_description_keeps_the_confirmed_home_catalog_name() {
                 .all(|raw| raw.key.id != "one")
         );
         let status = c.context.diagnostics();
-        assert_eq!(pending(&status, "one").name, "Living room outlet");
+        assert_eq!(pending(&status, "one").name, "Living room light");
         assert_eq!(status.pending.len(), 1);
         assert!(!c.context.directory.borrow().devices.contains_key("foreign"));
         let detail = terminal_detail_with_pending(&c, "one").await;
         assert_eq!(detail.lines().count(), 1);
-        assert!(
-            detail.starts_with("one (Living room outlet): pending (") && detail.contains("503")
-        );
+        assert!(detail.starts_with("one (Living room light): pending (") && detail.contains("503"));
     }));
 }
 

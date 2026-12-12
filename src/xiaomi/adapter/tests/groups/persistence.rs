@@ -4,7 +4,7 @@ use diesel::connection::SimpleConnection;
 
 #[test]
 fn failed_group_withdrawal_stops_the_source_and_rolls_back_its_admission() {
-    let rig = Rig::new(false, &["one"]);
+    let rig = Rig::fresh_light("xiaomi.light.ceil04");
     let instance = group_instance();
     let urn = instance["type"].as_str().unwrap().to_string();
     {
@@ -72,7 +72,7 @@ fn failed_group_withdrawal_stops_the_source_and_rolls_back_its_admission() {
 
 #[test]
 fn confirmed_group_deletion_survives_failed_device_information_and_topology_commit() {
-    let rig = Rig::new(true, &["one"]);
+    let rig = Rig::light("xiaomi.light.ceil04");
     let instance = group_instance();
     let urn = instance["type"].as_str().unwrap().to_string();
     {

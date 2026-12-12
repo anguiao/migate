@@ -50,10 +50,19 @@ pub(in super::super) const MEMBER_MODE: crate::xiaomi::capability::PropertyBindi
 /// Two ls2307 members plus one native group3 relation. `member_mode` and
 /// `member_power` seed the confirmed member observations.
 pub(in super::super) fn repair_rig(member_mode: u64, member_power: bool) -> Rig {
-    let rig = Rig::lights(&[
-        ("member-a", "devcea.light.ls2307"),
-        ("member-b", "devcea.light.ls2307"),
-    ]);
+    color_group_rig(&["member-a", "member-b"], member_mode, member_power)
+}
+
+pub(in super::super) fn color_group_rig(
+    members: &[&str],
+    member_mode: u64,
+    member_power: bool,
+) -> Rig {
+    let lights = members
+        .iter()
+        .map(|did| (*did, "devcea.light.ls2307"))
+        .collect::<Vec<_>>();
+    let rig = Rig::lights(&lights);
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.catalog_groups = vec![group_record(
@@ -66,10 +75,8 @@ pub(in super::super) fn repair_rig(member_mode: u64, member_power: bool) -> Rig 
             group_instance()["type"].as_str().unwrap().into(),
             group_instance(),
         );
-        cloud
-            .online
-            .extend(["group-1", "member-a", "member-b"].map(str::to_string));
-        for did in ["group-1", "member-a", "member-b"] {
+        for did in std::iter::once("group-1").chain(members.iter().copied()) {
+            cloud.online.insert(did.to_owned());
             for (siid, piid, value) in [
                 (2, 1, json!(member_power)),
                 (2, 2, json!(50)),
@@ -78,7 +85,7 @@ pub(in super::super) fn repair_rig(member_mode: u64, member_power: bool) -> Rig 
                 cloud.raw_values.insert((did.into(), siid, piid), value);
             }
         }
-        for did in ["member-a", "member-b"] {
+        for &did in members {
             cloud.raw_values.insert(
                 (did.into(), MEMBER_COLOR.siid, MEMBER_COLOR.piid),
                 json!(0x112233),

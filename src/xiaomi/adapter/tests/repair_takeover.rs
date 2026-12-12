@@ -4,14 +4,14 @@ use super::{
 };
 use crate::device::{LightDimension, LightTarget, Rgb};
 
-fn overlapping_groups() -> Rig {
-    let rig = repair_rig(0, true);
+fn overlapping_groups(shared: &str) -> Rig {
+    let rig = support::color_group_rig(&["member-a", "member-b", "member-c"], 0, true);
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.catalog_groups.push(group_record(
             "second-record",
             "group-2",
-            &["member-a", "member-b"],
+            &[shared, "member-c"],
             false,
         ));
         let instance = group_instance();
@@ -32,7 +32,7 @@ fn rgb(value: u32) -> LightTarget {
 
 #[test]
 fn new_group_and_member_targets_take_over_shared_groups_by_dimension() {
-    block_on(overlapping_groups().run(|c| async move {
+    block_on(overlapping_groups("member-a").run(|c| async move {
         repair_ready(&c).await;
         until(|| c.context.group_repair("group-2").is_some()).await;
         let first = function(&c.context, "group-1", "light:2");
@@ -172,7 +172,7 @@ fn member_notifications_update_feedback_without_stopping_group_actions() {
 
 #[test]
 fn newer_shared_target_retires_an_older_completed_frames_unsent_member() {
-    block_on(overlapping_groups().run(|c| async move {
+    block_on(overlapping_groups("member-b").run(|c| async move {
         repair_ready(&c).await;
         until(|| c.context.group_repair("group-2").is_some()).await;
         let (release, gate) = flume::bounded::<()>(1);

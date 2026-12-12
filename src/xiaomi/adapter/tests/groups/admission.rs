@@ -73,7 +73,7 @@ fn readmitted_group_waits_for_its_new_native_description() {
 
 #[test]
 fn native_group_description_restarts_after_its_loading_token_is_retired() {
-    let rig = Rig::new(true, &["one"]);
+    let rig = Rig::light("xiaomi.light.ceil04");
     rig.clock
         .automatic
         .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -242,7 +242,7 @@ fn native_group_publication_preserves_complete_configuration_on_storage_failure(
 
 #[test]
 fn new_group_does_not_wait_for_a_held_member_description() {
-    let rig = Rig::new(false, &["one"]);
+    let rig = Rig::fresh_light("xiaomi.light.ceil04");
     let instance = super::super::support::group_instance();
     let member_type = rig
         .data
@@ -290,7 +290,7 @@ fn new_group_does_not_wait_for_a_held_member_description() {
 
 #[test]
 fn first_binding_only_admits_and_saves_groups_listed_in_the_selected_home() {
-    let rig = Rig::new(false, &["one"]);
+    let rig = Rig::fresh_light("xiaomi.light.ceil04");
     let instance = group_instance();
     let (release, gate) = flume::bounded(1);
     {

@@ -184,6 +184,10 @@ impl Rig {
             .insert(outlet["type"].as_str().unwrap().into(), outlet);
         rig
     }
+    pub(in super::super) fn fresh_light(model: &str) -> Self {
+        Self::build(false, &["one"], Some(model))
+    }
+
     pub(in super::super) fn light(model: &str) -> Self {
         Self::build(true, &["one"], Some(model))
     }

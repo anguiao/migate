@@ -700,8 +700,8 @@ fn a_removed_member_and_its_stale_description_do_not_affect_group_shape() {
 #[test]
 fn member_reordering_is_canonical_and_does_not_rebuild() {
     let group_native = ct_light_native("group-1", 2700, 6500);
-    let member_a = outlet_native("member-a", 2);
-    let member_b = outlet_native("member-b", 3);
+    let member_a = ct_light_native("member-a", 2700, 6500);
+    let member_b = ct_light_native("member-b", 2700, 6500);
     let relation = |members: &[&str]| GroupRelation {
         group_did: "group-1".into(),
         record_did: "record-1".into(),
@@ -921,7 +921,7 @@ fn hidden_member_replacement_rebuilds_without_a_version_bump() {
 #[test]
 fn group_directory_metadata_change_does_not_rebuild() {
     let group_native = ct_light_native("group-1", 2700, 6500);
-    let member_native = outlet_native("member", 2);
+    let member_native = ct_light_native("member", 2700, 6500);
     let relation = GroupRelation {
         group_did: "group-1".into(),
         record_did: "record-1".into(),
@@ -932,10 +932,8 @@ fn group_directory_metadata_change_does_not_rebuild() {
         error: None,
         members: vec!["member".into()],
     };
-    let mut renamed = relation.clone();
-    renamed.model = "vendor.group.v2".into();
-    renamed.instance_type = Some(LIGHT_TYPE.replace(":vendor-v1:1", ":vendor-v2:2"));
-    renamed.error = Some("catalog note".into());
+    let mut updated = relation.clone();
+    updated.error = Some("catalog note".into());
     let current = CommittedConfiguration {
         max_endpoint: 7,
         sensor_bindings: Default::default(),
@@ -957,7 +955,7 @@ fn group_directory_metadata_change_does_not_rebuild() {
             source("group-1", group_native, None),
             source("member", member_native, None),
         ],
-        vec![renamed.clone()],
+        vec![updated.clone()],
     );
     let plan = plan(current, facts, BTreeMap::new()).unwrap();
     assert!(plan.changed);
@@ -968,7 +966,7 @@ fn group_directory_metadata_change_does_not_rebuild() {
             .all(|operation| { matches!(operation.kind, OperationKind::Reused) })
     );
     assert_eq!(plan.configuration.root_version, 2);
-    assert_eq!(plan.configuration.groups, [renamed]);
+    assert_eq!(plan.configuration.groups, [updated]);
 }
 
 fn state_native_from_instance(model: &str, instance: &serde_json::Value) -> SourceFixture {

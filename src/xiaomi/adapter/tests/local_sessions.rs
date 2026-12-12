@@ -618,7 +618,7 @@ fn reconnect_keeps_command_consumers_cancels_old_writes_and_rebuilds_only_regist
 
 #[test]
 fn new_physical_group_discovers_own_local_access_after_member_session() {
-    let mut rig = Rig::new(true, &["one"]);
+    let mut rig = Rig::light("xiaomi.light.ceil04");
     let instance: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/group3-instance.json"
     ))
@@ -731,7 +731,12 @@ fn new_physical_group_discovers_own_local_access_after_member_session() {
 
 #[test]
 fn native_groups_use_own_routes_and_respect_virtual_type() {
-    let mut rig = Rig::light("xiaomi.light.ceil04");
+    let mut rig = Rig::lights(&[
+        ("one", "xiaomi.light.ceil04"),
+        ("two", "xiaomi.light.ceil04"),
+        ("three", "xiaomi.light.ceil04"),
+        ("four", "xiaomi.light.ceil04"),
+    ]);
     let instance: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/group3-instance.json"
     ))
@@ -751,11 +756,16 @@ fn native_groups_use_own_routes_and_respect_virtual_type() {
         .unwrap();
         rig.data.push(record);
         let mut cloud = rig.cloud.lock().unwrap();
+        let members = if physical {
+            json!({"one":"1","two":"1"})
+        } else {
+            json!({"three":"1","four":"1"})
+        };
         cloud.catalog_groups.push(json!({
             "did": format!("record-{did}"), "name": did,
             "model": "mijia.light.group3", "spec_type": urn, "isOnline": false,
             "extra": {"member_list": {
-                "group_did": did, "status": "1", "member_ship": {"one": "1"},
+                "group_did": did, "status": "1", "member_ship": members,
                 "is_physical": physical
             }}
         }));
@@ -771,7 +781,7 @@ fn native_groups_use_own_routes_and_respect_virtual_type() {
     block_on(rig.run(|c| async move {
         let peer = Rc::new(Peer::default());
         peer.state.borrow_mut().omit.insert("group-p".into());
-        for did in ["one", "group-p", "group-v"] {
+        for did in ["one", "two", "three", "four", "group-p", "group-v"] {
             for (piid, value) in [(1, json!(false)), (2, json!(50)), (3, json!(3000))] {
                 peer.value(
                     did,
