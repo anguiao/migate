@@ -3,8 +3,19 @@ use crate::storage::tests::database::open_database;
 use diesel::connection::SimpleConnection;
 #[test]
 fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state() {
-    let rig = Rig::unrestored_with_member_light(&["one", "two"])
-        .with_stall_timeout(Duration::from_secs(15));
+    let rig = Rig::catalog(
+        false,
+        &["one", "two"],
+        &[(
+            "one",
+            "yeelink.light.strip6",
+            serde_json::from_str(include_str!(
+                "../../../../../tests/fixtures/miot/yeelink-strip6-v1.json"
+            ))
+            .unwrap(),
+        )],
+    )
+    .with_stall_timeout(Duration::from_secs(15));
     let instance: Value = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/miot/group3-instance.json"
     ))
@@ -219,27 +230,9 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
             let token = action.token();
             assert!(light.light_action_current(token));
 
-            // Phase 2: the relation returns to its confirmed members while the
-            // confirmed native range changes the published fixed shape.
-            {
-                let mut live = c.context.directory.borrow_mut();
-                let slot = live.devices.get_mut("group-1").unwrap();
-                let candidate = slot.latest_description.as_mut().unwrap();
-                let native = candidate.native.as_ref().unwrap();
-                let grid = crate::device::NumericRange::new(2700, 6500, 1).unwrap();
-                candidate.native = Some(
-                    crate::xiaomi::capability::NativeDescription::new(
-                        native.model().into(),
-                        native.instance_type().into(),
-                        super::super::support::device_with_temperature_grid(native.device(), grid),
-                    )
-                    .unwrap(),
-                );
-                slot.confirmed = true;
-            }
-            c.cloud.lock().unwrap().catalog_groups =
-                vec![group_record("record-1", "group-1", &["one"], false)];
-            c.context.request_sync();
+            // Strip6 gains color temperature as the unresolved member leaves.
+            c.cloud.lock().unwrap().catalog_groups = vec![group_record("record-1","group-1",&["one"],false)];
+            c.upgrade_strip6();
             until(|| {
                 let saved = store.devices().load_configuration().unwrap();
                 saved.root_version > root_before
@@ -286,7 +279,7 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
                 "{report}"
             );
             assert!(
-                report.contains("Effective temperature range: 2700–6500 K."),
+                report.contains("Effective temperature range: 1700–6500 K."),
                 "{report}"
             );
             assert!(!report.contains("Configuration apply failed:"), "{report}");
@@ -399,7 +392,7 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
             );
             assert!(!report.contains("members member-a, one."), "{report}");
             assert!(
-                report.contains("Effective temperature range: 2700–6500 K."),
+                report.contains("Effective temperature range: 1700–6500 K."),
                 "{report}"
             );
             let list = terminal_command(&mut terminal_input, &replies, "list").await;

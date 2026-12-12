@@ -1,5 +1,5 @@
 use super::{
-    support::{confirmed_for, group_record, ls2307_instance, repair_ready, repair_rig},
+    support::{group_record, repair_ready, repair_rig},
     *,
 };
 use crate::device::{LightTarget, Rgb, TemperatureInterval};
@@ -94,7 +94,7 @@ fn native_rgb_group_uses_member_temperature_interval_without_repair() {
 
 #[test]
 fn failed_preparation_reuses_only_the_latest_member_temperature_shape() {
-    let rig = repair_rig(0, true);
+    let rig = mixed_lamp_rig();
     block_on(rig.run(|c| async move {
         repair_ready(&c).await;
         let key = DeviceKey::new("xiaomi", "group-1");
@@ -106,24 +106,12 @@ fn failed_preparation_reuses_only_the_latest_member_temperature_shape() {
             .device(&key)
             .cloned()
             .unwrap();
-        let set_range = |min, max| {
-            let mut instance = ls2307_instance();
-            instance["services"][1]["properties"][2]["value-range"] = json!([min, max, 1]);
-            let cached = confirmed_for(&c, "member-a", "devcea.light.ls2307", &instance);
-            c.context
-                .directory
-                .borrow_mut()
-                .devices
-                .get_mut("member-a")
-                .unwrap()
-                .latest_description = Some(cached.into());
-        };
-        set_range(3000, 6400);
+        confirm_group_members(&c, &["member-a", "member-b", "member-c"]);
         let mut db = open_database(c.store.path());
         let subscription_key = rs_matter::persist::PERSISTENT_SUBSCRIPTIONS_START;
         c.store.matter().put(subscription_key, &[1, 2, 3]).unwrap();
         db.batch_execute(
-            "CREATE TRIGGER fail_config BEFORE UPDATE ON device_admission
+            "CREATE TRIGGER fail_config BEFORE UPDATE OF settings_json ON home_configuration
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
         .unwrap();
@@ -145,7 +133,7 @@ fn failed_preparation_reuses_only_the_latest_member_temperature_shape() {
         );
 
         // A newer genuine member input arrives before retrying the failed save.
-        set_range(3200, 6200);
+        confirm_group_members(&c, &["member-a", "member-b", "member-d"]);
         let latest = c
             .publication
             .prepare(c.publication.plan().unwrap().unwrap());
@@ -159,7 +147,7 @@ fn failed_preparation_reuses_only_the_latest_member_temperature_shape() {
         let light = function(&c.context, "group-1", "light:2");
         assert_eq!(
             light.description().temperature_interval(),
-            Some(TemperatureInterval::new(3200, 6200).unwrap()),
+            Some(TemperatureInterval::new(2700, 5700).unwrap()),
             "a prepared group cannot retain an obsolete member interval"
         );
         let after = c

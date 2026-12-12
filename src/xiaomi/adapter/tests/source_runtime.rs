@@ -135,7 +135,7 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
 /// whole-replace behavior this slice removes.
 #[test]
 fn logical_only_group_change_reuses_the_native_runtime() {
-    let rig = repair_rig(0, true);
+    let rig = mixed_lamp_rig();
     block_on(rig.run(|c| async move {
         repair_ready(&c).await;
         let group = function(&c.context, "group-1", "light:2");
@@ -148,18 +148,8 @@ fn logical_only_group_change_reuses_the_native_runtime() {
             .clone()
             .expect("the admitted group has an installed native runtime");
 
-        // A valid member range update changes the group's derived logical
-        // interval while the group's own native control description stays
-        // byte-for-byte identical.
-        let mut narrowed = ls2307_instance();
-        narrowed["services"][1]["properties"][2]["value-range"] = json!([3000, 6400, 1]);
-        let confirmed = confirmed_for(&c, "member-a", "devcea.light.ls2307", &narrowed);
-        {
-            let mut live = c.context.directory.borrow_mut();
-            let slot = live.devices.get_mut("member-a").unwrap();
-            slot.latest_description = Some(confirmed.into());
-        }
-        c.context.reconcile("member-a").unwrap();
+        confirm_group_members(&c, &["member-a", "member-b", "member-c"]);
+        c.context.stage();
         until(|| {
             function(&c.context, "group-1", "light:2")
                 .description()
@@ -188,7 +178,7 @@ fn logical_only_group_change_reuses_the_native_runtime() {
 /// notifications, and the retired logical instance cannot accept commands.
 #[test]
 fn logical_only_group_change_keeps_subscriptions_and_projects_to_the_new_sink() {
-    let mut rig = repair_rig(0, true);
+    let mut rig = mixed_lamp_rig();
     let instance = group_instance();
     let urn = instance["type"].as_str().unwrap().to_string();
     {
@@ -210,12 +200,17 @@ fn logical_only_group_change_keeps_subscriptions_and_projects_to_the_new_sink() 
     block_on(rig.run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
-        for did in ["group-1", "member-a", "member-b"] {
+        for did in ["group-1", "member-a", "member-b", "member-c", "member-d"] {
             for (siid, piid, value) in [(2, 1, json!(true)), (2, 2, json!(50)), (2, 3, json!(2700))]
             {
                 peer.value(did, PropertyBinding { siid, piid }, value);
             }
         }
+        peer.value(
+            "member-c",
+            PropertyBinding { siid: 2, piid: 3 },
+            json!(3000),
+        );
         for did in ["member-a", "member-b"] {
             peer.value(did, MEMBER_COLOR, json!(0x112233));
             peer.value(did, MEMBER_MODE, json!(0));
@@ -263,15 +258,8 @@ fn logical_only_group_change_keeps_subscriptions_and_projects_to_the_new_sink() 
             let subscribes = peer.count("subscribe", "group-1", 2);
             let writes = peer.count("rpcReq", "group-1", 2);
 
-            let mut narrowed = ls2307_instance();
-            narrowed["services"][1]["properties"][2]["value-range"] = json!([3000, 6400, 1]);
-            let confirmed = confirmed_for(control, "member-a", "devcea.light.ls2307", &narrowed);
-            {
-                let mut live = control.context.directory.borrow_mut();
-                let slot = live.devices.get_mut("member-a").unwrap();
-                slot.latest_description = Some(confirmed.into());
-            }
-            control.context.reconcile("member-a").unwrap();
+            confirm_group_members(control, &["member-a", "member-b", "member-c"]);
+            control.context.stage();
             until(|| {
                 function(&control.context, "group-1", "light:2")
                     .description()

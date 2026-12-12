@@ -1,5 +1,5 @@
 use super::{
-    support::{confirmed_for, repair_ready, repair_rig},
+    support::{repair_ready, repair_rig},
     *,
 };
 use crate::{
@@ -139,26 +139,12 @@ fn fresh_adapter_restores_rgb_plan_and_controls_real_member_bindings() {
 }
 
 #[test]
-fn fresh_adapter_restores_changed_member_profile_and_downgraded_group() {
-    let rig = repair_rig(0, true);
+fn fresh_adapter_restores_added_white_light_and_downgraded_group() {
+    let rig = mixed_lamp_rig();
     block_on(rig.run(|c| async move {
         repair_ready(&c).await;
         until(|| c.context.group_repair("group-1").is_some()).await;
-        let instance: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/miot/yeelink-light-light3.json"
-        ))
-        .unwrap();
-        let native = confirmed_for(&c, "member-a", "yeelink.light.light3", &instance);
-        {
-            let mut live = c.context.directory.borrow_mut();
-            let member = live.devices.get_mut("member-a").unwrap();
-            if let Some(access) = &mut member.cloud_access {
-                access.model = native.model().into();
-                access.instance_type = native.instance_type().into();
-            }
-            member.latest_description = Some(native.into());
-        }
-        c.context.reconcile("member-a").unwrap();
+        confirm_group_members(&c, &["member-c", "member-b", "member-c"]);
         c.context.stage();
         let key = DeviceKey::new("xiaomi", "group-1");
         until(|| {
@@ -173,14 +159,14 @@ fn fresh_adapter_restores_changed_member_profile_and_downgraded_group() {
         ready.wait().await.unwrap();
         let context = restored.context.clone();
         let member = context
-            .physical(&DeviceKey::new("xiaomi", "member-a"))
+            .physical(&DeviceKey::new("xiaomi", "member-c"))
             .unwrap();
         assert!(
             !member.functions()[0].description().supports_rgb(),
             "the committed native profile is restored without a stale logical mirror"
         );
         assert!(
-            restored.context.directory.borrow().devices["member-a"]
+            restored.context.directory.borrow().devices["member-c"]
                 .description_problem()
                 .is_none(),
             "the valid committed native description is not blocked on restart"

@@ -464,7 +464,7 @@ fn repaired_group_writes_the_member_limit_and_rejects_out_of_interval_feedback()
 
 #[test]
 fn repaired_group_downgrade_after_commit_and_failed_save_keeps_old_plan() {
-    let rig = repair_rig(0, true);
+    let rig = mixed_lamp_rig();
     block_on(rig.run(|c| async move {
         repair_ready(&c).await;
         let light = function(&c.context, "group-1", "light:2");
@@ -481,31 +481,12 @@ fn repaired_group_downgrade_after_commit_and_failed_save_keeps_old_plan() {
         let version = committed.configuration_version;
         let root = c.store.devices().load_configuration().unwrap().root_version;
 
-        // A new genuine member input drops RGB. The existing group keeps
-        // serving until the whole candidate configuration commits.
-        let downgraded = confirmed_for(
-            &c,
-            "member-a",
-            "yeelink.light.light3",
-            &serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/yeelink-light-light3.json"
-            ))
-            .unwrap(),
-        );
-        {
-            let mut live = c.context.directory.borrow_mut();
-            let slot = live.devices.get_mut("member-a").unwrap();
-            if let Some(access) = &mut slot.cloud_access {
-                access.model = downgraded.model().into();
-                access.instance_type = downgraded.instance_type().into();
-            }
-            slot.latest_description = Some(downgraded.clone().into());
-        }
+        confirm_group_members(&c, &["member-a", "member-b", "member-c"]);
 
         // A failed save keeps the committed repair plan.
         let mut db = open_database(c.store.path());
         db.batch_execute(
-            "CREATE TRIGGER fail_config BEFORE UPDATE ON device_admission
+            "CREATE TRIGGER fail_config BEFORE UPDATE OF settings_json ON home_configuration
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
         .unwrap();
@@ -518,8 +499,6 @@ fn repaired_group_downgrade_after_commit_and_failed_save_keeps_old_plan() {
         assert!(c.context.group_repair("group-1").is_some());
         db.batch_execute("DROP TRIGGER fail_config").unwrap();
 
-        // The successful complete commit persists the genuine new Native input
-        // and installs the native fallback profile.
         c.context.stage();
         let group_key = DeviceKey::new("xiaomi", "group-1");
         wait_for(
@@ -534,49 +513,32 @@ fn repaired_group_downgrade_after_commit_and_failed_save_keeps_old_plan() {
         .await;
         assert!(c.context.group_repair("group-1").is_none());
         let saved = c.store.devices().load_configuration().unwrap();
-        let native_a = saved
-            .devices
-            .iter()
-            .filter_map(|device| device.native.as_ref())
-            .find(|native| native.device().key().id == "member-a")
-            .expect("member native input restored from the committed configuration");
-        let stored_a = saved
-            .devices
-            .iter()
-            .find(|record| record.key.id == "member-a")
-            .expect("member logical identity restored");
-        assert_eq!(native_a.model(), "yeelink.light.light3");
-        assert!(
-            native_a.device().functions()[0]
-                .lighting()
-                .unwrap()
-                .color()
-                .is_none(),
-            "the persisted confirmed input is the genuine new Native description"
+        assert_eq!(
+            saved.groups[0].members,
+            ["member-a", "member-b", "member-c"]
         );
-        assert_eq!(stored_a.functions[0].id, "light:2");
+        for (did, model) in [
+            ("member-a", "devcea.light.ls2307"),
+            ("member-c", "yeelink.light.ml9"),
+        ] {
+            assert_eq!(
+                saved
+                    .device(&DeviceKey::new("xiaomi", did))
+                    .unwrap()
+                    .native
+                    .as_ref()
+                    .unwrap()
+                    .model(),
+                model
+            );
+        }
         assert!(saved.root_version > root);
 
-        // A fresh supported member description restores repair and
-        // keeps identity/endpoint while bumping the fixed version.
-        let ls = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/miot/devcea-light-ls2307.json"
-        ))
-        .unwrap();
-        let recovered = confirmed_for(&c, "member-a", "devcea.light.ls2307", &ls);
-        {
-            let mut live = c.context.directory.borrow_mut();
-            let slot = live.devices.get_mut("member-a").unwrap();
-            if let Some(access) = &mut slot.cloud_access {
-                access.model = recovered.model().into();
-                access.instance_type = recovered.instance_type().into();
-            }
-            slot.latest_description = Some(recovered.into());
-        }
-        c.context.reconcile("member-a").unwrap();
+        confirm_group_members(&c, &["member-a", "member-b"]);
+        c.context.stage();
         wait_for(
             || c.context.group_repair("group-1").is_some(),
-            "re-confirmed members must restore repair",
+            "removing the white light must restore RGB repair",
         )
         .await;
         let light = function(&c.context, "group-1", "light:2");

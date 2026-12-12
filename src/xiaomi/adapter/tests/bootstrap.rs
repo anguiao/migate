@@ -205,7 +205,7 @@ fn failed_recognition_retains_one_source_without_blocking_updates_or_removal() {
 
 #[test]
 fn failed_group_recognition_keeps_its_source_while_member_composition_updates() {
-    let rig = repair_rig(0, true);
+    let rig = mixed_lamp_rig();
     block_on(rig.run(|c| async move {
         repair_ready(&c).await;
         let before = c.store.devices().load_configuration().unwrap();
@@ -215,26 +215,19 @@ fn failed_group_recognition_keeps_its_source_while_member_composition_updates() 
             .clone()
             .unwrap();
         failed_recognition(&c.context, "group-1");
-        let mut instance = ls2307_instance();
-        instance["services"][1]["properties"][2]["value-range"] = json!([3000, 6000, 1]);
-        let candidate = SourceFixture::new("member-b", "devcea.light.ls2307", instance);
-        c.context
-            .directory
-            .borrow_mut()
-            .devices
-            .get_mut("member-b")
-            .unwrap()
-            .latest_description = Some(candidate.into());
-
+        confirm_group_members(&c, &["member-a", "member-b", "member-c"]);
         let plan = c.publication.plan().unwrap().unwrap();
-        assert_eq!(plan.configuration.groups, before.groups);
+        assert_eq!(
+            plan.configuration.groups[0].members,
+            ["member-a", "member-b", "member-c"]
+        );
         assert_eq!(
             plan.configuration.device(&key).unwrap().native,
             before.device(&key).unwrap().native
         );
         assert_eq!(
             plan.derived.served[&key].description.functions()[0].temperature_interval(),
-            Some(crate::device::TemperatureInterval::new(3000, 6000).unwrap())
+            Some(crate::device::TemperatureInterval::new(3000, 6400).unwrap())
         );
         c.publication.apply(c.publication.prepare(plan)).unwrap();
         assert_eq!(
@@ -247,7 +240,7 @@ fn failed_group_recognition_keeps_its_source_while_member_composition_updates() 
             function(&c.context, "group-1", "light:2")
                 .description()
                 .temperature_interval(),
-            Some(crate::device::TemperatureInterval::new(3000, 6000).unwrap())
+            Some(crate::device::TemperatureInterval::new(3000, 6400).unwrap())
         );
         assert!(c.context.diagnostics().pending.iter().any(
             |pending| pending.did == "group-1" && pending.reason.contains(RECOGNITION_FAILURE)

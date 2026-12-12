@@ -51,8 +51,8 @@ pub(super) use cloud_peer::{
     CloudBroker, CloudPeer, cloud_active, with_cloud_peer, with_cloud_rig, with_cloud_sensors,
 };
 pub(super) use groups::{
-    MEMBER_COLOR, MEMBER_MODE, color_group_rig, confirmed_for, group_instance, group_record,
-    ls2307_instance, repair_ready, repair_rig,
+    MEMBER_COLOR, MEMBER_MODE, color_group_rig, confirm_group_members, group_instance,
+    group_record, ls2307_instance, mixed_lamp_rig, repair_ready, repair_rig,
 };
 pub(super) use network::TestNetwork;
 pub(super) use peer::{Peer, peer_run, response, topic_key};
@@ -526,47 +526,6 @@ pub(super) fn device_with_key(
 }
 
 /// Rebuild a light description with a different native temperature grid.
-pub(super) fn device_with_temperature_grid(
-    device: &crate::xiaomi::capability::ParsedDevice,
-    grid: crate::device::NumericRange,
-) -> crate::xiaomi::capability::ParsedDevice {
-    use crate::xiaomi::capability::{
-        BrightnessBinding, ColorBinding, LightBindings, ModeBinding, ParsedFunction,
-        TemperatureBinding,
-    };
-    let function = &device.functions()[0];
-    let light = function.lighting().unwrap();
-    let brightness = light.brightness().map(|binding| {
-        BrightnessBinding::new(binding.property(), binding.format(), binding.range()).unwrap()
-    });
-    let temperature = TemperatureBinding::new(
-        light.temperature().unwrap().property(),
-        light.temperature().unwrap().format(),
-        grid,
-    )
-    .unwrap();
-    let color = light
-        .color()
-        .map(|binding| ColorBinding::new(binding.property(), binding.format()).unwrap());
-    let mode = light.mode().map(|binding| {
-        ModeBinding::new(
-            binding.property(),
-            binding.format(),
-            binding.temperature_value(),
-            binding.rgb_value(),
-        )
-        .unwrap()
-    });
-    let lighting = LightBindings::new(brightness, Some(temperature), color, mode).unwrap();
-    let function = ParsedFunction::light(
-        function.id(),
-        function.label(),
-        function.power().expect("light power"),
-        lighting,
-    );
-    device_with_functions(device, vec![function])
-}
-
 /// Test shorthand for source-boundary observations without a supplied update
 /// time. Production callers always use the explicit `_at` APIs.
 pub(super) trait DeviceWorkTestExt {

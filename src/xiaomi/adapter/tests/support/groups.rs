@@ -62,7 +62,24 @@ pub(in super::super) fn color_group_rig(
         .iter()
         .map(|did| (*did, "devcea.light.ls2307"))
         .collect::<Vec<_>>();
-    let rig = Rig::lights(&lights);
+    lamp_rig(&lights, member_mode, member_power)
+}
+
+pub(in super::super) fn mixed_lamp_rig() -> Rig {
+    lamp_rig(
+        &[
+            ("member-a", "devcea.light.ls2307"),
+            ("member-b", "devcea.light.ls2307"),
+            ("member-c", "yeelink.light.ml9"),
+            ("member-d", "xiaomi.light.ceil04"),
+        ],
+        0,
+        true,
+    )
+}
+
+fn lamp_rig(lights: &[(&str, &str)], member_mode: u64, member_power: bool) -> Rig {
+    let rig = Rig::lights(lights);
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.catalog_groups = vec![group_record(
@@ -75,7 +92,7 @@ pub(in super::super) fn color_group_rig(
             group_instance()["type"].as_str().unwrap().into(),
             group_instance(),
         );
-        for did in std::iter::once("group-1").chain(members.iter().copied()) {
+        for did in std::iter::once("group-1").chain(lights.iter().map(|(did, _)| *did)) {
             cloud.online.insert(did.to_owned());
             for (siid, piid, value) in [
                 (2, 1, json!(member_power)),
@@ -85,7 +102,13 @@ pub(in super::super) fn color_group_rig(
                 cloud.raw_values.insert((did.into(), siid, piid), value);
             }
         }
-        for &did in members {
+        for &(did, model) in lights {
+            if model == "yeelink.light.ml9" {
+                cloud.raw_values.insert((did.into(), 2, 3), json!(3000));
+            }
+            if model != "devcea.light.ls2307" {
+                continue;
+            }
             cloud.raw_values.insert(
                 (did.into(), MEMBER_COLOR.siid, MEMBER_COLOR.piid),
                 json!(0x112233),
@@ -146,11 +169,32 @@ pub(in super::super) async fn repair_ready(c: &Control) {
     .await;
 }
 
-pub(in super::super) fn confirmed_for(
-    _c: &Control,
-    did: &str,
-    model: &str,
-    instance: &Value,
-) -> SourceFixture {
-    SourceFixture::new(did, model, instance.clone())
+pub(in super::super) fn confirm_group_members(c: &Control, members: &[&str]) {
+    use crate::xiaomi::mijia::{
+        CloudCatalogDevice, CloudDeviceCatalog, CloudGroupMembership, CloudGroupStatus,
+    };
+
+    let mut directory = c.context.directory.borrow_mut();
+    let group = directory
+        .confirmed_groups()
+        .into_iter()
+        .find(|group| group.membership.group_did == "group-1")
+        .unwrap();
+    let catalog = CloudDeviceCatalog {
+        devices: vec![CloudCatalogDevice {
+            did: group.record_did,
+            name: group.name,
+            model: group.model,
+            instance_type: group.instance_type,
+            online: group.online,
+            group: CloudGroupStatus::Confirmed(CloudGroupMembership {
+                group_did: group.membership.group_did,
+                is_physical: group.membership.is_physical,
+                members: members.iter().map(|did| (*did).to_owned()).collect(),
+            }),
+            split: None,
+        }],
+    };
+    let scope = directory.scope.clone().unwrap();
+    directory.confirm_catalog(&catalog, &scope);
 }
