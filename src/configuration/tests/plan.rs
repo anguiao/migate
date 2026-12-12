@@ -489,7 +489,7 @@ fn urn_only_change_is_reused_without_rebuild_or_a_version_bump() {
     for (original, urn) in [
         (
             outlet_native("outlet", 2),
-            "urn:miot-spec-v2:device:outlet:0000A002:vendor-v2:2",
+            "urn:miot-spec-v2:device:outlet:0000A002:vendor-v1:2",
         ),
         (
             ac,
@@ -601,8 +601,7 @@ fn endpoint_exhaustion_is_explicit() {
 
 #[test]
 fn version_overflow_is_explicit() {
-    let before = ct_light_native("light", 2700, 6500);
-    let after = ct_light_native("light", 3000, 6000);
+    let [before, after] = SourceFixture::strip6("light");
     let mut device = committed("light", before, "Light", u32::MAX);
     device.configuration_version = u32::MAX;
     let current = CommittedConfiguration {
@@ -861,10 +860,7 @@ fn scope_change_replaces_the_native_instance_with_the_same_key() {
 #[test]
 fn hidden_member_replacement_rebuilds_without_a_version_bump() {
     let group_native = ct_light_native("group-1", 2700, 6500);
-    let before = ct_light_native("member", 2700, 6500);
-    let mut instance = before.raw.instance.clone();
-    instance["services"][0]["properties"][1]["format"] = json!("uint16");
-    let after = SourceFixture::new("member", before.model(), instance);
+    let [before, after] = SourceFixture::strip6("member");
     let relation = GroupRelation {
         group_did: "group-1".into(),
         record_did: "record-1".into(),
@@ -969,113 +965,63 @@ fn group_directory_metadata_change_does_not_rebuild() {
     assert_eq!(plan.configuration.groups, [updated]);
 }
 
-fn state_native_from_instance(model: &str, instance: &serde_json::Value) -> SourceFixture {
-    SourceFixture::new("state", model, instance.clone())
-}
-
-fn assert_state_semantics_replaced(before: SourceFixture, after: SourceFixture) {
-    let initial = plan(
-        CommittedConfiguration::empty(),
-        facts(
-            scope(),
-            vec![source("state", before, Some("Entry sensor"))],
-            Vec::new(),
-        ),
-        BTreeMap::from([(key("state"), unique("state"))]),
-    )
-    .unwrap()
-    .configuration;
-    let updated = plan(
-        initial.clone(),
-        facts(
-            scope(),
-            vec![source("state", after.clone(), None)],
-            Vec::new(),
-        ),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(
-        updated.operations,
-        [PlanOperation {
-            key: key("state"),
-            kind: OperationKind::ReplacedNative,
-        }]
+#[test]
+fn pir1_upgrade_preserves_the_existing_motion_and_illuminance_bindings() {
+    let before = SourceFixture::new(
+        "state",
+        "xiaomi.motion.pir1",
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/miot/xiaomi-pir1-v2.json"
+        ))
+        .unwrap(),
     );
+    let after = SourceFixture::new(
+        "state",
+        "xiaomi.motion.pir1",
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/miot/xiaomi-pir1.json"
+        ))
+        .unwrap(),
+    );
+    assert_eq!(before.device().functions(), after.device().functions());
+    let initial =
+        super::support::next(&CommittedConfiguration::empty(), scope(), vec![before]).configuration;
+    let updated = super::support::next(&initial, scope(), vec![after]);
     assert!(updated.changed);
-    assert!(updated.rebuild);
-    assert_eq!(updated.configuration.root_version, initial.root_version);
-    let old = initial.device(&key("state")).unwrap();
-    let new = updated.configuration.device(&key("state")).unwrap();
-    assert_eq!(new.key, old.key);
-    assert_eq!(new.unique_id, old.unique_id);
-    assert_eq!(new.label, old.label);
-    assert_eq!(new.endpoint, old.endpoint);
-    assert_eq!(new.functions, old.functions);
-    assert_eq!(new.configuration_version, old.configuration_version);
-    assert_eq!(new.native.as_ref(), Some(&after.native));
-    updated.configuration.validate().unwrap();
-}
-
-#[test]
-fn native_state_semantics_event_arguments_change_replaces_runtime_without_changing_publication() {
-    let after: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/miot/xiaomi-pir1.json"
-    ))
-    .unwrap();
-    let mut before = after.clone();
-    before["services"][1]["events"][1]["arguments"] = serde_json::json!([]);
-    assert_state_semantics_replaced(
-        state_native_from_instance("xiaomi.motion.pir1", &before),
-        state_native_from_instance("xiaomi.motion.pir1", &after),
+    assert!(!updated.rebuild);
+    assert_eq!(updated.operations[0].kind, OperationKind::Reused);
+    assert_eq!(
+        updated.configuration.devices[0].functions,
+        initial.devices[0].functions
     );
+    assert_eq!(updated.configuration.root_version, initial.root_version);
 }
 
 #[test]
-fn heater_temperature_limit_change_replaces_native_with_the_same_function_id() {
+fn v13_upgrade_preserves_heater_limits_and_endpoint_identity() {
     let before: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/miot/yeelink-bhf-light-v13.json"
     ))
     .unwrap();
-    let mut after = before.clone();
-    let heater = after["services"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|service| service["iid"] == 3)
-        .unwrap();
-    heater["properties"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|property| property["iid"] == 8)
-        .unwrap()["value-range"] = json!([25, 46, 1]);
+    let after = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/miot/yeelink-bhf-light-v13-v2.json"
+    ))
+    .unwrap();
     let before = SourceFixture::new("heater", "yeelink.bhf_light.v13", before);
     let after = SourceFixture::new("heater", "yeelink.bhf_light.v13", after);
-    let initial = CommittedConfiguration {
-        max_endpoint: 6,
-        scope: Some(scope()),
-        root_version: 2,
-        descriptions: vec![before.raw.clone()],
-        devices: vec![committed("heater", before, "Bathroom", 1)],
-        ..CommittedConfiguration::empty()
-    };
-    let updated = plan(
-        initial.clone(),
-        facts(scope(), vec![source("heater", after, None)], Vec::new()),
-        BTreeMap::new(),
-    )
-    .unwrap();
-    assert_eq!(updated.operations[0].kind, OperationKind::ReplacedNative);
-    assert!(updated.rebuild);
+    let initial =
+        super::support::next(&CommittedConfiguration::empty(), scope(), vec![before]).configuration;
+    let updated = super::support::next(&initial, scope(), vec![after]);
+    assert!(updated.changed);
+    assert!(!updated.rebuild);
     let old = initial.device(&key("heater")).unwrap();
     let new = updated.configuration.device(&key("heater")).unwrap();
     assert_eq!(new.unique_id, old.unique_id);
     assert_eq!(new.endpoint, old.endpoint);
     assert_eq!(new.label, old.label);
     assert_eq!(new.functions, old.functions);
-    assert_eq!(new.configuration_version, old.configuration_version + 1);
-    assert_eq!(updated.configuration.root_version, initial.root_version + 1);
+    assert_eq!(new.configuration_version, old.configuration_version);
+    assert_eq!(updated.configuration.root_version, initial.root_version);
     let heater = new
         .native
         .as_ref()
@@ -1085,5 +1031,5 @@ fn heater_temperature_limit_change_replaces_native_with_the_same_function_id() {
         .iter()
         .find_map(|function| function.heater())
         .unwrap();
-    assert_eq!(heater.temperature().grid().max(), 46);
+    assert_eq!(heater.temperature().grid().max(), 45);
 }

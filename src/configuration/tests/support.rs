@@ -80,15 +80,3 @@ pub(crate) fn sensor(id: &str) -> SourceFixture {
         .unwrap(),
     )
 }
-pub(crate) fn without_battery(mut source: SourceFixture) -> SourceFixture {
-    source.raw.instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|service| {
-            !service["type"]
-                .as_str()
-                .unwrap()
-                .contains(":service:battery:")
-        });
-    SourceFixture::new(&source.raw.key.id, &source.raw.model, source.raw.instance)
-}

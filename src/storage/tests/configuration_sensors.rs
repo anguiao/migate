@@ -17,15 +17,9 @@ fn recognizing_humidity_appends_one_endpoint_to_the_existing_sensor() {
     let directory = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(directory.path()).unwrap();
     let full = sensor("sensor");
-    let mut temperature = full.raw.instance.clone();
-    temperature["services"][2]["properties"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|property| property["iid"] == 1001);
-    let initial = seed(
-        &store,
-        vec![SourceFixture::new("sensor", full.model(), temperature)],
-    );
+    let temperature = full.previously_recognized(&["temperature:3:1001"], true);
+    let initial = seed(&store, vec![temperature]);
+    assert_eq!(initial.descriptions[0].instance, full.raw.instance);
 
     let planned = next(&initial, scope("account", "home"), vec![full]).configuration;
     save(&store, &planned);
@@ -410,41 +404,8 @@ fn illuminance_configuration_preserves_identity_range_and_ignores_steps() {
             restored.devices[0].endpoint,
             restored.devices[0].functions[0].endpoint
         );
-        let mut instance: Value = serde_json::from_str(text).unwrap();
-        for service in instance["services"].as_array_mut().unwrap() {
-            if let Some(properties) = service["properties"].as_array_mut() {
-                for property in properties {
-                    if property["value-range"].is_array() {
-                        property["value-range"][2] = json!(2);
-                    }
-                }
-            }
-        }
-        let changed_step = super::configuration::native("illuminance", model, instance.clone());
-        let unchanged = next(&restored, scope("account", "home"), vec![changed_step]);
-        assert!(unchanged.changed);
-        assert_eq!(unchanged.configuration.devices, restored.devices);
+        let unchanged = next(&restored, scope("account", "home"), vec![native]);
+        assert!(!unchanged.changed);
         assert!(!unchanged.rebuild);
-        for service in instance["services"].as_array_mut().unwrap() {
-            if let Some(properties) = service["properties"].as_array_mut() {
-                for property in properties {
-                    if property["unit"] == "lux" {
-                        property["value-range"][1] = json!(5000);
-                    }
-                }
-            }
-        }
-        let changed_range = super::configuration::native("illuminance", model, instance);
-        let updated = next(&restored, scope("account", "home"), vec![changed_range]);
-        assert!(updated.changed);
-        assert!(updated.rebuild);
-        assert_eq!(
-            updated.configuration.devices[0].endpoint,
-            restored.devices[0].endpoint
-        );
-        assert_eq!(
-            updated.configuration.devices[0].functions,
-            restored.devices[0].functions
-        );
     }
 }

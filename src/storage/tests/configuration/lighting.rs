@@ -99,21 +99,12 @@ fn stored_lighting_rejects_invalid_bindings_and_unrepresentable_mired_ranges() {
 fn adding_light_capabilities_keeps_its_function_and_endpoint_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let expanded: Value = serde_json::from_str(CEILING).unwrap();
-    let mut basic = expanded.clone();
-    basic["services"][1]["properties"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|property| property["type"].as_str().unwrap().contains(":on:"));
-    let initial = seed(&store, vec![native("light", "xiaomi.light.ceil04", basic)]);
+    let [basic, expanded] = SourceFixture::strip6("light");
+    let initial = seed(&store, vec![basic]);
     let before = &initial.devices[0];
     assert_eq!(before.functions[0].id, "light:2");
     assert_ne!(before.endpoint, before.functions[0].endpoint);
-    let plan = next(
-        &initial,
-        scope("account", "home"),
-        vec![native("light", "xiaomi.light.ceil04", expanded)],
-    );
+    let plan = next(&initial, scope("account", "home"), vec![expanded]);
     assert!(plan.rebuild);
     assert_eq!(plan.configuration.devices[0].functions, before.functions);
     assert_eq!(plan.configuration.devices[0].endpoint, before.endpoint);

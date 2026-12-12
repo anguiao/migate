@@ -20,7 +20,7 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
             .unwrap()
             .raw
             .clone();
-        raw.instance_type = "urn:miot-spec-v2:device:outlet:0000A002:example:3".into();
+        raw.instance_type = "urn:miot-spec-v2:device:outlet:0000A002:cuco-v3:3".into();
         raw.instance["type"] = json!(raw.instance_type);
         raw.recognize(false).unwrap()
     };
