@@ -100,7 +100,7 @@ fn an_offline_event_before_an_active_success_reply_preserves_acceptance() {
 
 #[test]
 fn a_late_success_for_an_obsolete_native_instance_does_not_override_the_current_value() {
-    block_on(Rig::light("xiaomi.light.ceil04").run(|c| async move {
+    block_on(Rig::light("yeelink.light.strip6").run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
         peer.value(
@@ -115,7 +115,7 @@ fn a_late_success_for_an_obsolete_native_instance_does_not_override_the_current_
         );
         peer.value(
             "one",
-            crate::xiaomi::capability::PropertyBinding { siid: 2, piid: 3 },
+            crate::xiaomi::capability::PropertyBinding { siid: 2, piid: 4 },
             json!(2700),
         );
         let control = &c;
@@ -135,28 +135,7 @@ fn a_late_success_for_an_obsolete_native_instance_does_not_override_the_current_
                 .as_ref()
                 .unwrap()
                 .clone();
-            let native = &old_work.native;
-            let changed = crate::xiaomi::capability::NativeDescription::new(
-                native.model().to_owned(),
-                native.instance_type().to_owned(),
-                super::support::device_with_temperature_grid(
-                    native.device(),
-                    crate::device::NumericRange::new(2700, 6500, 1).unwrap(),
-                ),
-            )
-            .unwrap();
-            control
-                .context
-                .directory
-                .borrow_mut()
-                .devices
-                .get_mut("one")
-                .unwrap()
-                .latest_description
-                .as_mut()
-                .unwrap()
-                .native = Some(changed);
-            control.context.reconcile("one").unwrap();
+            control.upgrade_strip6();
             let current_physical = loop {
                 let current = control
                     .context

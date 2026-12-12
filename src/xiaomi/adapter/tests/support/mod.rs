@@ -567,44 +567,6 @@ pub(super) fn device_with_temperature_grid(
     device_with_functions(device, vec![function])
 }
 
-pub(super) fn device_with_brightness_format(
-    device: &crate::xiaomi::capability::ParsedDevice,
-    format: crate::xiaomi::capability::NumericFormat,
-) -> crate::xiaomi::capability::ParsedDevice {
-    use crate::xiaomi::capability::{
-        BrightnessBinding, ColorBinding, LightBindings, ModeBinding, ParsedFunction,
-        TemperatureBinding,
-    };
-    let function = &device.functions()[0];
-    let light = function.lighting().unwrap();
-    let brightness = light.brightness().map(|binding| {
-        BrightnessBinding::new(binding.property(), format, binding.range()).unwrap()
-    });
-    let temperature = light.temperature().map(|binding| {
-        TemperatureBinding::new(binding.property(), binding.format(), binding.range()).unwrap()
-    });
-    let color = light
-        .color()
-        .map(|binding| ColorBinding::new(binding.property(), binding.format()).unwrap());
-    let mode = light.mode().map(|binding| {
-        ModeBinding::new(
-            binding.property(),
-            binding.format(),
-            binding.temperature_value(),
-            binding.rgb_value(),
-        )
-        .unwrap()
-    });
-    let lighting = LightBindings::new(brightness, temperature, color, mode).unwrap();
-    let function = ParsedFunction::light(
-        function.id(),
-        function.label(),
-        function.power().expect("light power"),
-        lighting,
-    );
-    device_with_functions(device, vec![function])
-}
-
 /// Test shorthand for source-boundary observations without a supplied update
 /// time. Production callers always use the explicit `_at` APIs.
 pub(super) trait DeviceWorkTestExt {

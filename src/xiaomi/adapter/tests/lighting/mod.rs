@@ -11,18 +11,19 @@ fn peer_values(c: &Control) -> Rc<Peer> {
     let peer = Rc::new(Peer::default());
     let bindings = c.data[0].device().functions()[0].lighting().unwrap();
     let brightness = bindings.brightness().unwrap();
-    let temperature = bindings.temperature().unwrap();
     peer.value("one", POWER, json!(true));
     peer.value(
         "one",
         brightness.property(),
         json!(brightness.range().min()),
     );
-    peer.value(
-        "one",
-        temperature.property(),
-        json!(temperature.range().min()),
-    );
+    if let Some(temperature) = bindings.temperature() {
+        peer.value(
+            "one",
+            temperature.property(),
+            json!(temperature.range().min()),
+        );
+    }
     if let Some(color) = bindings.color() {
         peer.value("one", color.property(), json!(0x123456));
         peer.value("one", bindings.mode().unwrap().property(), json!(0));
@@ -40,8 +41,8 @@ async fn ready_light(c: &Control) -> crate::device::Function {
             .and_then(crate::device::Power::value)
             .is_some()
             && light.brightness_percent.is_some()
-            && light.temperature_kelvin.is_some()
-            && light.mode.is_some()
+            && (function.description().temperature_interval().is_none()
+                || (light.temperature_kelvin.is_some() && light.mode.is_some()))
             && (c.data[0].device().functions()[0]
                 .lighting()
                 .unwrap()

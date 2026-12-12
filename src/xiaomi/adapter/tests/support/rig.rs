@@ -953,6 +953,20 @@ impl Control {
             .unwrap()
     }
 
+    pub(in super::super) fn upgrade_strip6(&self) {
+        let instance: Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/miot/yeelink-strip6-v2.json"
+        ))
+        .unwrap();
+        let urn = instance["type"].as_str().unwrap().to_owned();
+        {
+            let mut cloud = self.cloud.lock().unwrap();
+            cloud.instance_types.insert("one".into(), urn.clone());
+            cloud.catalog_instances.insert(urn, instance);
+        }
+        self.context.request_sync();
+    }
+
     pub(in super::super) fn announce(&self) {
         self.events
             .send(announcement(
@@ -997,6 +1011,9 @@ fn cloud_record(state: &CloudState, record: &NativeDescription) -> Value {
 
 fn light_fixture(model: &str) -> &'static str {
     match model {
+        "yeelink.light.strip6" => {
+            include_str!("../../../../../tests/fixtures/miot/yeelink-strip6-v1.json")
+        }
         "yeelink.light.nl2" => {
             include_str!("../../../../../tests/fixtures/miot/yeelink-light-nl2.json")
         }

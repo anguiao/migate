@@ -220,7 +220,7 @@ fn local_disconnect_preserves_the_work_instance_and_cloud_command_consumer() {
 fn a_suback_from_a_previous_native_instance_cannot_restore_subscription_readiness() {
     block_on(
         Rig::lights(&[
-            ("one", "xiaomi.light.ceil04"),
+            ("one", "yeelink.light.strip6"),
             ("two", "xiaomi.light.ceil04"),
         ])
         .run(|c| async move {
@@ -233,64 +233,20 @@ fn a_suback_from_a_previous_native_instance_cannot_restore_subscription_readines
                     peer.value(did, PropertyBinding { siid, piid }, value);
                 }
             }
+            peer.value("one", PropertyBinding { siid: 2, piid: 4 }, json!(4000));
+            peer.state
+                .borrow_mut()
+                .sub_timeout
+                .insert(("one".into(), 2, 2));
             let control = &c;
             c.peer(peer, |peer| async move {
-                initialized(control, &peer, &["one", "two"]).await;
-                peer.state
-                    .borrow_mut()
-                    .sub_timeout
-                    .insert(("one".into(), 2, 3));
-                let first = device_work(control, "one");
-                let original = first.native.clone();
-                let mut narrowed = original.clone();
-                narrowed = crate::xiaomi::capability::NativeDescription::new(
-                    narrowed.model().to_owned(),
-                    narrowed.instance_type().to_owned(),
-                    super::support::device_with_temperature_grid(
-                        narrowed.device(),
-                        crate::device::NumericRange::new(3000, 5500, 1).unwrap(),
-                    ),
-                )
-                .unwrap();
-                control
-                    .context
-                    .directory
-                    .borrow_mut()
-                    .devices
-                    .get_mut("one")
-                    .unwrap()
-                    .latest_description
-                    .as_mut()
-                    .unwrap()
-                    .native = Some(narrowed);
-                control.context.reconcile("one").unwrap();
-                until(|| {
-                    let current = device_work(control, "one");
-                    !Rc::ptr_eq(&first, &current)
-                })
-                .await;
+                initialized(control, &peer, &["two"]).await;
                 until(|| !peer.state.borrow().held_subs.is_empty()).await;
                 let old = peer.state.borrow_mut().held_subs.remove(0);
-
-                let second = device_work(control, "one");
-                control
-                    .context
-                    .directory
-                    .borrow_mut()
-                    .devices
-                    .get_mut("one")
-                    .unwrap()
-                    .latest_description
-                    .as_mut()
-                    .unwrap()
-                    .native = Some(original);
-                control.context.reconcile("one").unwrap();
-                until(|| {
-                    let current = device_work(control, "one");
-                    !Rc::ptr_eq(&second, &current)
-                })
-                .await;
-                assert!(second.life.is_closed());
+                let first = device_work(control, "one");
+                control.upgrade_strip6();
+                until(|| !Rc::ptr_eq(&first, &device_work(control, "one"))).await;
+                assert!(first.life.is_closed());
 
                 // The stale SUBACK belongs to the retired instance. Use the
                 // already prepared second light as the shared-wire barrier; the
@@ -308,7 +264,7 @@ fn a_suback_from_a_previous_native_instance_cannot_restore_subscription_readines
                 })
                 .await;
                 let current = device_work(control, "one");
-                assert!(!current.test_local_subscribed_pair(2, 3));
+                assert!(!current.test_local_subscribed_pair(2, 2));
 
                 until(|| {
                     peer.state

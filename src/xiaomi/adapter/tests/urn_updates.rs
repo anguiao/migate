@@ -34,7 +34,7 @@ async fn ready(c: &Control) {
 #[test]
 fn a_successful_native_replacement_restores_cloud_online_notifications() {
     let rig = Rig::lights(&[
-        ("one", "xiaomi.light.ceil04"),
+        ("one", "yeelink.light.strip6"),
         ("two", "xiaomi.light.ceil04"),
     ]);
     rig.cloud
@@ -65,16 +65,7 @@ fn a_successful_native_replacement_restores_cloud_online_notifications() {
             let two = function(&c.context, "two", "light:2");
             peer.property("two", 2, true);
             until(|| two.snapshot().power() == Some(Power::On)).await;
-            let urn = "urn:miot-spec-v2:device:light:0000A001:xiaomi-ceil04:2:0000C802";
-            let mut instance = ceil04_instance();
-            instance["type"] = json!(urn);
-            set_temperature_range(&mut instance, 2700, 6500);
-            {
-                let mut cloud = c.cloud.lock().unwrap();
-                cloud.instance_types.insert("one".into(), urn.into());
-                cloud.catalog_instances.insert(urn.into(), instance);
-            }
-            c.context.request_sync();
+            c.upgrade_strip6();
             until(|| old.life.is_closed() && cloud_active(&c, "one")).await;
             let one = function(&c.context, "one", "light:2");
             peer.online("one", false);
@@ -264,6 +255,30 @@ fn invalid_or_unavailable_new_urn_keeps_the_committed_light_controllable() {
     }));
 }
 
+fn strip_rig() -> Rig {
+    let rig = Rig::light("yeelink.light.strip6");
+    {
+        let mut cloud = rig.cloud.lock().unwrap();
+        cloud.online.insert("one".into());
+        cloud.raw_values.insert(("one".into(), 2, 1), json!(true));
+        cloud.raw_values.insert(("one".into(), 2, 2), json!(50));
+    }
+    rig
+}
+
+async fn strip_ready(c: &Control) {
+    until(|| {
+        c.context.cloud_candidate("one", true).is_ok()
+            && function(&c.context, "one", "light:2")
+                .snapshot()
+                .lighting()
+                .unwrap()
+                .brightness_percent
+                == Some(50.0)
+    })
+    .await;
+}
+
 fn ceil04_instance() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/xiaomi-light-ceil04.json"
@@ -272,79 +287,70 @@ fn ceil04_instance() -> Value {
 }
 
 #[test]
-fn compatible_new_model_and_urn_commit_complete_source_with_partial_support() {
-    let rig = light_rig();
-    block_on(rig.run(|c| async move {
-        ready(&c).await;
+fn strip6_upgrade_commits_the_complete_description_and_preserves_existing_controls() {
+    block_on(strip_rig().run(|c| async move {
+        strip_ready(&c).await;
         let key = DeviceKey::new("xiaomi", "one");
-        let before = c.publication.current().configuration.device(&key).unwrap().clone();
-        let urn = "urn:miot-spec-v2:device:light:0000A001:example-extension:2";
-        let mut instance = ceil04_instance();
-        instance["type"] = json!(urn);
-        instance["services"].as_array_mut().unwrap().extend([
-            json!({"iid": 80, "type": "urn:miot-spec-v2:service:fan:00007808:example:1", "properties": [
-                {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read", "write", "notify"]},
-                {"iid": 2, "type": "urn:miot-spec-v2:property:fan-level:00000016:example:1", "format": "uint8", "access": ["read", "write", "notify"], "value-range": [1, 3, 1]}
-            ]}),
-            json!({"iid": 81, "type": "urn:miot-spec-v2:service:light:00007802:example:1", "properties": [
-                {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read"]}
-            ]}),
-        ]);
-        {
-            let mut cloud = c.cloud.lock().unwrap();
-            cloud.models.insert("one".into(), "example.light.next".into());
-            cloud.instance_types.insert("one".into(), urn.into());
-            cloud.catalog_instances.insert(urn.into(), instance.clone());
-        }
-        c.context.request_sync();
-        until(|| c.publication.current().configuration.device(&key)
-            .and_then(|device| device.native.as_ref())
-            .is_some_and(|native| native.instance_type() == urn)).await;
+        let before = c
+            .publication
+            .current()
+            .configuration
+            .device(&key)
+            .unwrap()
+            .clone();
+        let instance: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/miot/yeelink-strip6-v2.json"
+        ))
+        .unwrap();
+        let urn = instance["type"].as_str().unwrap();
+        c.upgrade_strip6();
+        until(|| {
+            c.publication
+                .current()
+                .configuration
+                .device(&key)
+                .and_then(|device| device.native.as_ref())
+                .is_some_and(|n| n.instance_type() == urn)
+        })
+        .await;
         let committed = c.store.devices().load_configuration().unwrap();
         let after = committed.device(&key).unwrap();
         assert_eq!(after.unique_id, before.unique_id);
         assert_eq!(after.endpoint, before.endpoint);
-        assert_eq!(after.functions[0], before.functions[0]);
-        assert!(after.functions.iter().any(|function| function.id == "fan:80"));
-        let native = after.native.as_ref().unwrap();
-        assert_eq!(native.model(), "example.light.next");
-        assert!(native.device().recognition().diagnostics().iter()
-            .any(|issue| issue.target() == "light:81"));
-        let raw = committed.descriptions.iter().find(|raw| raw.key == key).unwrap();
+        assert_eq!(after.functions, before.functions);
+        let old = &before.native.as_ref().unwrap().device().functions()[0];
+        let new = &after.native.as_ref().unwrap().device().functions()[0];
+        assert_eq!(new.power(), old.power());
+        assert_eq!(
+            new.lighting().unwrap().brightness(),
+            old.lighting().unwrap().brightness()
+        );
+        assert!(old.lighting().unwrap().temperature().is_none());
+        assert_eq!(
+            new.lighting()
+                .unwrap()
+                .temperature()
+                .unwrap()
+                .property()
+                .piid,
+            4
+        );
+        let raw = &committed.descriptions[0];
         assert_eq!(raw.instance, instance);
-        assert_eq!(raw.model, "example.light.next");
+        assert_eq!(raw.model, "yeelink.light.strip6");
         assert_eq!(c.cloud.lock().unwrap().instance_reads[urn], 1);
     }));
 }
 
-fn set_temperature_range(instance: &mut Value, min: u64, max: u64) {
-    let mut found = false;
-    for service in instance["services"].as_array_mut().unwrap() {
-        let Some(properties) = service.get_mut("properties").and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for property in properties {
-            if property["type"]
-                .as_str()
-                .is_some_and(|kind| kind.contains(":color-temperature:"))
-            {
-                property["value-range"] = json!([min, max, 1]);
-                found = true;
-            }
-        }
-    }
-    assert!(found, "the ceil04 fixture has a color-temperature property");
-}
-
 #[test]
-fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() {
-    let rig = light_rig();
+fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_added_color_temperature() {
+    let rig = strip_rig();
     block_on(rig.run(|c| async move {
         let key = DeviceKey::new("xiaomi", "one");
-        ready(&c).await;
+        strip_ready(&c).await;
 
         c.publication
-            .rename(&key, "Saved ceiling")
+            .rename(&key, "Saved strip")
             .expect("the committed light can be renamed");
         c.store
             .matter()
@@ -359,10 +365,9 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
             .expect("restored light has a committed configuration");
         let unique_id = committed.unique_id.clone();
         let endpoint = committed.endpoint;
-        assert_eq!(committed.label, "Saved ceiling");
+        assert_eq!(committed.label, "Saved strip");
         let root_before = c.publication.current().configuration.root_version;
-        let old_matter = PublishedLightModel::new(&c.publication, &c.store);
-        let old_attributes = old_matter.read(endpoint).await;
+        let old_matter = c.publication.matter_configuration();
         let mut db = open_database(c.store.path());
         db.batch_execute(
             "CREATE TRIGGER fail_urn_commit BEFORE UPDATE ON device_admission
@@ -370,16 +375,8 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
         )
         .unwrap();
 
-        let new_urn = "urn:miot-spec-v2:device:light:0000A001:xiaomi-ceil04-v2:1:0000C802";
-        let mut instance = ceil04_instance();
-        instance["type"] = json!(new_urn);
-        set_temperature_range(&mut instance, 2700, 6500);
-        {
-            let mut cloud = c.cloud.lock().unwrap();
-            cloud.instance_types.insert("one".into(), new_urn.into());
-            cloud.catalog_instances.insert(new_urn.into(), instance);
-        }
-        c.context.request_sync();
+        let new_urn = "urn:miot-spec-v2:device:light:0000A001:yeelink-strip6:2";
+        c.upgrade_strip6();
         until(|| {
             c.cloud
                 .lock()
@@ -399,7 +396,10 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
             c.publication.failure().is_some()
         })
         .await;
-        assert_eq!(old_matter.read(endpoint).await, old_attributes);
+        let retained = c.publication.matter_configuration();
+        assert_eq!(retained.entries.len(), 1);
+        assert!(retained.entries[0].device.same_instance(&old_matter.entries[0].device));
+        assert!(function(&c.context, "one","light:2").description().temperature_interval().is_none());
         assert_eq!(
             c.publication.current().configuration.root_version,
             root_before
@@ -410,7 +410,7 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
         );
         let terminal = c.terminal();
         let status_line = terminal.handle_line("status one").await.unwrap().unwrap();
-        assert!(!status_line.contains("temperature 2700–6500 K"));
+        assert!(!status_line.contains("temperature 1700–6500 K"));
         assert_eq!(
             terminal
                 .handle_line("off one light:2")
@@ -433,7 +433,7 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
         {
             let mut cloud = c.cloud.lock().unwrap();
             cloud.raw_values.insert(("one".into(), 2, 1), json!(true));
-            cloud.raw_values.insert(("one".into(), 2, 3), json!(6000));
+            cloud.raw_values.insert(("one".into(), 2, 4), json!(6000));
         }
         c.context.refresh_source("one");
         until(|| {
@@ -454,12 +454,12 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
         let terminal = c.terminal();
         let report = terminal.handle_line("status one").await.unwrap().unwrap();
         assert!(
-            report.contains("temperature 2700–6500 K"),
-            "terminal status does not show the widened range:\n{report}"
+            report.contains("temperature 1700–6500 K"),
+            "terminal status does not show the new temperature range:\n{report}"
         );
         assert!(
             report.contains("temperature: 6000 K"),
-            "terminal status does not show real feedback inside the widened range:\n{report}"
+            "terminal status does not show real feedback inside the new temperature range:\n{report}"
         );
 
         let saved = c
@@ -472,7 +472,7 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
             .unwrap();
         assert_eq!(saved.unique_id, unique_id);
         assert_eq!(saved.endpoint, endpoint);
-        assert_eq!(saved.label, "Saved ceiling");
+        assert_eq!(saved.label, "Saved strip");
         assert_eq!(
             saved.configuration_version,
             committed.configuration_version + 1
@@ -483,12 +483,12 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
         );
         let new_matter = PublishedLightModel::new(&c.publication, &c.store);
         let updated = new_matter.read(endpoint).await;
-        assert_eq!((updated.minimum_mireds, updated.maximum_mireds), (154, 370));
+        assert_eq!((updated.minimum_mireds, updated.maximum_mireds), (154, 588));
         assert_eq!(updated.current_mireds, Some(167));
         assert_eq!(updated.configuration_version, saved.configuration_version);
         assert_eq!(
             saved.native.as_ref().unwrap().model(),
-            "xiaomi.light.ceil04"
+            "yeelink.light.strip6"
         );
         assert_eq!(
             saved.native.as_ref().unwrap().device().functions()[0]
@@ -520,7 +520,7 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_the_range() 
         let attributes = restored_matter.read(endpoint).await;
         assert_eq!(
             (attributes.minimum_mireds, attributes.maximum_mireds),
-            (154, 370)
+            (154, 588)
         );
         assert_eq!(
             attributes.configuration_version,
@@ -695,22 +695,38 @@ fn metadata_only_type_change_reuses_the_instance_without_refetching() {
 
 #[test]
 fn a_new_directory_urn_supersedes_a_held_description_load() {
-    let rig = light_rig();
+    let rig = Rig::custom_lights(&[(
+        "one",
+        "xiaomi.motion.pir1",
+        serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/miot/xiaomi-pir1-v1.json"
+        ))
+        .unwrap(),
+    )]);
+    rig.cloud.lock().unwrap().online.insert("one".into());
     block_on(rig.run(|c| async move {
         let key = DeviceKey::new("xiaomi", "one");
         until(|| c.context.cloud_candidate("one", true).is_ok()).await;
         let root = c.publication.current().configuration.root_version;
-        let old_urn = "urn:miot-spec-v2:device:light:0000A001:xiaomi-ceil04:2:0000C802";
-        let new_urn = "urn:miot-spec-v2:device:light:0000A001:xiaomi-ceil04:3:0000C802";
+        let second: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/miot/xiaomi-pir1-v2.json"
+        ))
+        .unwrap();
+        let third: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/miot/xiaomi-pir1.json"
+        ))
+        .unwrap();
+        let old_urn = second["type"].as_str().unwrap();
+        let new_urn = third["type"].as_str().unwrap();
         let (release, held) = flume::unbounded();
         {
             let mut cloud = c.cloud.lock().unwrap();
-            for (urn, max) in [(old_urn, 6500), (new_urn, 7000)] {
-                let mut instance = ceil04_instance();
-                instance["type"] = json!(urn);
-                set_temperature_range(&mut instance, 2700, max);
-                cloud.catalog_instances.insert(urn.into(), instance);
-            }
+            cloud
+                .catalog_instances
+                .insert(old_urn.into(), second.clone());
+            cloud
+                .catalog_instances
+                .insert(new_urn.into(), third.clone());
             cloud.instance_gates.insert(old_urn.into(), held);
             cloud.instance_types.insert("one".into(), old_urn.into());
         }
@@ -751,9 +767,8 @@ fn a_new_directory_urn_supersedes_a_held_description_load() {
         let current = c.publication.current();
         let device = current.configuration.device(&key).unwrap();
         assert_eq!(device.native.as_ref().unwrap().instance_type(), new_urn);
-        assert_eq!(current.configuration.root_version, root + 1);
-        let matter = PublishedLightModel::new(&c.publication, &c.store);
-        assert_eq!(matter.read(device.endpoint).await.minimum_mireds, 143);
+        assert_eq!(current.configuration.root_version, root);
+        assert_eq!(current.configuration.descriptions[0].instance, third);
         assert_eq!(c.cloud.lock().unwrap().instance_reads[new_urn], 1);
     }));
 }

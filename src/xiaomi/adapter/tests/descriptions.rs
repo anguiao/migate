@@ -1,12 +1,11 @@
 use super::*;
-use crate::device::NumericRange;
 use crate::storage::tests::database::open_database;
 use crate::xiaomi::capability::PropertyBinding;
 use diesel::connection::SimpleConnection;
 
 const POWER: PropertyBinding = PropertyBinding { siid: 2, piid: 1 };
 const BRIGHTNESS: PropertyBinding = PropertyBinding { siid: 2, piid: 2 };
-const TEMPERATURE: PropertyBinding = PropertyBinding { siid: 2, piid: 3 };
+const TEMPERATURE: PropertyBinding = PropertyBinding { siid: 2, piid: 4 };
 
 #[test]
 fn catalog_renames_update_stored_source_names_without_refetching_instances() {
@@ -155,27 +154,9 @@ fn device_work(c: &Control, did: &str) -> Rc<super::super::work::DeviceWork> {
         .clone()
 }
 
-async fn release_read(peer: &Peer, did: &str, siid: u32, value: Value) {
-    let index = peer
-        .state
-        .borrow()
-        .held
-        .iter()
-        .position(|(publish, _)| {
-            let payload = decode_mips(&publish.payload).unwrap().payload;
-            publish.topic.rsplit('/').next() == Some("get")
-                && payload["did"] == did
-                && payload["siid"] == siid
-        })
-        .unwrap();
-    let (publish, _) = peer.state.borrow_mut().held.remove(index);
-    let client = peer.state.borrow().client_id.clone();
-    peer.send(response(&client, &publish, value));
-}
-
 #[test]
 fn a_native_replacement_clears_its_previous_subscription_failure() {
-    block_on(Rig::light("xiaomi.light.ceil04").run(|c| async move {
+    block_on(Rig::light("yeelink.light.strip6").run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
         peer.value("one", POWER, json!(false));
@@ -184,46 +165,25 @@ fn a_native_replacement_clears_its_previous_subscription_failure() {
         peer.state
             .borrow_mut()
             .sub_reject
-            .insert(("one".into(), 2, 3));
+            .insert(("one".into(), 2, 2));
         let control = &c;
         c.peer(peer, |peer| async move {
             until(|| {
                 control.context.diagnostics().pending.iter().any(|pending| {
-                    pending.did == "one" && pending.reason.contains("subscribe property 2.3")
+                    pending.did == "one" && pending.reason.contains("subscribe property 2.2")
                 })
             })
             .await;
             peer.state.borrow_mut().sub_reject.clear();
             let before = device_work(control, "one");
-            let mut replacement = before.native.clone();
-            replacement = crate::xiaomi::capability::NativeDescription::new(
-                replacement.model().to_owned(),
-                replacement.instance_type().to_owned(),
-                super::support::device_with_temperature_grid(
-                    replacement.device(),
-                    NumericRange::new(3000, 5500, 1).unwrap(),
-                ),
-            )
-            .unwrap();
-            control
-                .context
-                .directory
-                .borrow_mut()
-                .devices
-                .get_mut("one")
-                .unwrap()
-                .latest_description
-                .as_mut()
-                .unwrap()
-                .native = Some(replacement);
-            control.context.reconcile("one").unwrap();
+            control.upgrade_strip6();
             until(|| {
                 let current = device_work(control, "one");
                 !Rc::ptr_eq(&before, &current)
             })
             .await;
             assert!(control.context.diagnostics().pending.iter().all(|pending| {
-                pending.did != "one" || !pending.reason.contains("subscribe property 2.3")
+                pending.did != "one" || !pending.reason.contains("subscribe property 2.2")
             }));
             let current = device_work(control, "one");
             until(|| current.test_local_subscribed_len() == current.bindings().len()).await;
@@ -233,8 +193,8 @@ fn a_native_replacement_clears_its_previous_subscription_failure() {
 }
 
 #[test]
-fn a_supported_range_change_keeps_identity_filters_old_reads_and_uses_the_new_instance() {
-    let rig = Rig::light("xiaomi.light.ceil04");
+fn adding_color_temperature_keeps_identity_filters_old_reads_and_uses_the_new_instance() {
+    let rig = Rig::light("yeelink.light.strip6");
     block_on(rig.run(|c| async move {
         c.publication
             .rename(&DeviceKey::new("xiaomi", "one"), "Controller saved name")
@@ -247,7 +207,7 @@ fn a_supported_range_change_keeps_identity_filters_old_reads_and_uses_the_new_in
         peer.state
             .borrow_mut()
             .sub_timeout
-            .insert(("one".into(), 2, 3));
+            .insert(("one".into(), 2, 2));
         let control = &c;
         c.peer(peer, |peer| async move {
             until(|| peer.count("get", "one", 2) >= 1 && peer.count("subscribe", "one", 2) >= 1)
@@ -263,34 +223,13 @@ fn a_supported_range_change_keeps_identity_filters_old_reads_and_uses_the_new_in
                 .unwrap();
             assert_eq!(before.label, "Controller saved name");
             let before_physical = control.context.physical(&key).unwrap();
-            // Hold one old-instance temperature read; its late value stays
-            // inside the widened range, so only instance filtering can reject it.
+            // Hold the old brightness read across the new color-temperature binding.
             peer.state.borrow_mut().hold_reads = true;
-            device_work(control, "one").refresh_property("light:2", TEMPERATURE);
-            until(|| !peer.state.borrow().held.is_empty()).await;
-            let mut changed = device_work(control, "one").native.clone();
-            changed = crate::xiaomi::capability::NativeDescription::new(
-                changed.model().to_owned(),
-                changed.instance_type().to_owned(),
-                super::support::device_with_temperature_grid(
-                    changed.device(),
-                    NumericRange::new(2700, 6500, 1).unwrap(),
-                ),
-            )
-            .unwrap();
+            device_work(control, "one").refresh_property("light:2", BRIGHTNESS);
+            until(|| peer.held_property_index("one", BRIGHTNESS).is_some()).await;
+            peer.value("one", BRIGHTNESS, json!(70));
             peer.value("one", TEMPERATURE, json!(6000));
-            control
-                .context
-                .directory
-                .borrow_mut()
-                .devices
-                .get_mut("one")
-                .unwrap()
-                .latest_description
-                .as_mut()
-                .unwrap()
-                .native = Some(changed);
-            control.context.reconcile("one").unwrap();
+            control.upgrade_strip6();
             until(|| {
                 control
                     .context
@@ -308,10 +247,13 @@ fn a_supported_range_change_keeps_identity_filters_old_reads_and_uses_the_new_in
             peer.state.borrow_mut().hold_reads = false;
             let current = function(&control.context, "one", "light:2");
             device_work(control, "one").refresh();
-            until(|| current.snapshot().lighting().unwrap().temperature_kelvin == Some(6000)).await;
-            // The old held read (2700 K) belongs to the retired instance and
-            // must not overwrite the new instance's actual 6000 K.
-            release_read(&peer, "one", 2, json!({"value":2700})).await;
+            until(|| {
+                let light = current.snapshot().lighting().unwrap();
+                light.temperature_kelvin == Some(6000) && light.brightness_percent == Some(70.0)
+            })
+            .await;
+            peer.release_property("one", BRIGHTNESS, json!({"value":50}))
+                .await;
             let target = crate::device::LightTarget::temperature(None, 6200.0).unwrap();
             current
                 .begin_light_action(target, false)
@@ -320,6 +262,10 @@ fn a_supported_range_change_keeps_identity_filters_old_reads_and_uses_the_new_in
                 .await
                 .unwrap();
             assert_eq!(peer.count("rpcReq", "one", 2), 1);
+            assert_eq!(
+                current.snapshot().lighting().unwrap().brightness_percent,
+                Some(70.0)
+            );
             assert_eq!(
                 current.snapshot().lighting().unwrap().temperature_kelvin,
                 Some(6000)

@@ -35,18 +35,15 @@ fn stopping_the_source_clears_the_light_state() {
 }
 
 #[test]
-fn narrower_supported_range_replaces_the_logical_light_while_keeping_identity() {
-    block_on(Rig::light("xiaomi.light.ceil04").run(|c| async move {
+fn added_color_temperature_replaces_the_logical_light_while_keeping_identity() {
+    block_on(Rig::light("yeelink.light.strip6").run(|c| async move {
         c.announce();
         let peer = peer_values(&c);
         let control = &c;
         c.peer(peer, |peer| async move {
             let key = DeviceKey::new("xiaomi", "one");
             let light = ready_light(control).await;
-            assert_eq!(
-                light.description().temperature_interval().unwrap().max(),
-                5700
-            );
+            assert!(light.description().temperature_interval().is_none());
             let before = control
                 .store
                 .devices()
@@ -56,41 +53,12 @@ fn narrower_supported_range_replaces_the_logical_light_while_keeping_identity() 
                 .cloned()
                 .unwrap();
             let original_physical = control.context.physical(&key).unwrap();
-            let original = control.context.directory.borrow().devices["one"]
-                .work
-                .as_ref()
-                .unwrap()
-                .native
-                .clone();
-            let mut narrower = original.clone();
-            narrower = crate::xiaomi::capability::NativeDescription::new(
-                narrower.model().to_owned(),
-                narrower.instance_type().to_owned(),
-                super::super::support::device_with_temperature_grid(
-                    narrower.device(),
-                    crate::device::NumericRange::new(2700, 5600, 1).unwrap(),
-                ),
-            )
-            .unwrap();
-            control
-                .context
-                .directory
-                .borrow_mut()
-                .devices
-                .get_mut("one")
-                .unwrap()
-                .latest_description
-                .as_mut()
-                .unwrap()
-                .native = Some(narrower);
-            control.context.reconcile("one").unwrap();
-
-            // Wait for the actual instance replacement, not the still-serving
-            // old available instance.
+            peer.value("one", PropertyBinding { siid: 2, piid: 4 }, json!(4000));
+            control.upgrade_strip6();
             let replaced = ready_replacement_light(control).await;
             assert_eq!(
                 replaced.description().temperature_interval().unwrap().max(),
-                5600
+                6500
             );
             let physical = control.context.physical(&key).unwrap();
             assert_eq!(physical.availability(), Availability::Available);
@@ -118,9 +86,8 @@ fn narrower_supported_range_replaces_the_logical_light_while_keeping_identity() 
                     .unwrap()
                     .range()
                     .max(),
-                5600
+                6500
             );
-            let _ = peer;
         })
         .await;
     }));
@@ -128,7 +95,7 @@ fn narrower_supported_range_replaces_the_logical_light_while_keeping_identity() 
 
 #[test]
 fn binding_change_retires_old_feedback_authority() {
-    block_on(Rig::light("xiaomi.light.ceil04").run(|c| async move {
+    block_on(Rig::light("yeelink.light.strip6").run(|c| async move {
         c.announce();
         let peer = peer_values(&c);
         let control = &c;
@@ -138,37 +105,12 @@ fn binding_change_retires_old_feedback_authority() {
             peer.state.borrow_mut().hold_writes = true;
             let action = old.begin_light_action(brightness(60.0), false).unwrap();
             until(|| peer.count("rpcReq", "one", 0) == 1).await;
-            let mut changed = control.context.directory.borrow().devices["one"]
-                .work
-                .as_ref()
-                .unwrap()
-                .native
-                .clone();
-            changed = crate::xiaomi::capability::NativeDescription::new(
-                changed.model().to_owned(),
-                changed.instance_type().to_owned(),
-                super::super::support::device_with_brightness_format(
-                    changed.device(),
-                    crate::xiaomi::capability::NumericFormat::Uint16,
-                ),
-            )
-            .unwrap();
-            control
-                .context
-                .directory
-                .borrow_mut()
-                .devices
-                .get_mut("one")
-                .unwrap()
-                .latest_description
-                .as_mut()
-                .unwrap()
-                .native = Some(changed);
-            control.context.reconcile("one").unwrap();
+            peer.value("one", PropertyBinding { siid: 2, piid: 4 }, json!(4000));
+            control.upgrade_strip6();
             let new = ready_replacement_light(control).await;
             assert_eq!(
                 new.description().temperature_interval().unwrap().max(),
-                5700
+                6500
             );
             assert!(!old.light_action_current(action.token()));
             let next = new.begin_light_action(brightness(70.0), false).unwrap();
@@ -206,7 +148,7 @@ fn binding_change_retires_old_feedback_authority() {
 
 #[test]
 fn retired_work_replacement_retires_old_feedback_authority() {
-    block_on(Rig::light("xiaomi.light.ceil04").run(|c| async move {
+    block_on(Rig::light("yeelink.light.strip6").run(|c| async move {
         c.announce();
         let peer = peer_values(&c);
         let control = &c;
@@ -230,34 +172,13 @@ fn retired_work_replacement_retires_old_feedback_authority() {
                 .clone()
                 .unwrap();
             let retired_work = Rc::downgrade(&old_work);
-            let mut changed = old_work.native.clone();
-            changed = crate::xiaomi::capability::NativeDescription::new(
-                changed.model().to_owned(),
-                changed.instance_type().to_owned(),
-                super::super::support::device_with_temperature_grid(
-                    changed.device(),
-                    crate::device::NumericRange::new(3000, 5500, 1).unwrap(),
-                ),
-            )
-            .unwrap();
             drop(old_work);
-            peer.value("one", TEMPERATURE, json!(4000));
-            control
-                .context
-                .directory
-                .borrow_mut()
-                .devices
-                .get_mut("one")
-                .unwrap()
-                .latest_description
-                .as_mut()
-                .unwrap()
-                .native = Some(changed);
-            control.context.reconcile("one").unwrap();
+            peer.value("one", PropertyBinding { siid: 2, piid: 4 }, json!(4000));
+            control.upgrade_strip6();
             let new = ready_replacement_light(control).await;
             assert_eq!(
                 new.description().temperature_interval().unwrap().max(),
-                5500
+                6500
             );
             assert!(retired_work.upgrade().is_none());
             let next = new.begin_light_action(brightness(70.0), false).unwrap();

@@ -679,7 +679,7 @@ fn published_devices_restore_cloud_control_without_a_local_gateway() {
 #[test]
 fn old_cloud_write_rejections_do_not_revoke_a_replacement_native_instance() {
     for code in [-704_042_011, -704_010_000, -704_012_904] {
-        let rig = Rig::light("xiaomi.light.ceil04");
+        let rig = Rig::light("yeelink.light.strip6");
         rig.cloud.lock().unwrap().online.insert("one".into());
         let (release, gate) = flume::bounded(1);
         block_on(rig.run(|c| async move {
@@ -701,34 +701,15 @@ fn old_cloud_write_rejections_do_not_revoke_a_replacement_native_instance() {
                 .context
                 .physical(&DeviceKey::new("xiaomi", "one"))
                 .unwrap();
-            let mut changed = c.context.directory.borrow().devices["one"]
-                .work
-                .as_ref()
-                .unwrap()
-                .native
-                .clone();
-            changed = crate::xiaomi::capability::NativeDescription::new(
-                changed.model().to_owned(),
-                changed.instance_type().to_owned(),
-                super::support::device_with_temperature_grid(
-                    changed.device(),
-                    crate::device::NumericRange::new(2700, 6500, 1).unwrap(),
-                ),
-            )
-            .unwrap();
-            {
-                let mut live = c.context.directory.borrow_mut();
-                let slot = live.devices.get_mut("one").unwrap();
-                slot.latest_description.as_mut().unwrap().native = Some(changed);
-            }
+
             {
                 let mut cloud = c.cloud.lock().unwrap();
                 cloud.property_code = 0;
                 cloud.property_gate = None;
                 cloud.read_values.insert(("one".into(), 2, 1), true);
-                cloud.raw_values.insert(("one".into(), 2, 3), json!(6000));
+                cloud.raw_values.insert(("one".into(), 2, 4), json!(6000));
             }
-            c.context.reconcile("one").unwrap();
+            c.upgrade_strip6();
             let current_physical = loop {
                 let current = c
                     .context

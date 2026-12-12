@@ -400,14 +400,14 @@ fn missing_batch_item_fails_without_changing_actual_state() {
 
 #[test]
 fn a_new_light_instance_waits_for_the_original_http_receipt() {
-    let rig = Rig::light("xiaomi.light.ceil04");
+    let rig = Rig::light("yeelink.light.strip6");
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.online.insert("one".into());
         for (binding, value) in [
             (POWER, json!(true)),
             (BRIGHTNESS, json!(50)),
-            (TEMPERATURE, json!(2700)),
+            (PropertyBinding { siid: 2, piid: 4 }, json!(2700)),
         ] {
             cloud
                 .raw_values
@@ -421,36 +421,11 @@ fn a_new_light_instance_waits_for_the_original_http_receipt() {
         c.cloud.lock().unwrap().property_gate = Some(gate);
         let first = old.begin_light_action(brightness(60.0), false).unwrap();
         until(|| c.cloud.lock().unwrap().numeric_writes.len() == 1).await;
-        let mut changed = c.context.directory.borrow().devices["one"]
-            .work
-            .as_ref()
-            .unwrap()
-            .native
-            .clone();
-        changed = crate::xiaomi::capability::NativeDescription::new(
-            changed.model().to_owned(),
-            changed.instance_type().to_owned(),
-            super::super::support::device_with_brightness_format(
-                changed.device(),
-                crate::xiaomi::capability::NumericFormat::Uint16,
-            ),
-        )
-        .unwrap();
         let before = c
             .context
             .physical(&DeviceKey::new("xiaomi", "one"))
             .expect("the committed light is served");
-        c.context
-            .directory
-            .borrow_mut()
-            .devices
-            .get_mut("one")
-            .unwrap()
-            .latest_description
-            .as_mut()
-            .unwrap()
-            .native = Some(changed);
-        c.context.reconcile("one").unwrap();
+        c.upgrade_strip6();
         until(|| {
             c.context
                 .physical(&DeviceKey::new("xiaomi", "one"))
