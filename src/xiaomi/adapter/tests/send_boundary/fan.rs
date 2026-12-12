@@ -4,7 +4,7 @@ use crate::xiaomi::adapter::PathKind;
 
 pub(super) fn fan_rig() -> Rig {
     let description = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     Rig::custom_lights(&[("one", "dmaker.fan.p5c", description)])

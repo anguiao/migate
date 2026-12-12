@@ -9,12 +9,12 @@ fn fixture(id: &str, single: bool, name: &str) -> SourceFixture {
     let (model, json) = if single {
         (
             "zimi.switch.dhkg01",
-            include_str!("../../../tests/fixtures/miot/zimi-dhkg01.json"),
+            include_str!("../../../tests/fixtures/miot/zimi-dhkg01-v2.json"),
         )
     } else {
         (
             "zimi.switch.dhkg05",
-            include_str!("../../../tests/fixtures/miot/zimi-dhkg05.json"),
+            include_str!("../../../tests/fixtures/miot/zimi-dhkg05-v1.json"),
         )
     };
     let mut fixture = SourceFixture::new(id, model, serde_json::from_str(json).unwrap());

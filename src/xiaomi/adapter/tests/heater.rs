@@ -10,7 +10,7 @@ const TARGET: PropertyBinding = PropertyBinding { siid: 3, piid: 8 };
 
 fn rig() -> Rig {
     let instance = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/yeelink-bhf-light-v13.json"
+        "../../../../tests/fixtures/miot/yeelink-v13-v1.json"
     ))
     .unwrap();
     Rig::custom_lights(&[("one", "yeelink.bhf_light.v13", instance)])

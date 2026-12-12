@@ -413,7 +413,7 @@ fn a_sent_local_power_receipt_settles_after_revocation_and_readmission() {
                 Rig::profile_light(
                     "zimi.switch.dhkg05",
                     serde_json::from_str(include_str!(
-                        "../../../../tests/fixtures/miot/zimi-dhkg05.json"
+                        "../../../../tests/fixtures/miot/zimi-dhkg05-v1.json"
                     ))
                     .unwrap(),
                 ),

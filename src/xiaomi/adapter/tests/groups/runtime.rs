@@ -17,7 +17,7 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
     )
     .with_stall_timeout(Duration::from_secs(15));
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     let urn = instance["type"].as_str().unwrap().to_string();

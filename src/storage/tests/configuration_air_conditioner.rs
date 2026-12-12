@@ -14,7 +14,7 @@ fn standard_air_conditioner_round_trips_identity_bindings_and_unknown_state() {
     let native = fixture(
         "ac",
         "lumi.acpartner.v3",
-        include_str!("../../../tests/fixtures/miot/lumi-v3.json"),
+        include_str!("../../../tests/fixtures/miot/lumi-v3-v1.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),
@@ -80,7 +80,7 @@ fn mcn04_patch_round_trips_bindings_without_restoring_observations() {
     let native = fixture(
         "ac",
         "lumi.acpartner.mcn04",
-        include_str!("../../../tests/fixtures/miot/lumi-mcn04.json"),
+        include_str!("../../../tests/fixtures/miot/lumi-mcn04-v1.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),
@@ -141,7 +141,7 @@ fn mcn02_direct_profile_is_derived_when_reopening_current_configuration() {
     let native = fixture(
         "ac",
         "lumi.acpartner.mcn02",
-        include_str!("../../../tests/fixtures/miot/lumi-mcn02-synthetic.json"),
+        include_str!("../../../tests/fixtures/miot/lumi-mcn02-v1-synthetic.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),

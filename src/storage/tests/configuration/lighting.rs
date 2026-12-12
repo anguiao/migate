@@ -8,12 +8,12 @@ fn each_light_profile_round_trips_its_bindings_and_endpoint_identity() {
         fixture(
             "switch",
             "yeelink.light.nl2",
-            include_str!("../../../../tests/fixtures/miot/yeelink-light-nl2.json"),
+            include_str!("../../../../tests/fixtures/miot/yeelink-nl2-v2.json"),
         ),
         fixture(
             "dimmer",
             "yeelink.light.monoa",
-            include_str!("../../../../tests/fixtures/miot/yeelink-light-monoa.json"),
+            include_str!("../../../../tests/fixtures/miot/yeelink-monoa-v1.json"),
         ),
         fixture("ct", "xiaomi.light.ceil04", CEILING),
         fixture("rgb", "devcea.light.ls2307", LS2307),

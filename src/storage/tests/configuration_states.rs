@@ -8,22 +8,22 @@ fn restoring_state_devices_preserves_their_bindings_and_child_endpoints() {
     let samples = [
         (
             "isa.magnet.dw2hl",
-            include_str!("../../../tests/fixtures/miot/isa-dw2hl.json"),
+            include_str!("../../../tests/fixtures/miot/isa-dw2hl-v1.json"),
             "contact:2:2",
         ),
         (
             "linp.magnet.m1",
-            include_str!("../../../tests/fixtures/miot/linp-m1.json"),
+            include_str!("../../../tests/fixtures/miot/linp-m1-v1.json"),
             "contact:2:1004",
         ),
         (
             "xiaomi.motion.pir1",
-            include_str!("../../../tests/fixtures/miot/xiaomi-pir1.json"),
+            include_str!("../../../tests/fixtures/miot/xiaomi-pir1-v3.json"),
             "motion:2:1024",
         ),
         (
             "linp.sensor_occupy.hb01",
-            include_str!("../../../tests/fixtures/miot/linp-hb01.json"),
+            include_str!("../../../tests/fixtures/miot/linp-hb01-v3.json"),
             "occupancy:2:1",
         ),
     ];
@@ -73,7 +73,7 @@ fn partial_motion_configuration_cannot_be_restored_or_published() {
     let native = fixture(
         "state",
         "xiaomi.motion.pir1",
-        include_str!("../../../tests/fixtures/miot/xiaomi-pir1.json"),
+        include_str!("../../../tests/fixtures/miot/xiaomi-pir1-v3.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),
@@ -117,7 +117,7 @@ fn a_missing_enumeration_mapping_cannot_be_restored_as_native_unknown() {
     let native = fixture(
         "state",
         "linp.sensor_occupy.hb01",
-        include_str!("../../../tests/fixtures/miot/linp-hb01.json"),
+        include_str!("../../../tests/fixtures/miot/linp-hb01-v3.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),

@@ -2,12 +2,12 @@ use super::*;
 
 fn instance(model: &str) -> Value {
     let raw = match model {
-        "zimi.switch.dhkg01" => include_str!("../../../../tests/fixtures/miot/zimi-dhkg01.json"),
-        "zimi.switch.dhkg02" => include_str!("../../../../tests/fixtures/miot/zimi-dhkg02.json"),
-        "zimi.switch.dhkg05" => include_str!("../../../../tests/fixtures/miot/zimi-dhkg05.json"),
-        "xiaomi.switch.w3" => include_str!("../../../../tests/fixtures/miot/xiaomi-w3.json"),
+        "zimi.switch.dhkg01" => include_str!("../../../../tests/fixtures/miot/zimi-dhkg01-v2.json"),
+        "zimi.switch.dhkg02" => include_str!("../../../../tests/fixtures/miot/zimi-dhkg02-v2.json"),
+        "zimi.switch.dhkg05" => include_str!("../../../../tests/fixtures/miot/zimi-dhkg05-v1.json"),
+        "xiaomi.switch.w3" => include_str!("../../../../tests/fixtures/miot/xiaomi-w3-v2.json"),
         "xiaomi.controller.86v1" => {
-            include_str!("../../../../tests/fixtures/miot/xiaomi-86v1.json")
+            include_str!("../../../../tests/fixtures/miot/xiaomi-86v1-v1.json")
         }
         _ => unreachable!(),
     };

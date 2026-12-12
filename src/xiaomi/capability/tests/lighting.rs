@@ -9,25 +9,25 @@ fn description(model: &str) -> Value {
     // Unmodified public MIoT instance descriptions from miot-spec.org, released versions.
     let fixture = match model {
         "devcea.light.ls2307" => {
-            include_str!("../../../../tests/fixtures/miot/devcea-light-ls2307.json")
+            include_str!("../../../../tests/fixtures/miot/devcea-ls2307-v1.json")
         }
         "yeelink.light.light3" => {
-            include_str!("../../../../tests/fixtures/miot/yeelink-light-light3.json")
+            include_str!("../../../../tests/fixtures/miot/yeelink-light3-v1.json")
         }
         "yeelink.light.ml9" => {
-            include_str!("../../../../tests/fixtures/miot/yeelink-light-ml9.json")
+            include_str!("../../../../tests/fixtures/miot/yeelink-ml9-v1.json")
         }
         "yeelink.light.spot2" => {
-            include_str!("../../../../tests/fixtures/miot/yeelink-light-spot2.json")
+            include_str!("../../../../tests/fixtures/miot/yeelink-spot2-v2.json")
         }
         "xiaomi.light.ceil04" => {
-            include_str!("../../../../tests/fixtures/miot/xiaomi-light-ceil04.json")
+            include_str!("../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json")
         }
         "xiaomi.light.bar2" => {
-            include_str!("../../../../tests/fixtures/miot/xiaomi-light-bar2.json")
+            include_str!("../../../../tests/fixtures/miot/xiaomi-bar2-v1.json")
         }
         "lemesh.light.wy0c15" => {
-            include_str!("../../../../tests/fixtures/miot/lemesh-light-wy0c15.json")
+            include_str!("../../../../tests/fixtures/miot/lemesh-wy0c15-v1.json")
         }
         _ => panic!("unknown model"),
     };

@@ -16,7 +16,7 @@ fn restored_relays_wait_for_power_and_mode_only_on_published_channels() {
     let rig = Rig::profile_light(
         "zimi.switch.dhkg05",
         serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/miot/zimi-dhkg05.json"
+            "../../../../tests/fixtures/miot/zimi-dhkg05-v1.json"
         ))
         .unwrap(),
     );

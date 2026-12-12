@@ -6,7 +6,7 @@ fn offline_p5c_reads_and_controls_existing_fan_bindings_and_preserves_rejection(
     use std::sync::atomic::Ordering;
 
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("656878122", "dmaker.fan.p5c", instance)]);
@@ -118,7 +118,7 @@ fn hub_restoration_keeps_sent_direct_receipt_and_fallback_uses_direct_then_cloud
 
     let did = "656878122";
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[(did, "dmaker.fan.p5c", instance)]);
@@ -228,7 +228,7 @@ fn direct_withdrawn_during_hello_reselects_cloud_without_a_direct_write() {
 
     let did = "656878122";
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[(did, "dmaker.fan.p5c", instance)]);
@@ -337,7 +337,7 @@ fn old_direct_read_cannot_override_a_new_cloud_read() {
 
     let did = "656878122";
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[(did, "dmaker.fan.p5c", instance)]);
@@ -435,7 +435,7 @@ fn a_held_direct_read_does_not_block_the_next_read_for_another_device() {
 
     let dids = ["656878122", "656878123"];
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[

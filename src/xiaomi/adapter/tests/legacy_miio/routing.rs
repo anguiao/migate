@@ -119,7 +119,7 @@ fn mcn02_saved_scope_rebuilds_offline_with_the_same_identity_and_controls() {
     let did = "584519248";
     use crate::device::FunctionKey;
     let sensor: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/miaomiaoce-t6.json"
+        "../../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"
     ))
     .unwrap();
     let mut rig = Rig::custom_lights(&[

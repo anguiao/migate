@@ -6,7 +6,7 @@ fn list_and_status_show_the_derived_mcn02_direct_patch() {
     block_on(async {
         let (_directory, store, status, mut devices, _receivers) = fixture();
         let instance = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/miot/lumi-mcn02-synthetic.json"
+            "../../../../tests/fixtures/miot/lumi-mcn02-v1-synthetic.json"
         ))
         .unwrap();
         let source = SourceFixture::new("ac", "lumi.acpartner.mcn02", instance);

@@ -67,7 +67,10 @@ fn snapshot() -> DiscoverySnapshot {
 }
 
 fn instance() -> Value {
-    serde_json::from_str(include_str!("../../../../tests/fixtures/miot/outlet.json")).unwrap()
+    serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/cuco-v3-v2.json"
+    ))
+    .unwrap()
 }
 
 fn detail(instance: &Value) -> MockResponse {
@@ -140,7 +143,7 @@ fn current_home_requires_the_selected_account_and_home() {
 fn fixed_home_loads_all_members_with_independent_single_and_multi_channel_bindings() {
     let single = instance();
     let multi: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/cuco-cp7pd.json"
+        "../../../../tests/fixtures/miot/cuco-cp7pd-v1.json"
     ))
     .unwrap();
     let selected = home("local", &["first", "second", "multi"]);
@@ -396,7 +399,7 @@ fn damaged_cloud_description_fails_before_requesting_an_instance() {
 #[test]
 fn light_catalog_uses_cloud_model_for_the_exact_ls2307_color_adapter() {
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/devcea-light-ls2307.json"
+        "../../../../tests/fixtures/miot/devcea-ls2307-v1.json"
     ))
     .unwrap();
     let (base, requests) = mock_server(vec![

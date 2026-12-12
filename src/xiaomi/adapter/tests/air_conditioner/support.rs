@@ -9,7 +9,7 @@ pub(super) const ID: &str = "air-conditioner:2";
 
 pub(in super::super) fn rig() -> Rig {
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/lumi-v3.json"
+        "../../../../../tests/fixtures/miot/lumi-v3-v1.json"
     ))
     .unwrap();
     Rig::custom_lights(&[("one", "lumi.acpartner.v3", instance)])
@@ -84,7 +84,7 @@ pub(super) const MCN_RANGE: PropertyBinding = PropertyBinding { siid: 8, piid: 6
 
 pub(in super::super) fn mcn04_rig() -> Rig {
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/lumi-mcn04.json"
+        "../../../../../tests/fixtures/miot/lumi-mcn04-v1.json"
     ))
     .unwrap();
     Rig::custom_lights(&[("one", "lumi.acpartner.mcn04", instance)])

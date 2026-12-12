@@ -7,7 +7,7 @@ const HEATER: &str = "heater:3";
 
 fn v13() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/yeelink-bhf-light-v13.json"
+        "../../../../tests/fixtures/miot/yeelink-v13-v1.json"
     ))
     .unwrap()
 }

@@ -10,12 +10,12 @@ fn fan_configuration_restores_shape_identity_and_unknown_state() {
     for (model, data, swing) in [
         (
             "dmaker.fan.p5c",
-            include_str!("../../../tests/fixtures/miot/dmaker-p5c.json"),
+            include_str!("../../../tests/fixtures/miot/dmaker-p5c-v1.json"),
             true,
         ),
         (
             "opple.fan.fan",
-            include_str!("../../../tests/fixtures/miot/opple-fan.json"),
+            include_str!("../../../tests/fixtures/miot/opple-fan-v1.json"),
             false,
         ),
     ] {
@@ -68,7 +68,7 @@ fn fan_stored_bindings_are_validated() {
     let fan = fixture(
         "fan",
         "dmaker.fan.p5c",
-        include_str!("../../../tests/fixtures/miot/dmaker-p5c.json"),
+        include_str!("../../../tests/fixtures/miot/dmaker-p5c-v1.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),

@@ -6,7 +6,7 @@ fn standard_miot_direct_poll_recovers_an_external_fan_change() {
 
     let did = "656878122";
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[(did, "dmaker.fan.p5c", instance)]);
@@ -76,7 +76,7 @@ fn p5c_direct_fan_command_reads_feedback_once_after_all_steps() {
     use std::sync::atomic::Ordering;
     let did = "656878122";
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[(did, "dmaker.fan.p5c", instance)]);

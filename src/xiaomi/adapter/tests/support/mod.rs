@@ -168,7 +168,7 @@ pub(super) fn sensor_native(did: &str) -> SourceFixture {
         did,
         "miaomiaoce.sensor_ht.t6",
         serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/miot/miaomiaoce-t6.json"
+            "../../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"
         ))
         .unwrap(),
     )
@@ -182,12 +182,12 @@ pub(super) fn cached(_uid: &str, did: &str, multi: bool) -> SourceFixture {
     let (model, text) = if multi {
         (
             "cuco.plug.cp7pd",
-            include_str!("../../../../../tests/fixtures/miot/cuco-cp7pd.json"),
+            include_str!("../../../../../tests/fixtures/miot/cuco-cp7pd-v1.json"),
         )
     } else {
         (
             "cuco.plug.v3",
-            include_str!("../../../../../tests/fixtures/miot/outlet.json"),
+            include_str!("../../../../../tests/fixtures/miot/cuco-v3-v2.json"),
         )
     };
     SourceFixture::new(did, model, serde_json::from_str(text).unwrap())

@@ -76,7 +76,7 @@ pub(in crate::app) fn saved_relay(
         "panel",
         "zimi.switch.dhkg01",
         serde_json::from_str(include_str!(
-            "../../../tests/fixtures/miot/zimi-dhkg01.json"
+            "../../../tests/fixtures/miot/zimi-dhkg01-v2.json"
         ))
         .unwrap(),
     );

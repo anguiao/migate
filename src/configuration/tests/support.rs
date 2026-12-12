@@ -75,7 +75,7 @@ pub(crate) fn sensor(id: &str) -> SourceFixture {
         id,
         "miaomiaoce.sensor_ht.t6",
         serde_json::from_str(include_str!(
-            "../../../tests/fixtures/miot/miaomiaoce-t6.json"
+            "../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"
         ))
         .unwrap(),
     )

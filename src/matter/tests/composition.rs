@@ -9,7 +9,7 @@ fn composition_keeps_existing_endpoint_and_publishes_each_child_and_shared_batte
     let sensor = fixture(
         "composite",
         "xiaomi.sensor_ht.new3pr",
-        include_str!("../../../tests/fixtures/miot/xiaomi-new3pr.json"),
+        include_str!("../../../tests/fixtures/miot/xiaomi-new3pr-v1.json"),
     );
     let initial = sensor.previously_recognized(&["temperature:7:1001"], true);
     let first = next(

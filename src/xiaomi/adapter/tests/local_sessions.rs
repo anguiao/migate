@@ -620,7 +620,7 @@ fn reconnect_keeps_command_consumers_cancels_old_writes_and_rebuilds_only_regist
 fn new_physical_group_discovers_own_local_access_after_member_session() {
     let mut rig = Rig::light("xiaomi.light.ceil04");
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     let urn = instance["type"].as_str().unwrap().to_string();
@@ -738,7 +738,7 @@ fn native_groups_use_own_routes_and_respect_virtual_type() {
         ("four", "xiaomi.light.ceil04"),
     ]);
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     let urn = instance["type"].as_str().unwrap().to_owned();

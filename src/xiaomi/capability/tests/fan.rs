@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 fn instance() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap()
 }

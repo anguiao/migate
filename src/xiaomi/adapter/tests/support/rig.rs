@@ -145,7 +145,7 @@ impl Rig {
         rig.data
             .retain(|record| record.device().key().id != "gateway");
         let instance: Value = serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/miot/lumi-mgl03.json"
+            "../../../../../tests/fixtures/miot/lumi-mgl03-v1.json"
         ))
         .unwrap();
         let urn = instance["type"].as_str().unwrap().to_owned();
@@ -196,7 +196,7 @@ impl Rig {
             &[],
         );
         let outlet: Value = serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/miot/outlet.json"
+            "../../../../../tests/fixtures/miot/cuco-v3-v2.json"
         ))
         .unwrap();
         rig.cloud
@@ -1030,31 +1030,31 @@ fn light_fixture(model: &str) -> &'static str {
             include_str!("../../../../../tests/fixtures/miot/yeelink-strip6-v1.json")
         }
         "yeelink.light.nl2" => {
-            include_str!("../../../../../tests/fixtures/miot/yeelink-light-nl2.json")
+            include_str!("../../../../../tests/fixtures/miot/yeelink-nl2-v2.json")
         }
         "yeelink.light.monoa" => {
-            include_str!("../../../../../tests/fixtures/miot/yeelink-light-monoa.json")
+            include_str!("../../../../../tests/fixtures/miot/yeelink-monoa-v1.json")
         }
         "devcea.light.ls2307" => {
-            include_str!("../../../../../tests/fixtures/miot/devcea-light-ls2307.json")
+            include_str!("../../../../../tests/fixtures/miot/devcea-ls2307-v1.json")
         }
         "yeelink.light.light3" => {
-            include_str!("../../../../../tests/fixtures/miot/yeelink-light-light3.json")
+            include_str!("../../../../../tests/fixtures/miot/yeelink-light3-v1.json")
         }
         "yeelink.light.ml9" => {
-            include_str!("../../../../../tests/fixtures/miot/yeelink-light-ml9.json")
+            include_str!("../../../../../tests/fixtures/miot/yeelink-ml9-v1.json")
         }
         "yeelink.light.spot2" => {
-            include_str!("../../../../../tests/fixtures/miot/yeelink-light-spot2.json")
+            include_str!("../../../../../tests/fixtures/miot/yeelink-spot2-v2.json")
         }
         "xiaomi.light.ceil04" => {
-            include_str!("../../../../../tests/fixtures/miot/xiaomi-light-ceil04.json")
+            include_str!("../../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json")
         }
         "xiaomi.light.bar2" => {
-            include_str!("../../../../../tests/fixtures/miot/xiaomi-light-bar2.json")
+            include_str!("../../../../../tests/fixtures/miot/xiaomi-bar2-v1.json")
         }
         "lemesh.light.wy0c15" => {
-            include_str!("../../../../../tests/fixtures/miot/lemesh-light-wy0c15.json")
+            include_str!("../../../../../tests/fixtures/miot/lemesh-wy0c15-v1.json")
         }
         _ => panic!("unknown light fixture"),
     }

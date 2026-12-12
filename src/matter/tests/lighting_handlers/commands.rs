@@ -160,7 +160,7 @@ fn light_receipts_preserve_device_error_statuses() {
 #[test]
 fn integer_brightness_targets_match_native_values_and_reported_levels() {
     let instance = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-light-bar2.json"
+        "../../../../tests/fixtures/miot/xiaomi-bar2-v1.json"
     ))
     .unwrap();
     let parsed = crate::xiaomi::capability::parse_device_for_model(
@@ -251,13 +251,13 @@ fn integer_brightness_targets_match_native_values_and_reported_levels() {
 fn real_handler_level_percent_raw_chain_keeps_high_resolution_and_actual_temperature_range() {
     for (fixture, model, min_mired, read_level) in [
         (
-            include_str!("../../../../tests/fixtures/miot/yeelink-light-light3.json"),
+            include_str!("../../../../tests/fixtures/miot/yeelink-light3-v1.json"),
             "yeelink.light.light3",
             154,
             111,
         ),
         (
-            include_str!("../../../../tests/fixtures/miot/xiaomi-light-ceil04.json"),
+            include_str!("../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"),
             "xiaomi.light.ceil04",
             176,
             110,

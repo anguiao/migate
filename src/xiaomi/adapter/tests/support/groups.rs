@@ -30,14 +30,14 @@ pub(in super::super) fn group_record(
 
 pub(in super::super) fn group_instance() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap()
 }
 
 pub(in super::super) fn ls2307_instance() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/devcea-light-ls2307.json"
+        "../../../../../tests/fixtures/miot/devcea-ls2307-v1.json"
     ))
     .unwrap()
 }

@@ -4,7 +4,7 @@ use super::*;
 fn physical_group_write_uses_its_own_did_and_read_owns_state() {
     let rig = Rig::new(false, &["one"]);
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     let instance_type = instance["type"].as_str().unwrap().to_string();
@@ -115,7 +115,7 @@ fn physical_group_write_uses_its_own_did_and_read_owns_state() {
 fn physical_group_compound_target_requires_every_property_and_readback_owns_state() {
     let rig = Rig::new(false, &["one"]);
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     let instance_type = instance["type"].as_str().unwrap().to_string();
@@ -220,7 +220,7 @@ fn physical_group_compound_target_requires_every_property_and_readback_owns_stat
 fn failed_membership_keeps_relation_while_offline_own_source_clears_state() {
     let rig = Rig::new(false, &["one"]);
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     let instance_type = instance["type"].as_str().unwrap().to_string();
@@ -323,7 +323,7 @@ fn failed_membership_keeps_relation_while_offline_own_source_clears_state() {
 fn physical_group_retires_subscriptions_on_virtual_transition_and_withdrawal() {
     let mut rig = Rig::light("xiaomi.light.ceil04");
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     let urn = instance["type"].as_str().unwrap().to_string();

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 fn instance() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap()
 }
@@ -53,8 +53,10 @@ fn parses_real_group3_native_light_profile() {
 
 #[test]
 fn rejects_a_group_instance_that_is_not_a_standard_light() {
-    let outlet: Value =
-        serde_json::from_str(include_str!("../../../../tests/fixtures/miot/outlet.json")).unwrap();
+    let outlet: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/cuco-v3-v2.json"
+    ))
+    .unwrap();
     assert!(matches!(
         parse_group(DeviceKey::new("xiaomi", "group-x"), "group", &outlet),
         Err(CapabilityError::InvalidGroup(

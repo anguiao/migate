@@ -175,7 +175,7 @@ fn confirmed_group_deletion_survives_failed_device_information_and_topology_comm
 fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
     let rig = Rig::unrestored_with_member_light(&["one"]);
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     let urn = instance["type"].as_str().unwrap().to_string();

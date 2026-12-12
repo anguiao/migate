@@ -18,17 +18,20 @@ fn key() -> DeviceKey {
 
 fn public_description() -> Value {
     // Source: https://miot-spec.org/miot-spec-v2/instance?type=urn:miot-spec-v2:device:outlet:0000A002:cuco-v3:2
-    serde_json::from_str(include_str!("../../../../tests/fixtures/miot/outlet.json")).unwrap()
+    serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/cuco-v3-v2.json"
+    ))
+    .unwrap()
 }
 
 fn model_description(model: &str) -> Value {
     // Fixtures are unmodified public MIoT instance descriptions from miot-spec.org.
     let fixture = match model {
-        "cuco.plug.v3" => include_str!("../../../../tests/fixtures/miot/outlet.json"),
-        "cuco.plug.cp7pd" => include_str!("../../../../tests/fixtures/miot/cuco-cp7pd.json"),
-        "xiaomi.plug.04" => include_str!("../../../../tests/fixtures/miot/xiaomi-04.json"),
-        "zimi.plug.zncz01" => include_str!("../../../../tests/fixtures/miot/zimi-zncz01.json"),
-        "qmi.plug.psv3" => include_str!("../../../../tests/fixtures/miot/qmi-psv3.json"),
+        "cuco.plug.v3" => include_str!("../../../../tests/fixtures/miot/cuco-v3-v2.json"),
+        "cuco.plug.cp7pd" => include_str!("../../../../tests/fixtures/miot/cuco-cp7pd-v1.json"),
+        "xiaomi.plug.04" => include_str!("../../../../tests/fixtures/miot/xiaomi-04-v1.json"),
+        "zimi.plug.zncz01" => include_str!("../../../../tests/fixtures/miot/zimi-zncz01-v2.json"),
+        "qmi.plug.psv3" => include_str!("../../../../tests/fixtures/miot/qmi-psv3-v1.json"),
         _ => panic!("unknown test model"),
     };
     serde_json::from_str(fixture).unwrap()
@@ -254,11 +257,11 @@ fn model_adapters_accept_urn_metadata_with_unchanged_bindings() {
     for (model, fixture) in [
         (
             "cuco.plug.cp7pd",
-            include_str!("../../../../tests/fixtures/miot/cuco-cp7pd.json"),
+            include_str!("../../../../tests/fixtures/miot/cuco-cp7pd-v1.json"),
         ),
         (
             "devcea.light.ls2307",
-            include_str!("../../../../tests/fixtures/miot/devcea-light-ls2307.json"),
+            include_str!("../../../../tests/fixtures/miot/devcea-ls2307-v1.json"),
         ),
     ] {
         let original: Value = serde_json::from_str(fixture).unwrap();

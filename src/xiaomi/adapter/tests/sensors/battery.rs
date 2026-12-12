@@ -546,7 +546,7 @@ fn a_restored_sensor_without_battery_still_reports_why_capability_is_missing() {
             "sensor",
             "lumi.sensor_ht.gl02",
             serde_json::from_str(include_str!(
-                "../../../../../tests/fixtures/miot/lumi-gl02.json"
+                "../../../../../tests/fixtures/miot/lumi-gl02-v1.json"
             ))
             .unwrap(),
         )])

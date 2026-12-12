@@ -632,7 +632,7 @@ fn property_and_event_subscriptions_remain_ready_on_both_valid_sources() {
     let (rig, listener, cloud) = with_cloud_rig(Rig::profile_light(
         "xiaomi.motion.pir1",
         serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/miot/xiaomi-pir1.json"
+            "../../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"
         ))
         .unwrap(),
     ));

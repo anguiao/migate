@@ -7,32 +7,32 @@ fn state_samples_expose_independent_stable_functions() {
     for (model, text, expected) in [
         (
             "isa.magnet.dw2hl",
-            include_str!("../../../../tests/fixtures/miot/isa-dw2hl.json"),
+            include_str!("../../../../tests/fixtures/miot/isa-dw2hl-v1.json"),
             vec!["contact:2:2"],
         ),
         (
             "xiaomi.motion.pir1",
-            include_str!("../../../../tests/fixtures/miot/xiaomi-pir1.json"),
+            include_str!("../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"),
             vec!["illuminance:2:1005", "motion:2:1024"],
         ),
         (
             "izq.sensor_occupy.trio",
-            include_str!("../../../../tests/fixtures/miot/izq-trio.json"),
+            include_str!("../../../../tests/fixtures/miot/izq-trio-v1.json"),
             vec!["illuminance:2:2", "occupancy:2:1"],
         ),
         (
             "linp.sensor_occupy.hb01",
-            include_str!("../../../../tests/fixtures/miot/linp-hb01.json"),
+            include_str!("../../../../tests/fixtures/miot/linp-hb01-v3.json"),
             vec!["illuminance:2:5", "occupancy:2:1"],
         ),
         (
             "xiaomi.sensor_occupy.03",
-            include_str!("../../../../tests/fixtures/miot/xiaomi-occupy-03.json"),
+            include_str!("../../../../tests/fixtures/miot/xiaomi-03-v3.json"),
             vec!["illuminance:2:1005", "occupancy:2:1078"],
         ),
         (
             "xiaomi.sensor_occupy.p1",
-            include_str!("../../../../tests/fixtures/miot/xiaomi-occupy-p1.json"),
+            include_str!("../../../../tests/fixtures/miot/xiaomi-p1-v2.json"),
             vec!["illuminance:2:5", "occupancy:2:1"],
         ),
     ] {
@@ -59,7 +59,7 @@ fn state_native_values_follow_explicit_semantics() {
         parse_device_for_model(DeviceKey::new("xiaomi", "state"), "sample", &value).unwrap()
     };
     let contact = parse(include_str!(
-        "../../../../tests/fixtures/miot/isa-dw2hl.json"
+        "../../../../tests/fixtures/miot/isa-dw2hl-v1.json"
     ));
     let binding = contact.functions()[0].state().unwrap();
     assert_eq!(binding.property(), PropertyBinding { siid: 2, piid: 2 });
@@ -67,7 +67,7 @@ fn state_native_values_follow_explicit_semantics() {
     assert_eq!(binding.read_value(&json!(false)), Ok(Some(true)));
     assert!(binding.read_value(&json!(1)).is_err());
     let motion = parse(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-pir1.json"
+        "../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"
     ));
     let function = motion
         .functions()
@@ -96,8 +96,8 @@ fn state_native_values_follow_explicit_semantics() {
         assert!(binding.read_value(&raw).is_err());
     }
     for text in [
-        include_str!("../../../../tests/fixtures/miot/linp-hb01.json"),
-        include_str!("../../../../tests/fixtures/miot/xiaomi-occupy-03.json"),
+        include_str!("../../../../tests/fixtures/miot/linp-hb01-v3.json"),
+        include_str!("../../../../tests/fixtures/miot/xiaomi-03-v3.json"),
     ] {
         let parsed = parse(text);
         let binding = parsed
@@ -117,7 +117,7 @@ fn state_native_values_follow_explicit_semantics() {
 #[test]
 fn motion_requires_a_native_event() {
     let mut value: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-pir1.json"
+        "../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"
     ))
     .unwrap();
     value["services"][1]["events"] = json!([]);
@@ -135,8 +135,10 @@ fn motion_requires_a_native_event() {
 
 #[test]
 fn enumerated_contact_uses_description_values_and_prefers_boolean_contact() {
-    let mut instance: Value =
-        serde_json::from_str(include_str!("../../../../tests/fixtures/miot/linp-m1.json")).unwrap();
+    let mut instance: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/linp-m1-v1.json"
+    ))
+    .unwrap();
     instance["services"][1]["properties"][0]["value-list"][0]["value"] = json!(41);
     instance["services"][1]["properties"][0]["value-list"][1]["value"] = json!(42);
     let parse = |instance: &Value| {
@@ -174,7 +176,7 @@ fn enumerated_contact_uses_description_values_and_prefers_boolean_contact() {
 #[test]
 fn motion_retains_event_arguments_and_requires_the_matching_recovery_property() {
     let source: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-pir1.json"
+        "../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"
     ))
     .unwrap();
     let parse = |source: &Value| {
@@ -241,7 +243,7 @@ fn motion_retains_event_arguments_and_requires_the_matching_recovery_property() 
 #[test]
 fn occupancy_uses_only_the_first_standard_service_even_if_it_is_invalid() {
     let mut source: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-occupy-p1.json"
+        "../../../../tests/fixtures/miot/xiaomi-p1-v2.json"
     ))
     .unwrap();
     let parsed =

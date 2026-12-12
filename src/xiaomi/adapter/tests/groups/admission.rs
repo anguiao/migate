@@ -179,7 +179,7 @@ fn native_group_cloud_permission_recovers_only_after_fresh_confirmation() {
 fn native_group_publication_preserves_complete_configuration_on_storage_failure() {
     let rig = Rig::unrestored_with_member_light(&["one"]);
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     {
@@ -325,7 +325,7 @@ fn first_binding_only_admits_and_saves_groups_listed_in_the_selected_home() {
 fn group_with_undescribed_member() -> Rig {
     let rig = Rig::new(false, &["one"]);
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
     .unwrap();
     let instance_type = instance["type"].as_str().unwrap().to_string();

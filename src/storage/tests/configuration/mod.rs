@@ -18,10 +18,10 @@ use serde_json::{Value, json};
 mod lighting;
 mod split_devices;
 
-const OUTLET: &str = include_str!("../../../../tests/fixtures/miot/outlet.json");
-const MULTI: &str = include_str!("../../../../tests/fixtures/miot/cuco-cp7pd.json");
-const CEILING: &str = include_str!("../../../../tests/fixtures/miot/xiaomi-light-ceil04.json");
-const LS2307: &str = include_str!("../../../../tests/fixtures/miot/devcea-light-ls2307.json");
+const OUTLET: &str = include_str!("../../../../tests/fixtures/miot/cuco-v3-v2.json");
+const MULTI: &str = include_str!("../../../../tests/fixtures/miot/cuco-cp7pd-v1.json");
+const CEILING: &str = include_str!("../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json");
+const LS2307: &str = include_str!("../../../../tests/fixtures/miot/devcea-ls2307-v1.json");
 
 #[test]
 fn persists_the_complete_original_miot_description() {
@@ -625,7 +625,7 @@ fn storage_rejects_invalid_relay_identity_and_missing_function_reservation() {
             vec![fixture(
                 "panel",
                 "zimi.switch.dhkg05",
-                include_str!("../../../../tests/fixtures/miot/zimi-dhkg05.json"),
+                include_str!("../../../../tests/fixtures/miot/zimi-dhkg05-v1.json"),
             )],
         );
         assert_corruption_preserved(&store, sql);

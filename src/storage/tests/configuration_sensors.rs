@@ -43,7 +43,7 @@ fn fan_control_and_measurements_round_trip_without_replanning() {
     let native = fixture(
         "fan",
         "dmaker.fan.p28",
-        include_str!("../../../tests/fixtures/miot/dmaker-p28.json"),
+        include_str!("../../../tests/fixtures/miot/dmaker-p28-v1.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),
@@ -279,7 +279,7 @@ fn native_measurement_metadata_is_preserved_without_a_battery_field() {
     let sensor = fixture(
         "sensor",
         "lumi.sensor_ht.gl02",
-        include_str!("../../../tests/fixtures/miot/lumi-gl02.json"),
+        include_str!("../../../tests/fixtures/miot/lumi-gl02-v1.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),
@@ -307,7 +307,7 @@ fn co2_configuration_restores_identity_native_binding_and_endpoints() {
     let native = fixture(
         "co2",
         "xiaomi.sensor_ht.new3pr",
-        include_str!("../../../tests/fixtures/miot/xiaomi-new3pr.json"),
+        include_str!("../../../tests/fixtures/miot/xiaomi-new3pr-v1.json"),
     );
     let store = crate::storage::Store::open(directory.path()).unwrap();
     let planned = next(
@@ -364,12 +364,12 @@ fn illuminance_configuration_preserves_identity_range_and_ignores_steps() {
     for (model, text, battery) in [
         (
             "yeelink.light.nl1",
-            include_str!("../../../tests/fixtures/miot/yeelink-nl1.json"),
+            include_str!("../../../tests/fixtures/miot/yeelink-nl1-v1.json"),
             true,
         ),
         (
             "linp.sensor_occupy.hb01",
-            include_str!("../../../tests/fixtures/miot/linp-hb01.json"),
+            include_str!("../../../tests/fixtures/miot/linp-hb01-v3.json"),
             false,
         ),
     ] {

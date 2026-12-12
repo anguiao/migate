@@ -7,7 +7,7 @@ fn fan_light() -> Rig {
         "one",
         "leishi.light.fan01",
         serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/miot/leishi-fan01.json"
+            "../../../../tests/fixtures/miot/leishi-fan01-v1.json"
         ))
         .unwrap(),
     )])

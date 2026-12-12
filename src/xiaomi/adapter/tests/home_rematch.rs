@@ -298,11 +298,11 @@ fn empty_rematch_compares_both_the_account_and_the_home() {
 
 fn configured_devices() -> Rig {
     let panel = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/zimi-dhkg05.json"
+        "../../../../tests/fixtures/miot/zimi-dhkg05-v1.json"
     ))
     .unwrap();
     let ac = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/lumi-mcn04.json"
+        "../../../../tests/fixtures/miot/lumi-mcn04-v1.json"
     ))
     .unwrap();
     Rig::custom_lights(&[

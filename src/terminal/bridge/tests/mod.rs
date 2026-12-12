@@ -145,7 +145,7 @@ fn explicit_target_does_not_redirect_a_mixed_device_command() {
             "mixed",
             "dmaker.fan.p28",
             serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/dmaker-p28.json"
+                "../../../../tests/fixtures/miot/dmaker-p28-v1.json"
             ))
             .unwrap(),
         );
@@ -353,12 +353,12 @@ fn light_list_and_status_show_capabilities_snapshot_unknowns_and_saved_names() {
             (
                 "rgb",
                 "devcea.light.ls2307",
-                include_str!("../../../../tests/fixtures/miot/devcea-light-ls2307.json"),
+                include_str!("../../../../tests/fixtures/miot/devcea-ls2307-v1.json"),
             ),
             (
                 "ct",
                 "yeelink.light.light3",
-                include_str!("../../../../tests/fixtures/miot/yeelink-light-light3.json"),
+                include_str!("../../../../tests/fixtures/miot/yeelink-light3-v1.json"),
             ),
         ] {
             let key = DeviceKey::new("xiaomi", did);

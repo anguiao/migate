@@ -10,7 +10,7 @@ use diesel::connection::SimpleConnection;
 fn native_rgb_group_uses_member_temperature_interval_without_repair() {
     let rig = repair_rig(0, true);
     let native: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/group4-instance.json"
+        "../../../../tests/fixtures/miot/mijia-group4-v3.json"
     ))
     .unwrap();
     {

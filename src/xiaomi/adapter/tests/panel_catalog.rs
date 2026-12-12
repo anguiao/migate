@@ -10,7 +10,7 @@ fn panel(did: &str) -> (&str, &'static str, Value) {
         did,
         "xiaomi.controller.86v1",
         serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/miot/xiaomi-86v1.json"
+            "../../../../tests/fixtures/miot/xiaomi-86v1-v1.json"
         ))
         .unwrap(),
     )
@@ -66,7 +66,7 @@ fn untyped_split_with_full_panel_details_publishes_and_controls_only_the_parent(
         cloud.catalog_instances.insert(
             SWITCH.into(),
             serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/zimi-dhkg05.json"
+                "../../../../tests/fixtures/miot/zimi-dhkg05-v1.json"
             ))
             .unwrap(),
         );
@@ -205,7 +205,7 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
                 "single",
                 "zimi.switch.dhkg01",
                 serde_json::from_str(include_str!(
-                    "../../../../tests/fixtures/miot/zimi-dhkg01.json"
+                    "../../../../tests/fixtures/miot/zimi-dhkg01-v2.json"
                 ))
                 .unwrap(),
             ),

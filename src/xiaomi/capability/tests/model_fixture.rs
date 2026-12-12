@@ -119,7 +119,7 @@ pub(crate) fn native_for(description: &PhysicalDeviceDescription) -> SourceFixtu
             }
             FunctionKind::Curtain => {
                 let input: Value = serde_json::from_str(include_str!(
-                    "../../../../tests/fixtures/miot/xiaomi-acn010.json"
+                    "../../../../tests/fixtures/miot/xiaomi-acn010-v1.json"
                 ))
                 .unwrap();
                 let service = input["services"]

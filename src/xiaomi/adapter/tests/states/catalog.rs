@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn recognizing_occupancy_on_startup_preserves_light_level_identity_and_restores_unknown_state() {
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/linp-hb01.json"
+        "../../../../../tests/fixtures/miot/linp-hb01-v3.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("one", "linp.sensor_occupy.hb01", instance)]);

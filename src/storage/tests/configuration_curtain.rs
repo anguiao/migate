@@ -14,7 +14,7 @@ fn curtain_configuration_reloads_with_stable_identity_and_endpoint() {
     let native = fixture(
         "curtain",
         "xiaomi.curtain.acn010",
-        include_str!("../../../tests/fixtures/miot/xiaomi-acn010.json"),
+        include_str!("../../../tests/fixtures/miot/xiaomi-acn010-v1.json"),
     );
     let mut planned = next(
         &CommittedConfiguration::empty(),
@@ -53,7 +53,7 @@ fn corrupted_curtain_bindings_cannot_be_restored() {
     let native = fixture(
         "curtain",
         "xiaomi.curtain.acn010",
-        include_str!("../../../tests/fixtures/miot/xiaomi-acn010.json"),
+        include_str!("../../../tests/fixtures/miot/xiaomi-acn010-v1.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),
@@ -95,7 +95,7 @@ fn corrupted_curtain_bindings_cannot_be_restored() {
 fn two_curtains_keep_independent_identities_names_and_endpoints() {
     let directory = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(directory.path()).unwrap();
-    let text = include_str!("../../../tests/fixtures/miot/xiaomi-acn010.json");
+    let text = include_str!("../../../tests/fixtures/miot/xiaomi-acn010-v1.json");
     let curtains = ["fabric", "sheer"]
         .into_iter()
         .map(|id| fixture(id, "xiaomi.curtain.acn010", text))

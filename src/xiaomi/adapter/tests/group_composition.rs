@@ -4,7 +4,7 @@ use crate::device::{Capability, LightMode, LightTarget, Rgb};
 
 fn generic_rgb() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/oeco-rgbcw.json"
+        "../../../../tests/fixtures/miot/oeco-rgbcw-v1.json"
     ))
     .unwrap()
 }
@@ -387,7 +387,7 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
         .instance_type()
         .to_owned();
     let native: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/group4-instance.json"
+        "../../../../tests/fixtures/miot/mijia-group4-v3.json"
     ))
     .unwrap();
     {

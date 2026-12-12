@@ -9,17 +9,17 @@ fn committed_sensor_identities_restart_with_unknown_observations() {
         (
             "co2",
             "xiaomi.sensor_ht.new3pr",
-            include_str!("../../../../../tests/fixtures/miot/xiaomi-new3pr.json"),
+            include_str!("../../../../../tests/fixtures/miot/xiaomi-new3pr-v1.json"),
         ),
         (
             "lux",
             "yeelink.light.nl1",
-            include_str!("../../../../../tests/fixtures/miot/yeelink-nl1.json"),
+            include_str!("../../../../../tests/fixtures/miot/yeelink-nl1-v1.json"),
         ),
         (
             "contact",
             "isa.magnet.dw2hl",
-            include_str!("../../../../../tests/fixtures/miot/isa-dw2hl.json"),
+            include_str!("../../../../../tests/fixtures/miot/isa-dw2hl-v1.json"),
         ),
     ]
     .map(|(did, model, text)| (did, model, serde_json::from_str(text).unwrap()));
@@ -627,7 +627,7 @@ fn battery_and_measurement_updates_stay_on_their_own_device() {
 #[test]
 fn co2_uses_independent_initial_reads_and_real_local_notifications() {
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/xiaomi-new3pr.json"
+        "../../../../../tests/fixtures/miot/xiaomi-new3pr-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("co2", "xiaomi.sensor_ht.new3pr", instance)]);
@@ -713,7 +713,7 @@ fn co2_uses_independent_initial_reads_and_real_local_notifications() {
 #[test]
 fn nl1_reports_dark_and_bright_levels_over_local_notifications() {
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/yeelink-nl1.json"
+        "../../../../../tests/fixtures/miot/yeelink-nl1-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("illuminance", "yeelink.light.nl1", instance)]);

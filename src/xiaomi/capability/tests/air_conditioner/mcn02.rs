@@ -11,7 +11,7 @@ const BINDINGS: [PropertyBinding; 5] = [
 
 fn instance() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/lumi-mcn02-synthetic.json"
+        "../../../../../tests/fixtures/miot/lumi-mcn02-v1-synthetic.json"
     ))
     .unwrap()
 }

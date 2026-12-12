@@ -107,7 +107,7 @@ fn cached_scope_restarts_with_ha_state(ha_stopped: bool) {
 
     let did = "656878122";
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let mut rig = Rig::custom_lights(&[(did, "dmaker.fan.p5c", instance)]);
@@ -236,7 +236,7 @@ fn sent_timeout_is_not_replayed_and_only_failed_device_recovers_with_new_baselin
     use std::sync::atomic::Ordering;
 
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let dids = ["656878122", "656878123"];
@@ -376,7 +376,7 @@ fn credential_replacement_result(drop_reply: bool) {
 
     let did = "656878122";
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[(did, "dmaker.fan.p5c", instance)]);
@@ -498,7 +498,7 @@ fn credential_replacement_result(drop_reply: bool) {
 fn failed_device_has_one_backoff_recovery_and_no_healthy_probe() {
     use std::sync::atomic::Ordering;
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("656878122", "dmaker.fan.p5c", instance)]);
@@ -597,7 +597,7 @@ fn failed_device_has_one_backoff_recovery_and_no_healthy_probe() {
 fn cached_native_lan() -> (Rig, FakeDevice) {
     let did = "656878122";
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[(did, "dmaker.fan.p5c", instance)]);

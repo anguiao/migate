@@ -9,7 +9,7 @@ fn sensor_description() -> Value {
     // Source: miot-spec.org public instance for
     // urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:miaomiaoce-t6:1
     serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/miaomiaoce-t6.json"
+        "../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"
     ))
     .unwrap()
 }
@@ -60,7 +60,7 @@ fn environment_temperature_is_selected_by_service_semantics() {
 #[test]
 fn supported_controls_and_measurements_share_one_physical_device() {
     let description: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/dmaker-p28.json"
+        "../../../../tests/fixtures/miot/dmaker-p28-v1.json"
     ))
     .unwrap();
     let device =
@@ -454,7 +454,7 @@ fn battery_values_follow_the_declared_integer_percentage_range() {
 fn public_new3pr_extracts_co2_independently_in_standard_measurement_order() {
     // Source: https://miot-spec.org/miot-spec-v2/instance?type=urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:xiaomi-new3pr:1:0000D063
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-new3pr.json"
+        "../../../../tests/fixtures/miot/xiaomi-new3pr-v1.json"
     ))
     .unwrap();
     let device = parse_device(sensor_key(), &instance).unwrap();
@@ -483,7 +483,7 @@ fn public_new3pr_extracts_co2_independently_in_standard_measurement_order() {
 #[test]
 fn co2_requires_its_declared_ppm_read_and_notify_capabilities() {
     let description: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-new3pr.json"
+        "../../../../tests/fixtures/miot/xiaomi-new3pr-v1.json"
     ))
     .unwrap();
     for (field, value) in [
@@ -522,7 +522,7 @@ fn public_illuminance_descriptions_are_admitted_independently_of_host_services()
     // Sources: the official miot-spec.org instances named by each fixture.
     for (fixture, siid, piid, format, max, battery) in [
         (
-            include_str!("../../../../tests/fixtures/miot/izq-trio.json"),
+            include_str!("../../../../tests/fixtures/miot/izq-trio-v1.json"),
             2,
             2,
             NumericFormat::Uint16,
@@ -530,7 +530,7 @@ fn public_illuminance_descriptions_are_admitted_independently_of_host_services()
             false,
         ),
         (
-            include_str!("../../../../tests/fixtures/miot/linp-hb01.json"),
+            include_str!("../../../../tests/fixtures/miot/linp-hb01-v3.json"),
             2,
             5,
             NumericFormat::Float,
@@ -538,7 +538,7 @@ fn public_illuminance_descriptions_are_admitted_independently_of_host_services()
             false,
         ),
         (
-            include_str!("../../../../tests/fixtures/miot/xiaomi-pir1.json"),
+            include_str!("../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"),
             2,
             1005,
             NumericFormat::Float,
@@ -546,7 +546,7 @@ fn public_illuminance_descriptions_are_admitted_independently_of_host_services()
             true,
         ),
         (
-            include_str!("../../../../tests/fixtures/miot/xiaomi-occupy-03.json"),
+            include_str!("../../../../tests/fixtures/miot/xiaomi-03-v3.json"),
             2,
             1005,
             NumericFormat::Float,
@@ -554,7 +554,7 @@ fn public_illuminance_descriptions_are_admitted_independently_of_host_services()
             true,
         ),
         (
-            include_str!("../../../../tests/fixtures/miot/xiaomi-occupy-p1.json"),
+            include_str!("../../../../tests/fixtures/miot/xiaomi-p1-v2.json"),
             2,
             5,
             NumericFormat::Float,
@@ -562,7 +562,7 @@ fn public_illuminance_descriptions_are_admitted_independently_of_host_services()
             false,
         ),
         (
-            include_str!("../../../../tests/fixtures/miot/yeelink-nl1.json"),
+            include_str!("../../../../tests/fixtures/miot/yeelink-nl1-v1.json"),
             4,
             1,
             NumericFormat::Float,
@@ -595,7 +595,7 @@ fn public_illuminance_descriptions_are_admitted_independently_of_host_services()
         assert_eq!(device.battery().is_some(), battery);
     }
     let enumerated: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/isa-dw2hl.json"
+        "../../../../tests/fixtures/miot/isa-dw2hl-v1.json"
     ))
     .unwrap();
     assert!(
@@ -610,11 +610,11 @@ fn public_illuminance_descriptions_are_admitted_independently_of_host_services()
 #[test]
 fn all_fifteen_measurement_combinations_keep_independent_standard_keys() {
     let mut instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-new3pr.json"
+        "../../../../tests/fixtures/miot/xiaomi-new3pr-v1.json"
     ))
     .unwrap();
     let occupancy: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/linp-hb01.json"
+        "../../../../tests/fixtures/miot/linp-hb01-v3.json"
     ))
     .unwrap();
     instance["services"].as_array_mut().unwrap().push(
@@ -675,7 +675,7 @@ fn all_fifteen_measurement_combinations_keep_independent_standard_keys() {
 #[test]
 fn illuminance_access_and_unit_failures_leave_occupancy_available() {
     let sensor: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/linp-hb01.json"
+        "../../../../tests/fixtures/miot/linp-hb01-v3.json"
     ))
     .unwrap();
     for (field, value) in [

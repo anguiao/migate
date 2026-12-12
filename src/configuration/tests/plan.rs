@@ -207,7 +207,7 @@ fn a_fan_light_has_one_identifiable_light_alongside_its_fan() {
         "lamp",
         "leishi.light.fan01",
         serde_json::from_str(include_str!(
-            "../../../tests/fixtures/miot/leishi-fan01.json"
+            "../../../tests/fixtures/miot/leishi-fan01-v1.json"
         ))
         .unwrap(),
     );
@@ -224,7 +224,7 @@ fn a_fan_light_has_one_identifiable_light_alongside_its_fan() {
 #[test]
 fn native_rgb_stays_native_without_member_description() {
     let instance: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/miot/group4-instance.json"
+        "../../../tests/fixtures/miot/mijia-group4-v3.json"
     ))
     .unwrap();
     let native = SourceFixture::new("group", "mijia.light.group4", instance);
@@ -393,7 +393,7 @@ fn urn_only_change_is_reused_without_rebuild_or_a_version_bump() {
         "ac",
         "lumi.acpartner.mcn02",
         serde_json::from_str(include_str!(
-            "../../../tests/fixtures/miot/lumi-mcn02-synthetic.json"
+            "../../../tests/fixtures/miot/lumi-mcn02-v1-synthetic.json"
         ))
         .unwrap(),
     );
@@ -890,7 +890,7 @@ fn pir1_upgrade_preserves_the_existing_motion_and_illuminance_bindings() {
         "state",
         "xiaomi.motion.pir1",
         serde_json::from_str(include_str!(
-            "../../../tests/fixtures/miot/xiaomi-pir1.json"
+            "../../../tests/fixtures/miot/xiaomi-pir1-v3.json"
         ))
         .unwrap(),
     );
@@ -911,11 +911,11 @@ fn pir1_upgrade_preserves_the_existing_motion_and_illuminance_bindings() {
 #[test]
 fn v13_upgrade_preserves_heater_limits_and_endpoint_identity() {
     let before: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/miot/yeelink-bhf-light-v13.json"
+        "../../../tests/fixtures/miot/yeelink-v13-v1.json"
     ))
     .unwrap();
     let after = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/miot/yeelink-bhf-light-v13-v2.json"
+        "../../../tests/fixtures/miot/yeelink-v13-v2.json"
     ))
     .unwrap();
     let before = SourceFixture::new("heater", "yeelink.bhf_light.v13", before);

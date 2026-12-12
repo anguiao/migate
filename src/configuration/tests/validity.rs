@@ -5,7 +5,7 @@ fn outlet_configuration() -> CommittedConfiguration {
     let outlet = fixture(
         "outlet",
         "cuco.plug.v3",
-        include_str!("../../../tests/fixtures/miot/outlet.json"),
+        include_str!("../../../tests/fixtures/miot/cuco-v3-v2.json"),
     );
     next(
         &CommittedConfiguration::empty(),
@@ -45,7 +45,7 @@ fn in_memory_native_key_mismatch_is_rejected() {
         fixture(
             "other",
             "cuco.plug.v3",
-            include_str!("../../../tests/fixtures/miot/outlet.json"),
+            include_str!("../../../tests/fixtures/miot/cuco-v3-v2.json"),
         )
         .native,
     );

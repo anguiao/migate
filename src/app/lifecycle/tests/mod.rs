@@ -521,7 +521,7 @@ fn terminal_mapping_restarts_the_running_matter_instance_once() {
             use std::os::unix::net::UnixStream;
             let directory = tempfile::tempdir().unwrap();
             let store = Store::open(directory.path()).unwrap();
-            let fixture = SourceFixture::new("panel", "zimi.switch.dhkg01", serde_json::from_str(include_str!("../../../../tests/fixtures/miot/zimi-dhkg01.json")).unwrap());
+            let fixture = SourceFixture::new("panel", "zimi.switch.dhkg01", serde_json::from_str(include_str!("../../../../tests/fixtures/miot/zimi-dhkg01-v2.json")).unwrap());
             let mut configuration = fixtures::planned(&store, vec![fixture]);
             configuration.relay_channels[0].mode = Some(RelayMode::Wired);
             fixtures::save(&store, &configuration);

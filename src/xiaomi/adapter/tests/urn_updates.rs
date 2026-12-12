@@ -281,7 +281,7 @@ async fn strip_ready(c: &Control) {
 
 fn ceil04_instance() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-light-ceil04.json"
+        "../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"
     ))
     .unwrap()
 }
@@ -713,7 +713,7 @@ fn a_new_directory_urn_supersedes_a_held_description_load() {
         ))
         .unwrap();
         let third: Value = serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/miot/xiaomi-pir1.json"
+            "../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"
         ))
         .unwrap();
         let old_urn = second["type"].as_str().unwrap();

@@ -33,7 +33,7 @@ fn replace_logical(work: &DeviceWork) -> Rc<LogicalSink> {
 fn bath_heater() -> DeviceWork {
     device(
         "yeelink.bhf_light.v13",
-        include_str!("../../../../../tests/fixtures/miot/yeelink-bhf-light-v13.json"),
+        include_str!("../../../../../tests/fixtures/miot/yeelink-v13-v1.json"),
     )
 }
 
@@ -90,7 +90,7 @@ fn logical_replacement_retires_preceding_native_reads() {
 fn logical_replacement_keeps_observed_relay_state_and_queues_its_baseline() {
     let work = device(
         "zimi.switch.dhkg05",
-        include_str!("../../../../../tests/fixtures/miot/zimi-dhkg05.json"),
+        include_str!("../../../../../tests/fixtures/miot/zimi-dhkg05-v1.json"),
     );
     let id = "relay:2";
     let function = work
@@ -168,7 +168,7 @@ fn a_retained_state_can_seed_unknown_without_satisfying_a_pending_baseline() {
     use crate::device::StateInput;
     let device = device(
         "isa.magnet.dw2hl",
-        include_str!("../../../../../tests/fixtures/miot/isa-dw2hl.json"),
+        include_str!("../../../../../tests/fixtures/miot/isa-dw2hl-v1.json"),
     );
     let binding = PropertyBinding { siid: 2, piid: 2 };
     let function = device
@@ -220,7 +220,7 @@ fn a_retained_state_can_seed_unknown_without_satisfying_a_pending_baseline() {
 fn numeric_outlet_refresh_trigger_is_ignored() {
     let work = device(
         "cuco.plug.cp7pd",
-        include_str!("../../../../../tests/fixtures/miot/cuco-cp7pd.json"),
+        include_str!("../../../../../tests/fixtures/miot/cuco-cp7pd-v1.json"),
     );
     let trigger = work.native.device().refresh_trigger().unwrap();
     work.notify_value_at(trigger, &json!(42), None, false, false, 1);

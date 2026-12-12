@@ -2,7 +2,7 @@ use super::*;
 
 fn light() -> Value {
     let instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-light-ceil04.json"
+        "../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"
     ))
     .unwrap();
     instance["services"][1].clone()
@@ -49,7 +49,7 @@ fn unknown_category_exposes_light_fan_and_independent_lights() {
 #[test]
 fn controls_can_share_the_physical_battery() {
     let source: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/miaomiaoce-t6.json"
+        "../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"
     ))
     .unwrap();
     let mut battery = source["services"]
@@ -79,13 +79,13 @@ fn controls_can_share_the_physical_battery() {
 fn independent_measurement_contact_and_motion_services_are_all_kept() {
     let fixture = |text: &str| serde_json::from_str::<Value>(text).unwrap();
     let sensor = fixture(include_str!(
-        "../../../../tests/fixtures/miot/miaomiaoce-t6.json"
+        "../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"
     ));
     let contact = fixture(include_str!(
-        "../../../../tests/fixtures/miot/isa-dw2hl.json"
+        "../../../../tests/fixtures/miot/isa-dw2hl-v1.json"
     ));
     let motion = fixture(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-pir1.json"
+        "../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"
     ));
     let mut services = Vec::new();
     for (fixture, index, first, second) in [
@@ -150,7 +150,7 @@ fn recognition_metadata_identifies_category_core_and_failed_candidate() {
 #[test]
 fn shared_control_binding_conflict_removes_both_claimants_only() {
     let mut input: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let mut second = input["services"]
@@ -196,7 +196,7 @@ fn invalid_optional_swing_and_motion_report_specific_access_failures() {
         "format": "bool", "access": ["read", "write"]
     }));
     let source: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/xiaomi-pir1.json"
+        "../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"
     ))
     .unwrap();
     let mut motion = source["services"][1].clone();

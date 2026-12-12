@@ -11,19 +11,19 @@ fn fixture(path: &str) -> Value {
 
 fn group3() -> Value {
     fixture(include_str!(
-        "../../../../../tests/fixtures/miot/group3-instance.json"
+        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
     ))
 }
 
 fn ls2307() -> Value {
     fixture(include_str!(
-        "../../../../../tests/fixtures/miot/devcea-light-ls2307.json"
+        "../../../../../tests/fixtures/miot/devcea-ls2307-v1.json"
     ))
 }
 
 fn light3() -> Value {
     fixture(include_str!(
-        "../../../../../tests/fixtures/miot/yeelink-light-light3.json"
+        "../../../../../tests/fixtures/miot/yeelink-light3-v1.json"
     ))
 }
 
@@ -142,7 +142,7 @@ fn native_rgb_is_not_repaired_and_scene_mode_is_not_rgb() {
         DeviceKey::new("xiaomi", "group-1"),
         "mijia.light.group4",
         &serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/miot/group4-instance.json"
+            "../../../../../tests/fixtures/miot/mijia-group4-v3.json"
         ))
         .unwrap(),
     )
@@ -166,7 +166,7 @@ fn generic_rgb_and_patched_lights_can_extend_one_group() {
         "generic",
         "oeco.light.rgbcw",
         &serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/miot/oeco-rgbcw.json"
+            "../../../../../tests/fixtures/miot/oeco-rgbcw-v1.json"
         ))
         .unwrap(),
     );

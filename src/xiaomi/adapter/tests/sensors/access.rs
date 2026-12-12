@@ -7,7 +7,7 @@ fn mixed_proxy_rig() -> Rig {
         "proxy.sensor",
         "dmaker.fan.p28",
         serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/miot/dmaker-p28.json"
+            "../../../../../tests/fixtures/miot/dmaker-p28-v1.json"
         ))
         .unwrap(),
     )])

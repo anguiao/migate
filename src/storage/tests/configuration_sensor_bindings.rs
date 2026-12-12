@@ -12,12 +12,12 @@ fn bindings_round_trip_validate_and_survive_temporary_source_loss() {
     let ac = fixture(
         "ac",
         "lumi.acpartner.mcn04",
-        include_str!("../../../tests/fixtures/miot/lumi-mcn04.json"),
+        include_str!("../../../tests/fixtures/miot/lumi-mcn04-v1.json"),
     );
     let sensor = fixture(
         "sensor",
         "miaomiaoce.sensor_ht.t6",
-        include_str!("../../../tests/fixtures/miot/miaomiaoce-t6.json"),
+        include_str!("../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"),
     );
     let mut initial = seed(&store, vec![ac.clone(), sensor.clone()]);
     let target = key("ac", "air-conditioner:3");

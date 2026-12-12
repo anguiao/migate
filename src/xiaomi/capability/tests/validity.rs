@@ -357,7 +357,7 @@ fn declared_temperature_maximum_still_bounds_the_native_grid() {
 fn patched_ls2307_bindings_require_their_model_and_instance_identity() {
     let model = "devcea.light.ls2307";
     let value: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/devcea-light-ls2307.json"
+        "../../../../tests/fixtures/miot/devcea-ls2307-v1.json"
     ))
     .unwrap();
     let parsed = super::super::parse_device_for_model(key(), model, &value).unwrap();

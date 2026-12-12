@@ -12,9 +12,9 @@ use super::{
 use crate::storage::Store;
 use serde_json::{Value, json};
 
-const OUTLET: &str = include_str!("../../../tests/fixtures/miot/outlet.json");
-const MULTI: &str = include_str!("../../../tests/fixtures/miot/cuco-cp7pd.json");
-const CEILING: &str = include_str!("../../../tests/fixtures/miot/xiaomi-light-ceil04.json");
+const OUTLET: &str = include_str!("../../../tests/fixtures/miot/cuco-v3-v2.json");
+const MULTI: &str = include_str!("../../../tests/fixtures/miot/cuco-cp7pd-v1.json");
+const CEILING: &str = include_str!("../../../tests/fixtures/miot/xiaomi-ceil04-v1.json");
 
 fn outlet(store: &Store) {
     planned(

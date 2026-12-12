@@ -8,7 +8,7 @@ fn retry_new_credentials_after_temporary_failure(
     use std::sync::atomic::Ordering;
 
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("656878122", "dmaker.fan.p5c", instance)]);
@@ -203,7 +203,7 @@ fn mismatching_replacement_identity_stops_retrying_and_preserves_the_old_connect
 fn cached_credentials_restore_offline_and_failed_candidate_never_replaces_them() {
     use crate::xiaomi::{adapter::lan::read_property, capability::PropertyBinding};
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("656878122", "dmaker.fan.p5c", instance)]);
@@ -373,7 +373,7 @@ fn cached_credentials_restore_offline_and_failed_candidate_never_replaces_them()
 fn enrollment_requires_successful_read_and_revocation_survives_restart() {
     use std::sync::atomic::Ordering;
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("656878122", "dmaker.fan.p5c", instance)]);
@@ -532,7 +532,7 @@ fn enrollment_requires_successful_read_and_revocation_survives_restart() {
 #[test]
 fn discovered_new_address_is_saved_only_after_authenticated_read() {
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("656878122", "dmaker.fan.p5c", instance)]);
@@ -613,7 +613,7 @@ fn discovered_address_error_controls_recovery(rejected: bool) {
     use std::sync::atomic::Ordering;
 
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("656878122", "dmaker.fan.p5c", instance)]);
@@ -747,7 +747,7 @@ fn discovered_address_timeout_retries_after_old_identity_mismatch() {
 fn occupied_address_recovers(old: &FakeDevice, expected_old_business: usize, token: Token) {
     use std::sync::atomic::Ordering;
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("656878122", "dmaker.fan.p5c", instance)]);
@@ -847,7 +847,7 @@ fn authenticated_identity_mismatch_at_old_address_still_discovers_target() {
 fn identity_mismatch_without_discovery_stops_without_retries() {
     use std::{net::UdpSocket, sync::atomic::Ordering};
     let instance = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/dmaker-p5c.json"
+        "../../../../../tests/fixtures/miot/dmaker-p5c-v1.json"
     ))
     .unwrap();
     let rig = Rig::custom_lights(&[("656878122", "dmaker.fan.p5c", instance)]);

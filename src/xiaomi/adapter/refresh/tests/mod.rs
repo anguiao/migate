@@ -181,7 +181,7 @@ fn motion_work() -> Rc<DeviceWork> {
         xiaomi::capability::{NativeDescription, parse_device_for_model},
     };
     let instance: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/xiaomi-pir1.json"
+        "../../../../../tests/fixtures/miot/xiaomi-pir1-v3.json"
     ))
     .unwrap();
     let native = NativeDescription::new(

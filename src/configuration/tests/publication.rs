@@ -7,7 +7,7 @@ fn adding_a_curtain_preserves_the_existing_outlet_identity() {
     let outlet = fixture(
         "outlet",
         "cuco.plug.v3",
-        include_str!("../../../tests/fixtures/miot/outlet.json"),
+        include_str!("../../../tests/fixtures/miot/cuco-v3-v2.json"),
     );
     let mut old = next(
         &CommittedConfiguration::empty(),
@@ -19,7 +19,7 @@ fn adding_a_curtain_preserves_the_existing_outlet_identity() {
     let curtain = fixture(
         "curtain",
         "xiaomi.curtain.acn010",
-        include_str!("../../../tests/fixtures/miot/xiaomi-acn010.json"),
+        include_str!("../../../tests/fixtures/miot/xiaomi-acn010-v1.json"),
     );
     let planned = next(&old, scope("account", "home"), vec![outlet, curtain]).configuration;
     let restored_outlet = planned
@@ -91,7 +91,7 @@ fn changing_only_the_battery_diagnostic_reuses_the_published_device() {
     let native = fixture(
         "sensor",
         "lumi.sensor_ht.gl02",
-        include_str!("../../../tests/fixtures/miot/lumi-gl02.json"),
+        include_str!("../../../tests/fixtures/miot/lumi-gl02-v1.json"),
     );
     let diagnostic_only = crate::xiaomi::capability::NativeDescription::new(
         native.model().into(),
@@ -131,7 +131,7 @@ fn recognizing_occupancy_preserves_existing_child_endpoints() {
     let full = fixture(
         "sensor",
         "linp.sensor_occupy.hb01",
-        include_str!("../../../tests/fixtures/miot/linp-hb01.json"),
+        include_str!("../../../tests/fixtures/miot/linp-hb01-v3.json"),
     );
     let light_level = full.previously_recognized(&["illuminance:2:5"], false);
     let initial = next(

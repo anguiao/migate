@@ -9,7 +9,7 @@ const TARGET: PropertyBinding = PropertyBinding { siid: 2, piid: 4 };
 
 fn instance() -> Value {
     serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/xiaomi-acn010.json"
+        "../../../../../tests/fixtures/miot/xiaomi-acn010-v1.json"
     ))
     .unwrap()
 }
