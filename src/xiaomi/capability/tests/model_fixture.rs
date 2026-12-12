@@ -78,35 +78,27 @@ pub(crate) fn native_for(description: &PhysicalDeviceDescription) -> SourceFixtu
                 temperature,
                 vertical_swing,
             } => {
-                let input: Value = serde_json::from_str(include_str!(
-                    "../../../../tests/fixtures/miot/lumi-mcn04.json"
-                ))
-                .unwrap();
-                for siid in [3, 4] {
-                    let mut service = input["services"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .find(|service| service["iid"] == siid)
-                        .unwrap()
-                        .clone();
-                    if siid == 3 {
-                        let target = service["properties"]
-                            .as_array_mut()
-                            .unwrap()
-                            .iter_mut()
-                            .find(|property| property["iid"] == 4)
-                            .unwrap();
-                        target["value-range"] =
-                            json!([temperature.min(), temperature.max(), temperature.step()]);
-                    } else if !vertical_swing {
-                        service["properties"]
-                            .as_array_mut()
-                            .unwrap()
-                            .retain(|property| property["iid"] != 4);
-                    }
-                    services.insert(siid, service);
+                let mut mode = property(2, "mode", 8, "uint8");
+                mode["value-list"] = choices(&["Cool", "Heat", "Auto", "Fan", "Dry"]);
+                let target = numeric(
+                    4,
+                    "target-temperature",
+                    0x21,
+                    "float",
+                    "celsius",
+                    json!([temperature.min(), temperature.max(), temperature.step()]),
+                );
+                services.insert(
+                    3,
+                    service(3, "air-conditioner", 0x780f, vec![power(), mode, target]),
+                );
+                let mut speed = property(2, "fan-level", 0x16, "uint8");
+                speed["value-list"] = choices(&["Auto", "Low", "Medium", "High"]);
+                let mut fan = vec![speed];
+                if vertical_swing {
+                    fan.push(property(4, "vertical-swing", 0x18, "bool"));
                 }
+                services.insert(4, service(4, "fan-control", 0x7809, fan));
                 continue;
             }
             FunctionKind::Heater { temperature } => {
@@ -229,34 +221,39 @@ pub(crate) fn native_for(description: &PhysicalDeviceDescription) -> SourceFixtu
             ),
         );
     }
-    let (category, kind) = if description
-        .functions()
-        .iter()
-        .any(|function| function.kind == FunctionKind::Outlet)
-    {
-        ("outlet", 0xa002)
-    } else if description
-        .functions()
-        .iter()
-        .any(|function| matches!(function.kind, FunctionKind::Heater { .. }))
-    {
-        ("bath-heater", 0xa028)
-    } else if description
-        .functions()
-        .iter()
-        .any(|function| function.kind.is_light())
-    {
-        ("light", 0xa001)
-    } else {
-        ("temperature-humidity-sensor", 0xa00a)
+    let (category, kind) = match description.functions()[0].kind {
+        FunctionKind::AirConditioner { .. } => ("air-conditioner", 0xa004),
+        FunctionKind::Contact => ("magnet-sensor", 0xa016),
+        FunctionKind::Occupancy => ("occupancy-sensor", 0xa0bf),
+        FunctionKind::Motion => ("motion-sensor", 0xa014),
+        FunctionKind::Fan { .. } => ("fan", 0xa005),
+        FunctionKind::Outlet => ("outlet", 0xa002),
+        FunctionKind::Heater { .. } => ("bath-heater", 0xa028),
+        FunctionKind::Light(_) => ("light", 0xa001),
+        FunctionKind::Relay => ("switch", 0xa003),
+        FunctionKind::Curtain => ("curtain", 0xa00c),
+        FunctionKind::Temperature(_)
+        | FunctionKind::Humidity(_)
+        | FunctionKind::CarbonDioxide(_)
+        | FunctionKind::Illuminance(_) => ("temperature-humidity-sensor", 0xa00a),
     };
     SourceFixture::new(
         &description.key().id,
-        "test.composite",
+        &format!("test.{category}.v1"),
         json!({
             "type": urn("device", category, kind),
             "services": services.into_values().collect::<Vec<_>>()
         }),
+    )
+}
+
+fn choices(labels: &[&str]) -> Value {
+    Value::Array(
+        labels
+            .iter()
+            .enumerate()
+            .map(|(value, description)| json!({ "value": value, "description": description }))
+            .collect(),
     )
 }
 

@@ -11,4 +11,4 @@ use self::support::*;
 mod commands;
 mod mcn04;
 mod sources;
-mod support;
+pub(super) mod support;

@@ -7,7 +7,7 @@ fn cloud_reads_writes_and_notifications_use_the_same_standard_bindings() {
         let mut cloud = rig.cloud.lock().unwrap();
         for (binding, value) in [
             (POWER, json!(false)),
-            (MODE, json!(0)),
+            (MODE, json!(1)),
             (TEMP, json!(24.0)),
             (SPEED, json!(0)),
             (SWING, json!(false)),
@@ -55,12 +55,12 @@ fn cloud_reads_writes_and_notifications_use_the_same_standard_bindings() {
             assert_eq!(
                 actual,
                 [
-                    (json!(3), json!(1), json!(true)),
-                    (json!(4), json!(2), json!(0))
+                    (json!(2), json!(1), json!(true)),
+                    (json!(3), json!(1), json!(0))
                 ]
             );
             assert_eq!(function.snapshot(), before);
-            cloud.property_at("one", 3, 4, json!(28.0));
+            cloud.property_at("one", 2, 3, json!(28.0));
             until(|| snapshot(&c).temperature.value == Some(28)).await;
         })
         .await;
@@ -85,7 +85,7 @@ fn replacement_source_rebuilds_baseline_and_rejects_retired_notifications() {
         .await;
         until(|| c.context.hub.borrow().session().is_none()).await;
         let replacement = peer();
-        replacement.value("one", MODE, json!(1));
+        replacement.value("one", MODE, json!(3));
         replacement.value("one", TEMP, json!(26.0));
         replacement.value("one", SPEED, json!(1));
         let control = &c;
@@ -102,7 +102,7 @@ fn replacement_source_rebuilds_baseline_and_rejects_retired_notifications() {
                 old.borrow().as_ref().unwrap(),
                 "one",
                 MODE,
-                &json!(4),
+                &json!(2),
                 Some(999),
                 false,
             );
@@ -140,7 +140,7 @@ fn retained_mode_keeps_recovery_reads_and_commands_require_the_fresh_mode() {
 
         let replacement = peer();
         replacement.value("one", POWER, json!(true));
-        replacement.value("one", MODE, json!(1));
+        replacement.value("one", MODE, json!(3));
         for binding in [POWER, MODE] {
             replacement.state.borrow_mut().read_timeout.insert((
                 "one".into(),
@@ -160,7 +160,7 @@ fn retained_mode_keeps_recovery_reads_and_commands_require_the_fresh_mode() {
             let source = work(control).function_observer(ID).unwrap();
             control
                 .context
-                .property_value_event(&source, "one", MODE, &json!(2), Some(1), true);
+                .property_value_event(&source, "one", MODE, &json!(0), Some(1), true);
             assert_eq!(snapshot(control).mode.value, Some(Mode::Cool));
             assert!(work(control).refresh.borrow().contains(ID, MODE));
 
@@ -169,7 +169,7 @@ fn retained_mode_keeps_recovery_reads_and_commands_require_the_fresh_mode() {
             until(|| held_read(MODE)).await;
             control
                 .context
-                .property_value_event(&source, "one", MODE, &json!(4), Some(3), true);
+                .property_value_event(&source, "one", MODE, &json!(2), Some(3), true);
             assert_eq!(snapshot(control).mode.value, Some(Mode::Cool));
             let function = function(&control.context, "one", ID);
             for command in [Command::Temperature(26), Command::Speed(Speed::High)] {
@@ -184,7 +184,7 @@ fn retained_mode_keeps_recovery_reads_and_commands_require_the_fresh_mode() {
             }
             assert!(writes(&peer).is_empty());
 
-            peer.release_property("one", MODE, json!({"value":1,"updateTime":4}))
+            peer.release_property("one", MODE, json!({"value":3,"updateTime":4}))
                 .await;
             until(|| !work(control).refresh.borrow().contains(ID, MODE)).await;
             assert_eq!(snapshot(control).mode.value, Some(Mode::Heat));
@@ -199,8 +199,8 @@ fn retained_mode_keeps_recovery_reads_and_commands_require_the_fresh_mode() {
             assert_eq!(
                 writes(&peer),
                 vec![
-                    (json!(3), json!(4), json!(26.0)),
-                    (json!(4), json!(2), json!(3))
+                    (json!(2), json!(3), json!(26.0)),
+                    (json!(3), json!(1), json!(3))
                 ]
             );
         })
@@ -214,10 +214,10 @@ fn mcn04_old_read_and_retained_on_do_not_release_off_barrier() {
         c.announce();
         let control = &c;
         c.peer(mcn04_peer(), |peer| async move {
-            let function = function(&control.context, "one", ID);
+            let function = function(&control.context, "one", MCN_ID);
             until(|| {
                 function.air_conditioner_constraints_ready()
-                    && snapshot(control).power.value == Some(true)
+                    && mcn04_snapshot(control).power.value == Some(true)
             })
             .await;
             peer.state.borrow_mut().read_timeout.insert((
@@ -225,7 +225,7 @@ fn mcn04_old_read_and_retained_on_do_not_release_off_barrier() {
                 MCN_STATE.siid,
                 MCN_STATE.piid,
             ));
-            work(control).refresh_property(ID, MCN_STATE);
+            work(control).refresh_property(MCN_ID, MCN_STATE);
             until(|| {
                 peer.state.borrow().held.iter().any(|(publish, _)| {
                     let payload = decode_mips(&publish.payload).unwrap().payload;
@@ -245,9 +245,9 @@ fn mcn04_old_read_and_retained_on_do_not_release_off_barrier() {
                 json!({"value":"P0_M0_T30_S3_D0","updateTime":1}),
             )
             .await;
-            until(|| !work(control).refresh.borrow().contains(ID, MCN_STATE)).await;
-            assert_eq!(snapshot(control).temperature.value, Some(24));
-            let observer = work(control).function_observer(ID).unwrap();
+            until(|| !work(control).refresh.borrow().contains(MCN_ID, MCN_STATE)).await;
+            assert_eq!(mcn04_snapshot(control).temperature.value, Some(24));
+            let observer = work(control).function_observer(MCN_ID).unwrap();
             control.context.property_value_event(
                 &observer,
                 "one",
@@ -288,11 +288,11 @@ fn mcn04_cloud_read_notification_and_standard_writes() {
     let (rig, listener, cloud) = with_cloud_rig(rig);
     block_on(rig.run(|c| async move {
         future::or(cloud.run(&listener), async {
-            let function = function(&c.context, "one", ID);
+            let function = function(&c.context, "one", MCN_ID);
             until(|| {
                 function.air_conditioner_constraints_ready()
-                    && snapshot(&c).power.value == Some(false)
-                    && work(&c).function_observer(ID).is_some()
+                    && mcn04_snapshot(&c).power.value == Some(false)
+                    && work(&c).function_observer(MCN_ID).is_some()
             })
             .await;
             let before = function.snapshot();
@@ -315,9 +315,9 @@ fn mcn04_cloud_read_notification_and_standard_writes() {
             assert_eq!(writes[0]["piid"], 4);
             assert_eq!(writes[0]["value"], json!(26));
             cloud.property_at("one", 8, 7, json!("P0_M1_T26_S3_D0"));
-            until(|| snapshot(&c).mode.value == Some(Mode::Heat)).await;
-            assert_eq!(snapshot(&c).temperature.value, Some(26));
-            assert_eq!(snapshot(&c).swing.value, Some(true));
+            until(|| mcn04_snapshot(&c).mode.value == Some(Mode::Heat)).await;
+            assert_eq!(mcn04_snapshot(&c).temperature.value, Some(26));
+            assert_eq!(mcn04_snapshot(&c).swing.value, Some(true));
         })
         .await;
     }));
@@ -331,31 +331,31 @@ fn mcn04_replacement_source_reloads_state_and_range_and_rejects_old_notification
         let captured = old.clone();
         let control = &c;
         c.peer(mcn04_peer(), |_| async move {
-            let function = function(&control.context, "one", ID);
+            let function = function(&control.context, "one", MCN_ID);
             until(|| {
                 function.air_conditioner_constraints_ready()
-                    && snapshot(control).mode.value == Some(Mode::Cool)
-                    && work(control).function_observer(ID).is_some()
+                    && mcn04_snapshot(control).mode.value == Some(Mode::Cool)
+                    && work(control).function_observer(MCN_ID).is_some()
             })
             .await;
-            *captured.borrow_mut() = work(control).function_observer(ID);
+            *captured.borrow_mut() = work(control).function_observer(MCN_ID);
         })
         .await;
         until(|| c.context.hub.borrow().session().is_none()).await;
-        let initial = function(&c.context, "one", ID);
+        let initial = function(&c.context, "one", MCN_ID);
         assert!(!initial.air_conditioner_constraints_ready());
         let replacement = mcn04_peer();
         replacement.value("one", MCN_STATE, json!("P0_M1_T26_S3_D0"));
         let control = &c;
         c.peer(replacement, |_| async move {
-            let function = function(&control.context, "one", ID);
+            let function = function(&control.context, "one", MCN_ID);
             until(|| {
                 function.air_conditioner_constraints_ready()
-                    && snapshot(control).mode.value == Some(Mode::Heat)
-                    && work(control).function_observer(ID).is_some()
+                    && mcn04_snapshot(control).mode.value == Some(Mode::Heat)
+                    && work(control).function_observer(MCN_ID).is_some()
             })
             .await;
-            let before = snapshot(control);
+            let before = mcn04_snapshot(control);
             let constraints = function.air_conditioner_constraints();
             for (binding, value) in [
                 (MCN_STATE, json!("P1_M4_T30_S0_D1")),
@@ -370,7 +370,7 @@ fn mcn04_replacement_source_reloads_state_and_range_and_rejects_old_notification
                     false,
                 );
             }
-            assert_eq!(snapshot(control), before);
+            assert_eq!(mcn04_snapshot(control), before);
             assert_eq!(function.air_conditioner_constraints(), constraints);
         })
         .await;
@@ -383,15 +383,15 @@ fn mcn04_retained_report_cannot_replace_fresh_state_or_range_diagnostic() {
         c.announce();
         let control = &c;
         c.peer(mcn04_peer(), |_| async move {
-            let function = function(&control.context, "one", ID);
+            let function = function(&control.context, "one", MCN_ID);
             until(|| {
                 function.air_conditioner_constraints_ready()
-                    && snapshot(control).mode.value == Some(Mode::Cool)
-                    && work(control).function_observer(ID).is_some()
+                    && mcn04_snapshot(control).mode.value == Some(Mode::Cool)
+                    && work(control).function_observer(MCN_ID).is_some()
             })
             .await;
-            let source = work(control).function_observer(ID).unwrap();
-            let before = snapshot(control);
+            let source = work(control).function_observer(MCN_ID).unwrap();
+            let before = mcn04_snapshot(control);
             control.context.property_value_event(
                 &source,
                 "one",
@@ -400,7 +400,7 @@ fn mcn04_retained_report_cannot_replace_fresh_state_or_range_diagnostic() {
                 Some(1),
                 false,
             );
-            assert!(work(control).mcn04_problem(ID, MCN_RANGE).is_some());
+            assert!(work(control).mcn04_problem(MCN_ID, MCN_RANGE).is_some());
             control.context.property_value_event(
                 &source,
                 "one",
@@ -417,8 +417,8 @@ fn mcn04_retained_report_cannot_replace_fresh_state_or_range_diagnostic() {
                 Some(2),
                 true,
             );
-            assert_eq!(snapshot(control), before);
-            assert!(work(control).mcn04_problem(ID, MCN_RANGE).is_some());
+            assert_eq!(mcn04_snapshot(control), before);
+            assert!(work(control).mcn04_problem(MCN_ID, MCN_RANGE).is_some());
         })
         .await;
     }));
@@ -430,10 +430,10 @@ fn mcn04_new_range_notification_wins_over_old_inflight_read() {
         c.announce();
         let control = &c;
         c.peer(mcn04_peer(), |peer| async move {
-            let function = function(&control.context, "one", ID);
+            let function = function(&control.context, "one", MCN_ID);
             until(|| {
                 function.air_conditioner_constraints_ready()
-                    && work(control).function_observer(ID).is_some()
+                    && work(control).function_observer(MCN_ID).is_some()
             })
             .await;
             peer.state.borrow_mut().read_timeout.insert((
@@ -441,7 +441,7 @@ fn mcn04_new_range_notification_wins_over_old_inflight_read() {
                 MCN_RANGE.siid,
                 MCN_RANGE.piid,
             ));
-            work(control).refresh_property(ID, MCN_RANGE);
+            work(control).refresh_property(MCN_ID, MCN_RANGE);
             until(|| {
                 peer.state.borrow().held.iter().any(|(publish, _)| {
                     let payload = decode_mips(&publish.payload).unwrap().payload;
@@ -471,7 +471,7 @@ fn mcn04_new_range_notification_wins_over_old_inflight_read() {
                 json!({"value":mcn04_range(),"updateTime":1}),
             )
             .await;
-            until(|| !work(control).refresh.borrow().contains(ID, MCN_RANGE)).await;
+            until(|| !work(control).refresh.borrow().contains(MCN_ID, MCN_RANGE)).await;
             let current = function.air_conditioner_constraints().unwrap();
             assert_eq!(current.speeds(Mode::Cool), Some([Speed::High].as_slice()));
             assert_eq!(current.temperatures(Mode::Dry), Some([26].as_slice()));

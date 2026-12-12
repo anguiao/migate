@@ -13,8 +13,8 @@ fn standard_air_conditioner_round_trips_identity_bindings_and_unknown_state() {
     let store = crate::storage::Store::open(directory.path()).unwrap();
     let native = fixture(
         "ac",
-        "generic.ac.model",
-        include_str!("../../../tests/fixtures/miot/lumi-mcn04.json"),
+        "lumi.acpartner.v3",
+        include_str!("../../../tests/fixtures/miot/lumi-v3.json"),
     );
     let planned = next(
         &CommittedConfiguration::empty(),
@@ -64,7 +64,7 @@ fn standard_air_conditioner_round_trips_identity_bindings_and_unknown_state() {
         ),
         ("/functions/0/speed/codes", serde_json::json!([0, 1, 2])),
         ("/functions/0/temperature/step", serde_json::json!(0)),
-        ("/functions/0/swing/siid", serde_json::json!(3)),
+        ("/functions/0/swing/siid", serde_json::json!(2)),
     ] {
         let mut invalid = valid.clone();
         *invalid.pointer_mut(pointer).unwrap() = replacement;

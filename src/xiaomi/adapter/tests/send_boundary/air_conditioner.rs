@@ -1,26 +1,64 @@
 use super::*;
 use crate::device::{
     AirConditionerCommand as Command, AirConditionerFanSpeed as Speed, AirConditionerMode as Mode,
-    AirConditionerTarget, AirConditionerValue, CommandError, TemperatureGrid,
-    air_conditioner::AirConditionerConstraints,
+    AirConditionerTarget, AirConditionerValue, CommandError,
 };
 use crate::xiaomi::adapter::PathKind;
 
-pub(super) fn rig() -> Rig {
-    let description = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/lumi-mcn04.json"
-    ))
+pub(super) use super::super::air_conditioner::support::rig;
+use super::super::air_conditioner::support::{mcn04_range, mcn04_rig};
+
+fn ready_mcn04(c: &Control) -> crate::device::Function {
+    // Select the local source before applying its range and state reports.
+    let work = c.context.directory.borrow().devices["one"]
+        .work
+        .clone()
+        .unwrap();
+    work.reconcile_state_reads(&c.context.device_routes("one"));
+    report(c, 6, mcn04_range(), 1);
+    report(c, 7, json!("P0_M0_T24_S1_D1"), 2);
+    let function = function(&c.context, "one", "air-conditioner:3");
+    assert!(function.air_conditioner_constraints_ready());
+    assert_eq!(
+        function.snapshot().air_conditioner().unwrap().mode.value,
+        Some(Mode::Cool)
+    );
+    function
+}
+
+fn report(c: &Control, piid: u32, value: Value, time: i64) {
+    let work = c.context.directory.borrow().devices["one"]
+        .work
+        .clone()
+        .unwrap();
+    let ac = work
+        .native
+        .device()
+        .functions()
+        .iter()
+        .find(|f| f.id() == "air-conditioner:3")
+        .unwrap();
+    work.observe_mcn04(
+        ac,
+        crate::xiaomi::capability::PropertyBinding { siid: 8, piid },
+        &value,
+        Observation {
+            source: PathKind::Local,
+            source_time: Some(time),
+            received_at: time,
+        },
+        Origin::Read,
+    )
     .unwrap();
-    Rig::custom_lights(&[("one", "generic.ac.model", description)])
 }
 
 #[test]
 fn unsent_step_is_revalidated_after_a_range_change_at_the_transport_boundary() {
-    block_on(rig().run(|c| async move {
+    block_on(mcn04_rig().run(|c| async move {
+        until(|| c.context.directory.borrow().scope_valid()).await;
         let wire = Rc::new(Wire::default());
         let (_, driver) = local(&c, wire.clone());
-        let function = function(&c.context, "one", "air-conditioner:3");
-        function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Cool), Some(1), 1);
+        let function = ready_mcn04(&c);
         future::or(
             async {
                 driver.run(|_| {}).await.unwrap();
@@ -31,12 +69,14 @@ fn unsent_step_is_revalidated_after_a_range_change_at_the_transport_boundary() {
                     .begin_air_conditioner(Command::Temperature(26))
                     .unwrap();
                 until(|| wire.polls.get() > 0).await;
-                function.set_air_conditioner_constraints(
-                    AirConditionerConstraints::new(
-                        TemperatureGrid::new(16, 30, 1).unwrap(),
-                        [(Mode::Cool, vec![24], vec![Speed::Low])],
-                    )
-                    .unwrap(),
+                report(
+                    &c,
+                    6,
+                    json!(
+                        json!({"models":[{"mode":0,"temps":[24],"speeds":[1],"directs":[1]}]})
+                            .to_string()
+                    ),
+                    3,
                 );
                 wire.allow(usize::MAX);
                 assert_eq!(action.accepted().await, Err(CommandError::InvalidInState));
@@ -49,24 +89,12 @@ fn unsent_step_is_revalidated_after_a_range_change_at_the_transport_boundary() {
 
 #[test]
 fn feedback_after_mode_receipt_restricts_the_next_unsent_step() {
-    block_on(rig().run(|c| async move {
+    block_on(mcn04_rig().run(|c| async move {
+        until(|| c.context.directory.borrow().scope_valid()).await;
         let wire = Rc::new(Wire::default());
         wire.allow(usize::MAX);
         let (_, driver) = local(&c, wire.clone());
-        let function = function(&c.context, "one", "air-conditioner:3");
-        function.observe_air_conditioner(AirConditionerValue::Power(true), Some(1), 1);
-        function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Cool), Some(1), 1);
-        function.set_air_conditioner_constraints(
-            AirConditionerConstraints::new(
-                TemperatureGrid::new(16, 30, 1).unwrap(),
-                [
-                    (Mode::Cool, vec![], vec![Speed::Low]),
-                    (Mode::Heat, vec![24], vec![Speed::High]),
-                    (Mode::Auto, vec![], vec![Speed::Auto]),
-                ],
-            )
-            .unwrap(),
-        );
+        let function = ready_mcn04(&c);
         future::or(
             async {
                 driver.run(|_| {}).await.unwrap();
@@ -96,7 +124,7 @@ fn feedback_after_mode_receipt_restricts_the_next_unsent_step() {
                     function.snapshot().air_conditioner().unwrap().mode.value,
                     Some(Mode::Cool)
                 );
-                function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Auto), Some(2), 2);
+                report(&c, 7, json!("P0_M2_T24_S0_D1"), 3);
                 wire.allow(usize::MAX);
                 assert_eq!(action.accepted().await, Err(CommandError::InvalidInState));
                 assert_eq!(wire.written.borrow().len(), first_bytes);
@@ -118,7 +146,7 @@ fn route_switch_reselects_only_an_unsent_air_conditioner_step() {
                 wire.allow(1);
             }
             let (handle, driver) = local(&c, wire.clone());
-            let function = function(&c.context, "one", "air-conditioner:3");
+            let function = function(&c.context, "one", "air-conditioner:2");
             function.observe_air_conditioner(AirConditionerValue::Mode(Mode::Cool), Some(1), 1);
             future::or(
                 async {
@@ -138,7 +166,7 @@ fn route_switch_reselects_only_an_unsent_air_conditioner_step() {
                     wire.allow(usize::MAX);
                     if sent {
                         until(|| wire.written.borrow().len() > 1).await;
-                        wire.reply(json!({"result":[{"did":"one","siid":3,"piid":1,"code":0}]}));
+                        wire.reply(json!({"result":[{"did":"one","siid":2,"piid":1,"code":0}]}));
                     }
                     action.accepted().await.unwrap();
                     let cloud = c.cloud.lock().unwrap();
@@ -156,11 +184,11 @@ fn route_switch_reselects_only_an_unsent_air_conditioner_step() {
                     assert_eq!(
                         actual,
                         if sent {
-                            vec![(json!(4), json!(2), json!(0))]
+                            vec![(json!(3), json!(1), json!(0))]
                         } else {
                             vec![
-                                (json!(3), json!(1), json!(true)),
-                                (json!(4), json!(2), json!(0)),
+                                (json!(2), json!(1), json!(true)),
+                                (json!(3), json!(1), json!(0)),
                             ]
                         }
                     );

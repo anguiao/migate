@@ -177,7 +177,7 @@ fn a_rejected_local_power_step_stops_fan_and_air_conditioner_speed_commands() {
             .accepted()
             .await
     });
-    check(air_conditioner::rig(), "air-conditioner:3", 3, async |ac| {
+    check(air_conditioner::rig(), "air-conditioner:2", 2, async |ac| {
         ac.observe_air_conditioner(
             AirConditionerValue::Mode(AirConditionerMode::Cool),
             Some(1),

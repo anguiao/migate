@@ -94,11 +94,7 @@ fn initial_notification_or_failure_wakes_only_the_initial_waiter() {
 
 #[test]
 fn retained_air_conditioner_values_satisfy_only_their_real_bindings() {
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/lumi-mcn04.json"
-    ))
-    .unwrap();
-    let rig = Rig::custom_lights(&[("one", "generic.ac.model", instance)]);
+    let rig = super::air_conditioner::support::rig();
     let configuration = rig.store.devices().load_configuration().unwrap();
     let source = rig.source.source_handle();
     let device = work(&rig.source.context, "one");
@@ -110,11 +106,11 @@ fn retained_air_conditioner_values_satisfy_only_their_real_bindings() {
         .find(|f| f.air_conditioner().is_some())
         .unwrap();
     let values = [
-        (PropertyBinding { siid: 3, piid: 1 }, json!(true)),
-        (PropertyBinding { siid: 3, piid: 2 }, json!(0)),
-        (PropertyBinding { siid: 3, piid: 4 }, json!(24.0)),
-        (PropertyBinding { siid: 4, piid: 2 }, json!(1)),
-        (PropertyBinding { siid: 4, piid: 4 }, json!(false)),
+        (PropertyBinding { siid: 2, piid: 1 }, json!(true)),
+        (PropertyBinding { siid: 2, piid: 2 }, json!(1)),
+        (PropertyBinding { siid: 2, piid: 3 }, json!(24.0)),
+        (PropertyBinding { siid: 3, piid: 1 }, json!(1)),
+        (PropertyBinding { siid: 3, piid: 2 }, json!(false)),
     ];
     for (index, (binding, value)) in values.iter().enumerate() {
         let decoded =

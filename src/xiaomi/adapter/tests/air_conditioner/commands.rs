@@ -31,7 +31,7 @@ fn off_still_interrupts_an_in_flight_temperature_and_waits_for_its_receipt() {
             assert_eq!(writes(&peer).len(), 1);
             accept(&peer, TEMP).await;
             until(|| writes(&peer).len() == 2).await;
-            assert_eq!(writes(&peer)[1], (json!(3), json!(1), json!(false)));
+            assert_eq!(writes(&peer)[1], (json!(2), json!(1), json!(false)));
             accept(&peer, POWER).await;
             off.accepted().await.unwrap();
             assert_eq!(function.snapshot(), original);
@@ -80,7 +80,7 @@ fn local_standard_reads_notifications_and_ordered_writes_keep_receipts_separate(
                 .unwrap();
             let expected = [
                 (POWER, json!(true)),
-                (MODE, json!(1)),
+                (MODE, json!(3)),
                 (TEMP, json!(26.0)),
                 (SPEED, json!(1)),
                 (SWING, json!(true)),
@@ -96,7 +96,7 @@ fn local_standard_reads_notifications_and_ordered_writes_keep_receipts_separate(
             }
             action.accepted().await.unwrap();
             assert_eq!(function.snapshot(), before);
-            peer.notify_value_at("one", MODE, json!(2), Some(700), false);
+            peer.notify_value_at("one", MODE, json!(0), Some(700), false);
             peer.notify_value_at("one", SPEED, json!(3), Some(701), false);
             until(|| {
                 snapshot(control).mode.value == Some(Mode::Auto)
@@ -132,7 +132,7 @@ fn terminal_reports_automatic_fan_speed_and_routes_air_conditioner_power() {
             );
             assert_eq!(
                 terminal
-                    .handle_line("off one air-conditioner:3")
+                    .handle_line("off one air-conditioner:2")
                     .await
                     .unwrap()
                     .unwrap(),
@@ -140,7 +140,7 @@ fn terminal_reports_automatic_fan_speed_and_routes_air_conditioner_power() {
             );
             assert_eq!(
                 terminal
-                    .handle_line("on one air-conditioner:3")
+                    .handle_line("on one air-conditioner:2")
                     .await
                     .unwrap()
                     .unwrap(),
@@ -149,8 +149,8 @@ fn terminal_reports_automatic_fan_speed_and_routes_air_conditioner_power() {
             assert_eq!(
                 writes(&peer),
                 [
-                    (json!(3), json!(1), json!(false)),
-                    (json!(3), json!(1), json!(true))
+                    (json!(2), json!(1), json!(false)),
+                    (json!(2), json!(1), json!(true))
                 ]
             );
         })

@@ -15,8 +15,8 @@ fn mcn04_state_report_updates_valid_fields_atomically_and_preserves_invalid_fiel
         );
         let control = &c;
         c.peer(peer, |peer| async move {
-            until(|| snapshot(control).power.value == Some(true)).await;
-            let function = function(&control.context, "one", ID);
+            until(|| mcn04_snapshot(control).power.value == Some(true)).await;
+            let function = function(&control.context, "one", MCN_ID);
             let before = function.snapshot().revision;
             peer.notify_value_at(
                 "one",
@@ -25,7 +25,7 @@ fn mcn04_state_report_updates_valid_fields_atomically_and_preserves_invalid_fiel
                 Some(777),
                 false,
             );
-            until(|| snapshot(control).mode.value == Some(Mode::Heat)).await;
+            until(|| mcn04_snapshot(control).mode.value == Some(Mode::Heat)).await;
             let after = function.snapshot();
             assert_eq!(after.revision, before + 1);
             let observed = after.air_conditioner().unwrap();
@@ -38,7 +38,7 @@ fn mcn04_state_report_updates_valid_fields_atomically_and_preserves_invalid_fiel
             assert_eq!(observed.speed.source_time, Some(777));
             assert!(
                 work(control)
-                    .mcn04_problem(ID, MCN_STATE)
+                    .mcn04_problem(MCN_ID, MCN_STATE)
                     .unwrap()
                     .contains("T")
             );
@@ -51,17 +51,17 @@ fn mcn04_state_report_updates_valid_fields_atomically_and_preserves_invalid_fiel
 fn mcn04_range_controls_commands_and_invalid_reports_preserve_last_valid_range() {
     block_on(mcn04_rig().run(|c| async move {
         assert!(
-            function(&c.context, "one", ID)
+            function(&c.context, "one", MCN_ID)
                 .air_conditioner_constraints()
                 .is_none()
         );
         c.announce();
         let control = &c;
         c.peer(mcn04_peer(), |peer| async move {
-            let function = function(&control.context, "one", ID);
+            let function = function(&control.context, "one", MCN_ID);
             until(|| {
                 function.air_conditioner_constraints_ready()
-                    && snapshot(control).mode.value == Some(Mode::Cool)
+                    && mcn04_snapshot(control).mode.value == Some(Mode::Cool)
             })
             .await;
             let constraints = function.air_conditioner_constraints().unwrap();
@@ -75,7 +75,7 @@ fn mcn04_range_controls_commands_and_invalid_reports_preserve_last_valid_range()
             );
             assert_eq!(constraints.temperatures(Mode::Auto), Some([].as_slice()));
             assert_eq!(constraints.speeds(Mode::Dry), Some([Speed::Low].as_slice()));
-            let statuses = work(control).subscription_status(ID);
+            let statuses = work(control).subscription_status(MCN_ID);
             for binding in [MCN_STATE, MCN_RANGE] {
                 assert!(
                     statuses
@@ -86,7 +86,7 @@ fn mcn04_range_controls_commands_and_invalid_reports_preserve_last_valid_range()
                             && status.ready)
                 );
             }
-            for binding in [POWER, MODE, TEMP, SPEED, SWING] {
+            for binding in [MCN_POWER, MCN_MODE, MCN_TEMP, MCN_SPEED, MCN_SWING] {
                 assert!(
                     !statuses.iter().any(|status| status.binding
                         == super::model::SubscriptionBinding::Property(binding))
@@ -102,10 +102,15 @@ fn mcn04_range_controls_commands_and_invalid_reports_preserve_last_valid_range()
             assert_eq!(writes(&peer)[0], (json!(3), json!(4), json!(26)));
             assert_eq!(function.snapshot(), before);
             peer.notify_value_at("one", MCN_RANGE, json!("not json"), Some(900), false);
-            until(|| work(control).mcn04_problem(ID, MCN_RANGE).is_some()).await;
+            until(|| work(control).mcn04_problem(MCN_ID, MCN_RANGE).is_some()).await;
             assert_eq!(function.air_conditioner_constraints().unwrap(), constraints);
             assert!(function.air_conditioner_constraints_ready());
-            assert!(work(control).mcn04_range(ID).unwrap().contains("directs"));
+            assert!(
+                work(control)
+                    .mcn04_range(MCN_ID)
+                    .unwrap()
+                    .contains("directs")
+            );
             let terminal = control.terminal();
             let output = terminal.handle_line("status one").await.unwrap().unwrap();
             assert!(
@@ -124,7 +129,7 @@ fn mcn04_range_controls_commands_and_invalid_reports_preserve_last_valid_range()
                 "{output}"
             );
             peer.notify_value_at("one", MCN_STATE, json!("P0_M2_T24_S1_D1"), Some(901), false);
-            until(|| snapshot(control).mode.value == Some(Mode::Auto)).await;
+            until(|| mcn04_snapshot(control).mode.value == Some(Mode::Auto)).await;
             assert_eq!(
                 function
                     .begin_air_conditioner(Command::Temperature(24))
@@ -134,7 +139,7 @@ fn mcn04_range_controls_commands_and_invalid_reports_preserve_last_valid_range()
                 Err(CommandError::InvalidInState)
             );
             peer.notify_value_at("one", MCN_STATE, json!("P0_M4_T24_S1_D1"), Some(902), false);
-            until(|| snapshot(control).mode.value == Some(Mode::Dry)).await;
+            until(|| mcn04_snapshot(control).mode.value == Some(Mode::Dry)).await;
             assert_eq!(
                 function
                     .begin_air_conditioner(Command::Speed(Speed::High))
@@ -165,10 +170,10 @@ fn mcn04_without_range_allows_power_and_swing_but_not_dependent_commands() {
             .insert(("one".into(), MCN_RANGE.siid, MCN_RANGE.piid));
         let control = &c;
         c.peer(peer, |peer| async move {
-            let function = function(&control.context, "one", ID);
+            let function = function(&control.context, "one", MCN_ID);
             until(|| {
-                snapshot(control).mode.value == Some(Mode::Cool)
-                    && work(control).function_observer(ID).is_some()
+                mcn04_snapshot(control).mode.value == Some(Mode::Cool)
+                    && work(control).function_observer(MCN_ID).is_some()
             })
             .await;
             assert!(!function.air_conditioner_constraints_ready());
@@ -210,10 +215,10 @@ fn mcn04_combined_steps_recheck_new_feedback_after_mode_send() {
         c.announce();
         let control = &c;
         c.peer(mcn04_peer(), |peer| async move {
-            let function = function(&control.context, "one", ID);
+            let function = function(&control.context, "one", MCN_ID);
             until(|| {
                 function.air_conditioner_constraints_ready()
-                    && snapshot(control).mode.value == Some(Mode::Cool)
+                    && mcn04_snapshot(control).mode.value == Some(Mode::Cool)
             })
             .await;
             peer.state.borrow_mut().hold_writes = true;
@@ -228,8 +233,8 @@ fn mcn04_combined_steps_recheck_new_feedback_after_mode_send() {
             until(|| writes(&peer).len() == 1).await;
             assert_eq!(writes(&peer)[0], (json!(3), json!(2), json!(1)));
             peer.notify_value_at("one", MCN_STATE, json!("P0_M2_T24_S1_D1"), Some(60), false);
-            until(|| snapshot(control).mode.value == Some(Mode::Auto)).await;
-            accept(&peer, MODE).await;
+            until(|| mcn04_snapshot(control).mode.value == Some(Mode::Auto)).await;
+            accept(&peer, MCN_MODE).await;
             let result = future::or(action.accepted(), async {
                 until(|| writes(&peer).len() > 1).await;
                 panic!("sent an invalid combination step")
@@ -250,13 +255,13 @@ fn sent_mcn04_temperature_settles_after_mode_or_range_feedback() {
         let control = &c;
         c.peer(mcn04_peer(), |peer| async move {
             until(|| {
-                snapshot(control).mode.value == Some(Mode::Cool)
-                    && snapshot(control).temperature.value == Some(24)
-                    && function(&control.context, "one", ID).air_conditioner_constraints_ready()
-                    && work(control).function_observer(ID).is_some()
+                mcn04_snapshot(control).mode.value == Some(Mode::Cool)
+                    && mcn04_snapshot(control).temperature.value == Some(24)
+                    && function(&control.context, "one", MCN_ID).air_conditioner_constraints_ready()
+                    && work(control).function_observer(MCN_ID).is_some()
             })
             .await;
-            let function = function(&control.context, "one", ID);
+            let function = function(&control.context, "one", MCN_ID);
             peer.state.borrow_mut().hold_writes = true;
             let action = function
                 .begin_air_conditioner(Command::Temperature(26))
@@ -265,14 +270,14 @@ fn sent_mcn04_temperature_settles_after_mode_or_range_feedback() {
             assert_eq!(writes(&peer)[0], (json!(3), json!(4), json!(26)));
             if change_mode {
                 peer.notify_value_at("one", MCN_STATE, json!("P0_M2_T24_S1_D1"), Some(901), false);
-                until(|| snapshot(control).mode.value == Some(Mode::Auto)).await;
+                until(|| mcn04_snapshot(control).mode.value == Some(Mode::Auto)).await;
             } else {
                 peer.notify_value_at("one", MCN_RANGE, json!(json!({"models":[{"mode":0,"temps":[24],"speeds":[0,1,2,3],"directs":[1]}]}).to_string()), Some(902), false);
                 until(|| function.air_conditioner_constraints().unwrap().temperatures(Mode::Cool) == Some([24].as_slice())).await;
             }
-            accept(&peer, TEMP).await;
+            accept(&peer, MCN_TEMP).await;
             action.accepted().await.unwrap();
-            assert_eq!(snapshot(control).temperature.value, Some(24));
+            assert_eq!(mcn04_snapshot(control).temperature.value, Some(24));
             assert_eq!(writes(&peer).len(), 1);
         })
         .await;
