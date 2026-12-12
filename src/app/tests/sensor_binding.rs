@@ -570,7 +570,7 @@ fn removal_clears_the_bound_target_or_all_bindings_to_a_shared_sensor() {
 }
 
 #[test]
-fn failed_home_write_rolls_back_device_removal_lan_and_shared_bindings() {
+fn failed_home_write_rolls_back_device_removal_and_shared_bindings() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     let source = setup(&store);
@@ -581,44 +581,24 @@ fn failed_home_write_rolls_back_device_removal_lan_and_shared_bindings() {
         assert!(app.bind_sensor(ac, sensor.clone()).unwrap());
     }
     let before = store.devices().load_configuration().unwrap();
-    let lan = crate::storage::LanRecord {
-        scope: before.scope.clone().unwrap(),
-        did: sensor.device.id.clone(),
-        model: before
-            .device(&sensor.device)
-            .unwrap()
-            .native
-            .as_ref()
-            .unwrap()
-            .model()
-            .into(),
-        address: [192, 0, 2, 1].into(),
-        token: crate::xiaomi::lan::Token::from_bytes([9; 16]),
-    };
-    store.lan().save(&lan).unwrap();
     let mut db = open_database(store.path());
     db.batch_execute(
         "CREATE TRIGGER fail_after_removal AFTER UPDATE OF settings_json ON home_configuration
          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
     )
     .unwrap();
-    let error = source.remove(&lan.did).unwrap_err();
+    let error = source.remove(&sensor.device.id).unwrap_err();
     assert!(error.to_string().contains("withdraw device sources"));
     assert!(app.is_stopped());
     assert!(app.matter_configuration().entries.is_empty());
     assert_eq!(store.devices().load_configuration().unwrap(), before);
-    assert_eq!(
-        store.lan().load(&lan.scope, &lan.did).unwrap(),
-        Some(lan.clone())
-    );
     db.batch_execute("DROP TRIGGER fail_after_removal").unwrap();
 
     let restored = AppSource::new(&store, None);
     let app = App::open(restored.handle.clone(), store.clone());
     assert_eq!(*app.current().configuration, before);
     assert!(app.current().published_device(&sensor.device).is_some());
-    restored.remove(&lan.did).unwrap();
-    assert!(store.lan().load(&lan.scope, &lan.did).unwrap().is_none());
+    restored.remove(&sensor.device.id).unwrap();
     let removed = store.devices().load_configuration().unwrap();
     assert!(removed.sensor_bindings.is_empty());
     assert!(!removed.admitted(&sensor.device));

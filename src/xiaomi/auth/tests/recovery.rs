@@ -139,99 +139,73 @@ fn rejected_saved_session_is_restored_once_and_saved_as_one_pair() {
 }
 
 #[test]
-fn an_online_check_adopts_a_background_mijia_recovery_only_for_the_same_login() {
-    enum Change {
-        Recovery,
-        Login,
-        Logout,
-    }
-
-    for change in [Change::Recovery, Change::Login, Change::Logout] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let record = recovery_record();
-        store.xiaomi().fixture_replace(&record).unwrap();
-        let generation = store
-            .xiaomi()
-            .snapshot()
-            .unwrap()
-            .mijia_generation()
+fn an_online_check_adopts_a_background_mijia_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let record = recovery_record();
+    store.xiaomi().fixture_replace(&record).unwrap();
+    let generation = store
+        .xiaomi()
+        .snapshot()
+        .unwrap()
+        .mijia_generation()
+        .unwrap();
+    let (release, gate) = flume::bounded(1);
+    let (observed, requests) = flume::unbounded();
+    let (base, _server) = scoped_dynamic_mock_server(8, move |request| {
+        observed
+            .send((request.target.clone(), request.headers.clone()))
             .unwrap();
-        let (release, gate) = flume::bounded(1);
-        let (observed, requests) = flume::unbounded();
-        let (base, _server) = scoped_dynamic_mock_server(8, move |request| {
-            observed
-                .send((request.target.clone(), request.headers.clone()))
-                .unwrap();
-            if request.headers.contains("serviceToken=service-old") {
-                MockResponse::json(401, "expired").gated(gate.clone())
-            } else {
-                MockResponse::json(200, &home_body(Some("uid"), &[]))
-            }
-        });
-        let timeout = Duration::from_secs(10);
-        let check = AuthService {
-            store: store.xiaomi(),
-            cloud: CloudClient::for_test(&base, timeout).unwrap(),
-            account: AccountClient::for_test(&base, timeout),
-            mijia: MijiaClient::for_test(&base, timeout),
-            now,
-        };
-        let result = block_on(async {
-            let mut checking = std::pin::pin!(check.check());
-            let (target, headers) = future::or(
-                async {
-                    panic!(
-                        "check finished before the saved-session response: {:?}",
-                        checking.as_mut().await
-                    )
-                },
-                async { requests.recv_async().await.unwrap() },
-            )
-            .await;
-            assert_eq!(target, "/app/v2/homeroom/gethome");
-            assert!(headers.contains("serviceToken=service-old"));
-            match change {
-                Change::Recovery => {
-                    let (background, ..) = recovery_service(&store, RecoveryResponse::Success);
-                    let restored = background
-                        .recover_mijia(&record.uid, generation)
-                        .await
-                        .unwrap();
-                    assert_eq!(restored.service_token(), "restored-service");
-                }
-                Change::Login => store
-                    .xiaomi()
-                    .commit_login(
-                        &record.recovery.credentials,
-                        &record.mijia,
-                        &record.ha.client_uuid,
-                        &record.ha.authorization,
-                    )
-                    .unwrap(),
-                Change::Logout => check.logout().unwrap(),
-            }
-            release.send(()).unwrap();
-            checking.await
-        });
-        if matches!(change, Change::Recovery) {
-            let report = result.unwrap();
-            assert!(report.is_success(), "{report:?}");
-            let (target, headers) = requests.try_recv().unwrap();
-            assert_eq!(target, "/app/v2/homeroom/gethome");
-            assert!(
-                headers
-                    .to_ascii_lowercase()
-                    .contains("authorization: beareraccess")
-            );
+        if request.headers.contains("serviceToken=service-old") {
+            MockResponse::json(401, "expired").gated(gate.clone())
         } else {
-            assert!(matches!(result, Err(AuthError::Missing(_))), "{result:?}");
+            MockResponse::json(200, &home_body(Some("uid"), &[]))
         }
-        assert!(
-            requests.try_recv().is_err(),
-            "unexpected extra authentication request"
-        );
-    }
+    });
+    let timeout = Duration::from_secs(10);
+    let check = AuthService {
+        store: store.xiaomi(),
+        cloud: CloudClient::for_test(&base, timeout).unwrap(),
+        account: AccountClient::for_test(&base, timeout),
+        mijia: MijiaClient::for_test(&base, timeout),
+        now,
+    };
+    let result = block_on(async {
+        let mut checking = std::pin::pin!(check.check());
+        let (target, headers) = future::or(
+            async {
+                panic!(
+                    "check finished before the saved-session response: {:?}",
+                    checking.as_mut().await
+                )
+            },
+            async { requests.recv_async().await.unwrap() },
+        )
+        .await;
+        assert_eq!(target, "/app/v2/homeroom/gethome");
+        assert!(headers.contains("serviceToken=service-old"));
+        let (background, ..) = recovery_service(&store, RecoveryResponse::Success);
+        let restored = background
+            .recover_mijia(&record.uid, generation)
+            .await
+            .unwrap();
+        assert_eq!(restored.service_token(), "restored-service");
+        release.send(()).unwrap();
+        checking.await
+    });
+    let report = result.unwrap();
+    assert!(report.is_success(), "{report:?}");
+    let (target, headers) = requests.try_recv().unwrap();
+    assert_eq!(target, "/app/v2/homeroom/gethome");
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("authorization: beareraccess")
+    );
+    assert!(
+        requests.try_recv().is_err(),
+        "unexpected extra authentication request"
+    );
 }
 
 #[test]

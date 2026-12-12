@@ -3,13 +3,16 @@ use crate::storage::tests::database::open_database;
 use diesel::connection::SimpleConnection;
 
 #[test]
-fn uncommitted_profile_does_not_replace_the_running_direct_source() {
-    use crate::{configuration::OperationKind, xiaomi::capability::tests::source::SourceFixture};
+fn failed_and_retried_renames_preserve_the_running_direct_source() {
+    use crate::configuration::OperationKind;
 
     let did = "308540429";
     let (rig, peer) = setup(did);
-    // Keep cloud synchronization from replacing the staged profile during the direct command.
-    rig.cloud.lock().unwrap().home_status = 503;
+    rig.cloud
+        .lock()
+        .unwrap()
+        .names
+        .insert(did.into(), "Bedroom AC".into());
     block_on(rig.run_result_without_publication(|control| async move {
         until(|| {
             control.context.direct_candidate(did).is_ok()
@@ -25,25 +28,29 @@ fn uncommitted_profile_does_not_replace_the_running_direct_source() {
             .clone()
             .unwrap();
         let old_physical = old_work.physical();
-        let candidate = SourceFixture::new(did, "other.air-conditioner", instance());
-        assert!(candidate.legacy_profile().is_none());
-        {
-            let mut live = control.context.directory.borrow_mut();
-            let slot = live.devices.get_mut(did).unwrap();
-            assert!(slot.cloud_access.is_none());
-            slot.latest_description = Some(candidate.into());
-        }
+        until(|| control.publication.plan().unwrap().is_some()).await;
         assert!(control.context.legacy_mapping(did).is_some());
         let plan = control.publication.plan().unwrap().unwrap();
-        assert_eq!(plan.operations[0].kind, OperationKind::ReplacedNative);
+        assert_eq!(plan.operations[0].kind, OperationKind::Reused);
         let mut db = open_database(control.store.path());
         db.batch_execute(
-            "CREATE TRIGGER reject_profile_commit BEFORE UPDATE ON device_admission
-             BEGIN SELECT RAISE(ABORT, 'injected profile commit failure'); END;",
+            "CREATE TRIGGER reject_rename_commit BEFORE UPDATE ON device_admission
+             BEGIN SELECT RAISE(ABORT, 'injected rename commit failure'); END;",
         )
         .unwrap();
         let prepared = control.publication.prepare(plan);
         assert!(control.publication.apply(prepared).is_err());
+        assert_ne!(
+            control
+                .store
+                .devices()
+                .load_configuration()
+                .unwrap()
+                .descriptions[0]
+                .name
+                .as_deref(),
+            Some("Bedroom AC")
+        );
         assert!(!old_work.life.is_closed());
         assert!(control.context.legacy_mapping(did).is_some());
         assert!(control.context.direct_candidate(did).is_ok());
@@ -59,18 +66,20 @@ fn uncommitted_profile_does_not_replace_the_running_direct_source() {
             request["method"] == "set_tar_temp" && request["params"] == json!([26])
         }));
 
-        db.batch_execute("DROP TRIGGER reject_profile_commit")
+        db.batch_execute("DROP TRIGGER reject_rename_commit")
             .unwrap();
         let plan = control.publication.plan().unwrap().unwrap();
         let prepared = control.publication.prepare(plan);
         control.publication.apply(prepared).unwrap();
-        assert!(old_work.life.is_closed());
-        assert!(control.context.legacy_mapping(did).is_none());
+        assert!(!old_work.life.is_closed());
+        assert!(control.context.legacy_mapping(did).is_some());
         let current = control.context.directory.borrow().devices[did]
             .work
             .clone()
             .unwrap();
-        assert!(!Rc::ptr_eq(&old_work, &current));
+        assert!(Rc::ptr_eq(&old_work, &current));
+        let saved = control.store.devices().load_configuration().unwrap();
+        assert_eq!(saved.descriptions[0].name.as_deref(), Some("Bedroom AC"));
     }))
     .unwrap();
 }
@@ -547,163 +556,4 @@ fn mcn02_does_not_become_ready_when_read_only_authentication_is_rejected() {
             assert_eq!(lan.recovery, RecoveryStatus::None);
         })
     }));
-}
-
-#[test]
-fn cloud_only_function_retries_at_deadline_while_air_conditioner_uses_direct() {
-    use super::super::super::routing::ControlPath;
-    use crate::xiaomi::{
-        capability::PropertyBinding,
-        mijia::{CloudDeviceInfo, LanCredentials},
-    };
-
-    let did = "308540429";
-    let mut description = instance();
-    description["services"].as_array_mut().unwrap().push(json!({
-        "iid": 4, "type": "urn:miot-spec-v2:service:light:00007802:example:1",
-        "properties": [{"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read", "write", "notify"]}]
-    }));
-    let (rig, _peer) = setup_with_description(did, description);
-    let context = rig.source.context.clone();
-    let clock = rig.clock.clone();
-    clock.automatic.store(false, Ordering::Relaxed);
-    context.reconcile_lan(did).unwrap();
-    block_on(future::or(
-        async {
-            context.tasks.run().await.unwrap();
-            panic!("task runner stopped")
-        },
-        async {
-            future::or(until(|| context.direct_candidate(did).is_ok()), async {
-                async_io::Timer::after(Duration::from_secs(1)).await;
-                panic!("direct probe stalled")
-            })
-            .await;
-        },
-    ));
-    context
-        .directory
-        .borrow_mut()
-        .devices
-        .get_mut(did)
-        .unwrap()
-        .cloud_access = Some(CloudDeviceInfo {
-        did: did.into(),
-        model: "lumi.acpartner.mcn02".into(),
-        instance_type: "test".into(),
-        online: true,
-        lan: LanCredentials::Unknown,
-    });
-    context.adopt_credentials(rig.store.xiaomi().load().unwrap().unwrap());
-    context.directory.borrow_mut().confirm_scope();
-    let binding = PropertyBinding { siid: 4, piid: 1 };
-    let key = (did.to_owned(), binding.siid, binding.piid);
-    rig.cloud
-        .lock()
-        .unwrap()
-        .raw_values
-        .insert(key.clone(), json!("invalid"));
-    let work = context.directory.borrow().devices[did]
-        .work
-        .clone()
-        .unwrap();
-    let read_count = || {
-        rig.cloud
-            .lock()
-            .unwrap()
-            .property_reads
-            .iter()
-            .filter(|read| **read == key)
-            .count()
-    };
-    assert!(matches!(
-        context.read_path(did),
-        Some(ControlPath::Direct(_))
-    ));
-    assert!(matches!(
-        context.read_path_for(did, "air-conditioner:2"),
-        Some(ControlPath::Direct(_))
-    ));
-    assert!(matches!(
-        context.read_path_for(did, "light:4"),
-        Some(ControlPath::Cloud(_))
-    ));
-    work.refresh_property("light:4", binding);
-    block_on(future::or(
-        async {
-            future::or(
-                super::super::super::refresh::cloud(context.clone()),
-                context.tasks.run(),
-            )
-            .await
-            .unwrap();
-            panic!("refresh runner stopped");
-        },
-        async {
-            future::or(
-                until(|| {
-                    let state = work.refresh.borrow().snapshot();
-                    state.inflight.is_empty()
-                        && state
-                            .pending
-                            .iter()
-                            .any(|read| read.id == "light:4" && read.attempts == 1)
-                }),
-                async {
-                    async_io::Timer::after(Duration::from_secs(2)).await;
-                    panic!("initial cloud read did not fail");
-                },
-            )
-            .await;
-            let pending = work
-                .refresh
-                .borrow()
-                .snapshot()
-                .pending
-                .into_iter()
-                .find(|read| read.id == "light:4")
-                .unwrap();
-            assert_eq!(pending.ready_at, Duration::from_secs(3));
-            assert_eq!(read_count(), 1);
-            until(|| clock.deadlines.lock().unwrap().contains(&pending.ready_at)).await;
-            clock.advance(Duration::from_millis(2999));
-            assert_eq!(read_count(), 1);
-            rig.cloud
-                .lock()
-                .unwrap()
-                .raw_values
-                .insert(key.clone(), json!(true));
-            clock.advance(Duration::from_millis(1));
-            future::or(until(|| read_count() == 2), async {
-                async_io::Timer::after(Duration::from_secs(1)).await;
-                panic!("cloud retry was not woken at its deadline")
-            })
-            .await;
-            future::or(
-                until(|| {
-                    work.physical()
-                        .function("light:4")
-                        .unwrap()
-                        .snapshot()
-                        .power()
-                        == Some(Power::On)
-                }),
-                async {
-                    async_io::Timer::after(Duration::from_secs(2)).await;
-                    panic!("retried cloud reading did not settle");
-                },
-            )
-            .await;
-            assert!(
-                work.refresh
-                    .borrow()
-                    .property_problem("light:4", binding)
-                    .is_none()
-            );
-            assert!(matches!(
-                context.read_path_for(did, "air-conditioner:2"),
-                Some(ControlPath::Direct(_))
-            ));
-        },
-    ));
 }

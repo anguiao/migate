@@ -17,11 +17,7 @@ fn instance() -> Value {
 }
 
 fn setup(did: &str) -> (Rig, LegacyDevice) {
-    setup_with_description(did, instance())
-}
-
-fn setup_with_description(did: &str, description: Value) -> (Rig, LegacyDevice) {
-    let rig = Rig::custom_lights(&[(did, "lumi.acpartner.mcn02", description)]);
+    let rig = Rig::custom_lights(&[(did, "lumi.acpartner.mcn02", instance())]);
     let token = Token::parse("00112233445566778899aabbccddeeff").unwrap();
     let peer = LegacyDevice::new(token.clone(), did.parse().unwrap());
     let scope = rig

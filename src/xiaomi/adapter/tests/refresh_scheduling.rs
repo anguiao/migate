@@ -452,3 +452,133 @@ fn removal_and_disconnect_cancel_pending_rounds_and_property_backoff() {
         }));
     }
 }
+
+#[test]
+fn cloud_light_retries_a_failed_power_read_at_its_deadline() {
+    use super::super::routing::ControlPath;
+    use crate::xiaomi::{
+        capability::PropertyBinding,
+        mijia::{CloudDeviceInfo, LanCredentials},
+    };
+
+    let did = "one";
+    let rig = Rig::light("xiaomi.light.ceil04");
+    let context = rig.source.context.clone();
+    let clock = rig.clock.clone();
+    clock
+        .automatic
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    context
+        .directory
+        .borrow_mut()
+        .devices
+        .get_mut(did)
+        .unwrap()
+        .cloud_access = Some(CloudDeviceInfo {
+        did: did.into(),
+        model: rig.data[0].model().into(),
+        instance_type: rig.data[0].instance_type().into(),
+        online: true,
+        lan: LanCredentials::Unknown,
+    });
+    context.adopt_credentials(rig.store.xiaomi().load().unwrap().unwrap());
+    context.directory.borrow_mut().confirm_scope();
+    let binding = PropertyBinding { siid: 2, piid: 1 };
+    let key = (did.to_owned(), binding.siid, binding.piid);
+    rig.cloud
+        .lock()
+        .unwrap()
+        .raw_values
+        .insert(key.clone(), json!("invalid"));
+    let work = context.directory.borrow().devices[did]
+        .work
+        .clone()
+        .unwrap();
+    let read_count = || {
+        rig.cloud
+            .lock()
+            .unwrap()
+            .property_reads
+            .iter()
+            .filter(|read| **read == key)
+            .count()
+    };
+    assert!(matches!(
+        context.read_path_for(did, "light:2"),
+        Some(ControlPath::Cloud(_))
+    ));
+    work.refresh_property("light:2", binding);
+    block_on(future::or(
+        async {
+            future::or(
+                super::super::refresh::cloud(context.clone()),
+                context.tasks.run(),
+            )
+            .await
+            .unwrap();
+            panic!("refresh runner stopped");
+        },
+        async {
+            future::or(
+                until(|| {
+                    let state = work.refresh.borrow().snapshot();
+                    state.inflight.is_empty()
+                        && state
+                            .pending
+                            .iter()
+                            .any(|read| read.id == "light:2" && read.attempts == 1)
+                }),
+                async {
+                    async_io::Timer::after(Duration::from_secs(2)).await;
+                    panic!("initial cloud read did not fail");
+                },
+            )
+            .await;
+            let pending = work
+                .refresh
+                .borrow()
+                .snapshot()
+                .pending
+                .into_iter()
+                .find(|read| read.id == "light:2")
+                .unwrap();
+            assert_eq!(pending.ready_at, Duration::from_secs(3));
+            assert_eq!(read_count(), 1);
+            until(|| clock.deadlines.lock().unwrap().contains(&pending.ready_at)).await;
+            clock.advance(Duration::from_millis(2999));
+            assert_eq!(read_count(), 1);
+            rig.cloud
+                .lock()
+                .unwrap()
+                .raw_values
+                .insert(key.clone(), json!(true));
+            clock.advance(Duration::from_millis(1));
+            future::or(until(|| read_count() == 2), async {
+                async_io::Timer::after(Duration::from_secs(1)).await;
+                panic!("cloud retry was not woken at its deadline")
+            })
+            .await;
+            future::or(
+                until(|| {
+                    work.physical()
+                        .function("light:2")
+                        .unwrap()
+                        .snapshot()
+                        .power()
+                        == Some(Power::On)
+                }),
+                async {
+                    async_io::Timer::after(Duration::from_secs(2)).await;
+                    panic!("retried cloud reading did not settle");
+                },
+            )
+            .await;
+            assert!(
+                work.refresh
+                    .borrow()
+                    .property_problem("light:2", binding)
+                    .is_none()
+            );
+        },
+    ));
+}

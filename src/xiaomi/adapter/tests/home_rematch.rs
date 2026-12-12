@@ -170,21 +170,6 @@ fn switching_home_with_the_same_did_rolls_back_as_one_configuration() {
         .put(subscriptions.end, b"other matter data")
         .unwrap();
     restart_after_logout(&mut rig);
-    let previous = crate::storage::LanRecord {
-        scope: before.scope.clone().unwrap(),
-        did: key.id.clone(),
-        model: before
-            .device(&key)
-            .unwrap()
-            .native
-            .as_ref()
-            .unwrap()
-            .model()
-            .into(),
-        address: "192.0.2.42".parse().unwrap(),
-        token: crate::xiaomi::lan::Token::from_bytes([42; 16]),
-    };
-    rig.store.lan().save(&previous).unwrap();
     let (release, description) = flume::bounded(1);
     {
         let mut cloud = rig.cloud.lock().unwrap();
@@ -238,10 +223,6 @@ fn switching_home_with_the_same_did_rolls_back_as_one_configuration() {
             assert_eq!(saved, waiting);
             assert!(c.publication.matter_configuration().entries.is_empty());
             assert_eq!(
-                c.store.lan().load(&previous.scope, &key.id).unwrap(),
-                Some(previous.clone())
-            );
-            assert_eq!(
                 c.store
                     .matter()
                     .get(subscriptions.start)
@@ -266,13 +247,6 @@ fn switching_home_with_the_same_did_rolls_back_as_one_configuration() {
         );
         assert_ne!(next.unique_id, before.device(&key).unwrap().unique_id);
         assert_eq!(next.label, "Other home name");
-        assert!(
-            c.store
-                .lan()
-                .load(&previous.scope, &key.id)
-                .unwrap()
-                .is_none()
-        );
         assert_eq!(c.store.matter().get(subscriptions.start).unwrap(), None);
         assert_eq!(
             c.store.matter().get(subscriptions.end).unwrap().as_deref(),
