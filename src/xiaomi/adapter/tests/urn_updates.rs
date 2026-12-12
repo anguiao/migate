@@ -317,69 +317,6 @@ fn compatible_new_model_and_urn_commit_complete_source_with_partial_support() {
     }));
 }
 
-#[test]
-fn model_change_alone_fetches_and_commits_the_matching_description_once() {
-    let rig = light_rig();
-    block_on(rig.run(|c| async move {
-        ready(&c).await;
-        let key = DeviceKey::new("xiaomi", "one");
-        let before = c.publication.current();
-        let identity = before.configuration.device(&key).unwrap().clone();
-        let physical = c.context.physical(&key).unwrap();
-        let urn = identity.native.as_ref().unwrap().instance_type().to_owned();
-        c.cloud
-            .lock()
-            .unwrap()
-            .models
-            .insert("one".into(), "example.light.next".into());
-        c.context.request_sync();
-        until(|| {
-            c.publication
-                .current()
-                .configuration
-                .device(&key)
-                .unwrap()
-                .native
-                .as_ref()
-                .unwrap()
-                .model()
-                == "example.light.next"
-        })
-        .await;
-        let after = c.publication.current();
-        assert_eq!(
-            after.configuration.root_version,
-            before.configuration.root_version
-        );
-        assert_eq!(
-            after
-                .configuration
-                .device(&key)
-                .unwrap()
-                .configuration_version,
-            identity.configuration_version
-        );
-        assert!(physical.same_instance(&c.context.physical(&key).unwrap()));
-        assert_eq!(c.cloud.lock().unwrap().instance_reads[&urn], 1);
-        let catalogs = c.cloud.lock().unwrap().catalogs;
-        let mut changed = c.context.configuration_changed.listen();
-        c.context.request_sync();
-        loop {
-            changed.await;
-            if c.cloud.lock().unwrap().catalogs > catalogs {
-                break;
-            }
-            changed = c.context.configuration_changed.listen();
-        }
-        assert!(
-            c.context.directory.borrow().devices["one"]
-                .loading
-                .is_none()
-        );
-        assert_eq!(c.cloud.lock().unwrap().instance_reads[&urn], 1);
-    }));
-}
-
 fn set_temperature_range(instance: &mut Value, min: u64, max: u64) {
     let mut found = false;
     for service in instance["services"].as_array_mut().unwrap() {

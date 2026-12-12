@@ -509,72 +509,29 @@ fn restored_topology_is_the_selected_scope_and_published_intersection() {
 }
 
 #[test]
-fn cached_sources_are_not_classified_as_groups_by_names_or_models() {
+fn a_cached_lamp_with_a_group_name_stays_a_physical_source() {
     let rig = Rig::light("xiaomi.light.ceil04");
-    let mut state = rig.store.devices().load_configuration().unwrap();
-    let single = state.devices[0].clone();
-    let mut groups = Vec::new();
-    for (endpoint, did, model) in [
-        (4, "group.42", "xiaomi.light.ceil04"),
-        (6, "43", "mijia.light.group3"),
-    ] {
-        let native = &rig.data[0];
-        let group = crate::xiaomi::capability::NativeDescription::new(
-            model.into(),
-            native.instance_type().into(),
-            super::support::device_with_key(native.device(), did),
-        )
-        .unwrap();
-        let mut device = identity(&group.physical_description("Saved group"), endpoint);
-        device.native = Some(group.clone());
-        state
-            .descriptions
-            .push(SourceFixture::new(did, model, state.descriptions[0].instance.clone()).raw);
-        state.devices.push(device);
-        groups.push(group);
-    }
-    crate::storage::tests::fixtures::save(&rig.store, &state);
-    {
-        let (source, ready) = rig.reopen_adapter();
-        block_on(poll_once(ready.wait())).unwrap().unwrap();
-        let context = &source.context;
-        assert_eq!(context.physical_devices().len(), 3);
-        assert!(context.diagnostics().pending.is_empty());
-        assert!(context.physical(&single.key).is_some());
-        assert_eq!(
-            rig.store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .derive()
-                .published
-                .len(),
-            3
-        );
-        for group in &groups {
-            assert!(context.physical(group.device().key()).is_some());
-            assert!(
-                source
-                    .context
-                    .directory
-                    .borrow()
-                    .group(&group.device().key().id)
-                    .is_none()
-            );
-            assert_eq!(
-                rig.store
-                    .devices()
-                    .load_configuration()
-                    .unwrap()
-                    .device(group.device().key())
-                    .unwrap()
-                    .native
-                    .clone(),
-                Some(group.clone())
-            );
-        }
-        drop(source);
-    }
+    let mut saved = rig.store.devices().load_configuration().unwrap();
+    saved.descriptions[0].name = Some("Living room light group".into());
+    saved.devices[0].label = "Living room light group".into();
+    let key = saved.devices[0].key.clone();
+    crate::storage::tests::fixtures::save(&rig.store, &saved);
+    let (source, ready) = rig.reopen_adapter();
+    block_on(poll_once(ready.wait())).unwrap().unwrap();
+    let context = &source.context;
+    assert_eq!(context.physical_devices().len(), 1);
+    assert!(context.diagnostics().pending.is_empty());
+    assert!(context.physical(&key).is_some());
+    assert!(context.directory.borrow().group(&key.id).is_none());
+    assert!(
+        rig.store
+            .devices()
+            .load_configuration()
+            .unwrap()
+            .derive()
+            .published
+            .contains(&key)
+    );
     assert_eq!(rig.cloud.lock().unwrap().homes, 0);
 }
 

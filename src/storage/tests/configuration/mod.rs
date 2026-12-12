@@ -11,7 +11,6 @@ use crate::{
     device::{DeviceKey, FunctionKind, LightProfile},
     matter,
     storage::Store,
-    xiaomi::capability::parse_device_for_model,
 };
 use diesel::{connection::SimpleConnection, prelude::*, sql_query, sql_types::Text};
 use serde_json::{Value, json};

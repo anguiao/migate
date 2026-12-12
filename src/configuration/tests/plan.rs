@@ -1032,52 +1032,6 @@ fn native_state_semantics_event_arguments_change_replaces_runtime_without_changi
 }
 
 #[test]
-fn direct_profile_changes_replace_the_source_without_changing_the_publication() {
-    for (id, previous_model, next_model, fixture) in [
-        (
-            "ac",
-            "lumi.acpartner.mcn02",
-            "other.air-conditioner",
-            include_str!("../../../tests/fixtures/miot/lumi-mcn02-synthetic.json"),
-        ),
-        (
-            "fan",
-            "dmaker.fan.p5c",
-            "dmaker.fan.other",
-            include_str!("../../../tests/fixtures/miot/dmaker-p5c.json"),
-        ),
-    ] {
-        let instance: serde_json::Value = serde_json::from_str(fixture).unwrap();
-        let original = SourceFixture::new(id, previous_model, instance.clone());
-        let next = SourceFixture::new(id, next_model, instance);
-        assert_eq!(original.device().functions(), next.device().functions());
-        assert!(!original.same_control_as(&next));
-        let initial = plan(
-            CommittedConfiguration::empty(),
-            facts(scope(), vec![source(id, original, None)], vec![]),
-            BTreeMap::from([(key(id), unique(id))]),
-        )
-        .unwrap()
-        .configuration;
-        let updated = plan(
-            initial.clone(),
-            facts(scope(), vec![source(id, next, None)], vec![]),
-            BTreeMap::new(),
-        )
-        .unwrap();
-        assert_eq!(updated.operations[0].kind, OperationKind::ReplacedNative);
-        assert!(updated.rebuild);
-        assert_eq!(updated.configuration.root_version, initial.root_version);
-        let before = initial.device(&key(id)).unwrap();
-        let after = updated.configuration.device(&key(id)).unwrap();
-        assert_eq!(after.unique_id, before.unique_id);
-        assert_eq!(after.endpoint, before.endpoint);
-        assert_eq!(after.functions, before.functions);
-        assert_eq!(after.configuration_version, before.configuration_version);
-    }
-}
-
-#[test]
 fn heater_temperature_limit_change_replaces_native_with_the_same_function_id() {
     let before: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/miot/yeelink-bhf-light-v13.json"

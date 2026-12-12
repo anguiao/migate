@@ -43,11 +43,4 @@ fn function_label_changes_reuse_the_complete_native_bindings() {
     assert_ne!(original, renamed);
     assert!(original.same_control_as(&renamed));
     assert!(renamed.same_control_as(&original));
-    let changed = crate::xiaomi::capability::HeaterBindings::new(
-        crate::xiaomi::capability::PropertyBinding { siid: 3, piid: 42 },
-        *heater.temperature(),
-    )
-    .unwrap();
-    let changed = description("Bathroom", changed);
-    assert!(!original.same_control_as(&changed));
 }

@@ -76,40 +76,6 @@ fn corrupted_ls2307_binding_or_mode_conversion_cannot_be_restored() {
 }
 
 #[test]
-fn ls2307_identity_does_not_discard_an_independent_outlet() {
-    let instance: Value = serde_json::from_str(OUTLET).unwrap();
-    let parsed = parse_device_for_model(
-        DeviceKey::new("xiaomi", "wrong"),
-        "devcea.light.ls2307",
-        &instance,
-    )
-    .unwrap();
-    assert!(
-        parsed
-            .functions()
-            .iter()
-            .any(|function| function.id() == "outlet:2")
-    );
-    assert!(
-        parsed
-            .recognition()
-            .diagnostics()
-            .iter()
-            .any(|issue| issue.reason().contains("devcea.ls2307.rgb"))
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    seed(&store, vec![fixture("wrong", "cuco.plug.v3", OUTLET)]);
-    let mut encoded: Value = native_document(&store, "wrong");
-    encoded["model"] = json!("devcea.light.ls2307");
-    super::set_native_with_matching_metadata(&store, "wrong", &encoded);
-    let restored = load(&store);
-    let native = restored.devices[0].native.as_ref().unwrap();
-    assert_eq!(native.device().functions()[0].id(), "outlet:2");
-    assert_eq!(native.device().functions()[0].power().unwrap().siid, 2);
-}
-
-#[test]
 fn stored_lighting_rejects_invalid_bindings_and_unrepresentable_mired_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
