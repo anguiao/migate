@@ -1,98 +1,38 @@
-//! Publication of synthetic source capabilities through real configuration planning.
 use super::*;
 use crate::configuration::{
-    self, CommittedConfiguration, Plan, PlanInput, Scope, SourceDevice, SourceFacts,
+    CommittedConfiguration,
+    tests::support::{fixture, next, scope},
 };
-use crate::xiaomi::capability::RawDescription;
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
-
-fn instance(composite: bool) -> Value {
-    let light = |iid| {
-        json!({"iid": iid, "type": "urn:miot-spec-v2:service:light:00007802:example:1", "properties": [
-            {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read", "write", "notify"]}
-        ]})
-    };
-    let mut services = vec![
-        light(2),
-        json!({"iid": 8, "type": "urn:miot-spec-v2:service:battery:00007805:example:1", "properties": [
-            {"iid": 1, "type": "urn:miot-spec-v2:property:battery-level:00000014:example:1", "format": "uint8", "access": ["read", "notify"], "unit": "percentage", "value-range": [0, 100, 1]}
-        ]}),
-    ];
-    if composite {
-        services.push(json!({"iid": 3, "type": "urn:miot-spec-v2:service:fan:00007808:example:1", "properties": [
-            {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read", "write", "notify"]},
-            {"iid": 2, "type": "urn:miot-spec-v2:property:fan-level:00000016:example:1", "format": "uint8", "access": ["read", "write", "notify"], "value-range": [1, 3, 1]}
-        ]}));
-        services.push(light(4));
-    }
-    json!({"type": "urn:miot-spec-v2:device:air-conditioner:0000A004:example:1", "services": services})
-}
-
-fn plan(current: &CommittedConfiguration, value: Value) -> Plan {
-    let key = DeviceKey::new("xiaomi", "composite");
-    let description = RawDescription::new(
-        key.clone(),
-        "example.composite".into(),
-        Some("Composite".into()),
-        value["type"].as_str().unwrap().into(),
-        value,
-        None,
-    )
-    .unwrap()
-    .recognize(false)
-    .unwrap();
-    let derived = current.derive();
-    let facts = SourceFacts {
-        relay_modes: Default::default(),
-        scope: Some(Scope {
-            uid: "account".into(),
-            home_id: "home".into(),
-        }),
-        devices: vec![SourceDevice {
-            description,
-            fresh: true,
-        }],
-        relations: vec![],
-        split_devices: Vec::new(),
-    };
-    let new_identities = if current.device(&key).is_some() {
-        BTreeMap::new()
-    } else {
-        BTreeMap::from([(key, "0123456789abcdef0123456789abcdef".into())])
-    };
-    configuration::plan(
-        PlanInput {
-            current: std::rc::Rc::new(current.clone()),
-            current_derived: &derived,
-            facts,
-            new_identities,
-        },
-        |functions, battery| {
-            crate::matter::fixed_shape_with_battery(functions.iter().copied(), battery)
-        },
-    )
-    .unwrap()
-}
 
 #[test]
 fn composition_keeps_existing_endpoint_and_publishes_each_child_and_shared_battery() {
-    let first = plan(&CommittedConfiguration::empty(), instance(false)).configuration;
+    let sensor = fixture(
+        "composite",
+        "xiaomi.sensor_ht.new3pr",
+        include_str!("../../../tests/fixtures/miot/xiaomi-new3pr.json"),
+    );
+    let initial = sensor.previously_recognized(&["temperature:7:1001"], true);
+    let first = next(
+        &CommittedConfiguration::empty(),
+        scope("account", "home"),
+        vec![initial],
+    )
+    .configuration;
     let key = DeviceKey::new("xiaomi", "composite");
     let old = first.device(&key).unwrap();
     let old_parent = old.endpoint;
-    let old_light = old.functions[0].endpoint;
-    let next = plan(&first, instance(true));
+    let old_temperature = old.functions[0].endpoint;
+    let next = next(&first, scope("account", "home"), vec![sensor]);
     let saved = next.configuration.device(&key).unwrap();
     assert_eq!(saved.endpoint, old_parent);
     assert_eq!(
         saved
             .functions
             .iter()
-            .find(|f| f.id == "light:2")
+            .find(|f| f.id == "temperature:7:1001")
             .unwrap()
             .endpoint,
-        old_light
+        old_temperature
     );
     assert_eq!(saved.functions.len(), 3);
     let (physical, _receivers) = PhysicalDevice::new(next.derived.served[&key].description.clone());
@@ -107,13 +47,16 @@ fn composition_keeps_existing_endpoint_and_publishes_each_child_and_shared_batte
         let parent = node.endpoint(saved.endpoint).unwrap();
         assert!(parent.cluster(0x39).is_some());
         assert!(parent.cluster(0x2f).is_some());
-        assert!(parent.cluster(6).is_none());
-        assert!(parent.cluster(0x202).is_none());
-        for function in &saved.functions {
-            let child = node.endpoint(function.endpoint).unwrap();
-            assert!(child.cluster(6).is_some());
-            assert!(child.cluster(0x2f).is_none());
-            assert_eq!(child.cluster(0x202).is_some(), function.id == "fan:3");
+        for (id, cluster) in [
+            ("temperature:7:1001", 0x0402),
+            ("humidity:7:1002", 0x0405),
+            ("co2:8:1029", 0x040d),
+        ] {
+            assert!(parent.cluster(cluster).is_none());
+            let child = saved.functions.iter().find(|f| f.id == id).unwrap();
+            let endpoint = node.endpoint(child.endpoint).unwrap();
+            assert!(endpoint.cluster(cluster).is_some());
+            assert!(endpoint.cluster(0x2f).is_none());
         }
     });
 }

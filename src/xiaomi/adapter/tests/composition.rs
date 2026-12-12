@@ -1,387 +1,262 @@
-//! Synthetic multi-control inputs exercise real source routing and feedback.
+//! Independent commands and feedback from one fan light.
 use super::*;
 use crate::xiaomi::capability::PropertyBinding;
 
-fn instance() -> Value {
-    let light = |siid| {
-        json!({
-            "iid": siid, "type": "urn:miot-spec-v2:service:light:00007802:example:1",
-            "properties": [{"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read", "write", "notify"]}]
-        })
-    };
-    json!({"type": "urn:miot-spec-v2:device:air-conditioner:0000A004:example:1", "services": [
-        light(2),
-        {"iid": 3, "type": "urn:miot-spec-v2:service:fan:00007808:example:1", "properties": [
-            {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read", "write", "notify"]},
-            {"iid": 2, "type": "urn:miot-spec-v2:property:fan-level:00000016:example:1", "format": "uint8", "access": ["read", "write", "notify"], "value-range": [1, 3, 1]}
-        ]},
-        light(4)
-    ]})
+fn fan_light() -> Rig {
+    Rig::custom_lights(&[(
+        "one",
+        "leishi.light.fan01",
+        serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/miot/leishi-fan01.json"
+        ))
+        .unwrap(),
+    )])
+}
+
+fn fan_light_peer(power: bool) -> Rc<Peer> {
+    let peer = Rc::new(Peer::default());
+    for (siid, piid, value) in [
+        (2, 1, json!(power)),
+        (2, 2, json!(30)),
+        (2, 3, json!(4000)),
+        (3, 1, json!(true)),
+        (3, 2, json!(1)),
+    ] {
+        peer.value("one", PropertyBinding { siid, piid }, value);
+    }
+    peer
 }
 
 #[test]
 fn terminal_describes_optional_recognition_failure_separately_from_connectivity() {
-    let mut input = instance();
-    input["services"][1]["properties"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "iid": 3, "type": "urn:miot-spec-v2:property:horizontal-swing:00000017:example:1",
-            "format": "bool", "access": ["read", "write"]
-        }));
-    block_on(
-        Rig::custom_lights(&[("one", "example.composite", input)]).run(|c| async move {
-            c.announce();
-            let peer = Rc::new(Peer::default());
-            for (binding, value) in [
-                (PropertyBinding { siid: 2, piid: 1 }, json!(false)),
-                (PropertyBinding { siid: 3, piid: 1 }, json!(true)),
-                (PropertyBinding { siid: 3, piid: 2 }, json!(1)),
-                (PropertyBinding { siid: 4, piid: 1 }, json!(false)),
-            ] {
-                peer.value("one", binding, value);
+    block_on(Rig::light("yeelink.light.strip6").run(|c| async move {
+        c.announce();
+        let peer = Rc::new(Peer::default());
+        peer.value("one", PropertyBinding { siid: 2, piid: 1 }, json!(true));
+        peer.value("one", PropertyBinding { siid: 2, piid: 2 }, json!(50));
+        let control = &c;
+        c.peer(peer, |_peer| async move {
+            until(|| control.context.active_notification("one") == Some(PathKind::Local)).await;
+            let text = control
+                .terminal()
+                .handle_line("status one")
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                text.contains("Recognition issue light:2: RGB") && text.contains("range"),
+                "{text}"
+            );
+            assert!(!text.contains("Not connected light:2"), "{text}");
+            assert!(text.contains("Notification source: hub"), "{text}");
+        })
+        .await;
+    }));
+}
+
+#[test]
+fn fan_light_routes_commands_and_feedback_to_their_own_bindings() {
+    block_on(fan_light().run(|c| async move {
+        c.announce();
+        let control = &c;
+        c.peer(fan_light_peer(false), |peer| async move {
+            let light = function(&control.context, "one", "light:2");
+            let fan = function(&control.context, "one", "fan:3");
+            until(|| {
+                control.context.active_notification("one") == Some(PathKind::Local)
+                    && light.snapshot().power() == Some(Power::Off)
+                    && fan.snapshot().fan().unwrap().speed.value == Some(1)
+            })
+            .await;
+            let terminal = control.terminal();
+            for command in ["on one light:2", "off one fan:3"] {
+                assert!(
+                    terminal
+                        .handle_line(command)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .contains("command accepted")
+                );
             }
-            let control = &c;
-            c.peer(peer, |_peer| async move {
-                until(|| control.context.active_notification("one") == Some(PathKind::Local)).await;
-                let text = control
-                    .terminal()
-                    .handle_line("status one")
-                    .await
+            let writes = peer
+                .state
+                .borrow()
+                .seen
+                .iter()
+                .filter(|(op, _)| op == "rpcReq")
+                .map(|(_, value)| {
+                    let item = &value["rpc"]["params"][0];
+                    (
+                        item["siid"].clone(),
+                        item["piid"].clone(),
+                        item["value"].clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                writes,
+                [
+                    (json!(2), json!(1), json!(true)),
+                    (json!(3), json!(1), json!(false))
+                ]
+            );
+            peer.notify_value(
+                "one",
+                PropertyBinding { siid: 2, piid: 1 },
+                json!(true),
+                false,
+            );
+            peer.notify_value("one", PropertyBinding { siid: 3, piid: 2 }, json!(3), false);
+            until(|| {
+                light.snapshot().power() == Some(Power::On)
+                    && fan.snapshot().fan().unwrap().speed.value == Some(3)
+            })
+            .await;
+            let current = control.publication.current();
+            let saved = current
+                .configuration
+                .device(&DeviceKey::new("xiaomi", "one"))
+                .unwrap();
+            assert_eq!(saved.functions.len(), 2);
+            assert!(saved.functions.iter().all(|f| f.endpoint != saved.endpoint));
+            assert_eq!(current.derived.visible_functions(&saved.key).len(), 2);
+        })
+        .await;
+    }));
+}
+
+#[test]
+fn stopping_the_light_does_not_cancel_the_same_devices_queued_fan_command() {
+    block_on(fan_light().run(|c| async move {
+        c.announce();
+        let control = &c;
+        c.peer(fan_light_peer(true), |peer| async move {
+            let light = function(&control.context, "one", "light:2");
+            let fan = function(&control.context, "one", "fan:3");
+            until(|| {
+                light
+                    .snapshot()
+                    .lighting()
                     .unwrap()
-                    .unwrap();
-                assert!(
-                    text.contains("fan:3: additional; capabilities on/off, fan"),
-                    "{text}"
-                );
-                assert!(
-                    text.contains("Recognition issue fan:3: horizontal swing")
-                        && text.contains("notify"),
-                    "{text}"
-                );
-                assert!(!text.contains("Not connected fan:3"), "{text}");
-                assert!(text.contains("Notification source: hub"), "{text}");
+                    .brightness_percent
+                    .is_some()
+                    && fan.snapshot().power() == Some(Power::On)
             })
             .await;
-        }),
-    );
-}
-
-#[test]
-fn composite_controls_route_commands_and_feedback_to_their_own_bindings() {
-    block_on(
-        Rig::custom_lights(&[("one", "example.composite", instance())]).run(|c| async move {
-            c.announce();
-            let peer = Rc::new(Peer::default());
-            for (binding, value) in [
-                (PropertyBinding { siid: 2, piid: 1 }, json!(false)),
-                (PropertyBinding { siid: 3, piid: 1 }, json!(true)),
-                (PropertyBinding { siid: 3, piid: 2 }, json!(1)),
-                (PropertyBinding { siid: 4, piid: 1 }, json!(false)),
-            ] {
-                peer.value("one", binding, value);
-            }
-            let control = &c;
-            c.peer(peer, |peer| async move {
-                until(|| control.context.active_notification("one") == Some(PathKind::Local)).await;
-                let first = function(&control.context, "one", "light:2");
-                let fan = function(&control.context, "one", "fan:3");
-                let second = function(&control.context, "one", "light:4");
-                until(|| {
-                    first.snapshot().power().is_some()
-                        && fan.snapshot().fan().unwrap().speed.value.is_some()
-                        && second.snapshot().power().is_some()
-                })
-                .await;
-                let terminal = control.terminal();
-                for command in ["on one light:2", "off one fan:3", "on one light:4"] {
-                    assert!(
-                        terminal
-                            .handle_line(command)
-                            .await
-                            .unwrap()
-                            .unwrap()
-                            .contains("command accepted")
-                    );
-                }
-                until(|| {
-                    peer.state
-                        .borrow()
-                        .seen
-                        .iter()
-                        .filter(|(op, _)| op == "rpcReq")
-                        .count()
-                        >= 3
-                })
-                .await;
-                let writes = peer
-                    .state
-                    .borrow()
-                    .seen
-                    .iter()
-                    .filter(|(op, _)| op == "rpcReq")
-                    .flat_map(|(_, value)| {
-                        value["rpc"]["params"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .map(|item| {
-                                (
-                                    item["siid"].as_u64().unwrap(),
-                                    item["piid"].as_u64().unwrap(),
-                                    item["value"].clone(),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>();
-                assert!(writes.contains(&(2, 1, json!(true))), "{writes:?}");
-                assert!(writes.contains(&(3, 1, json!(false))), "{writes:?}");
-                assert!(writes.contains(&(4, 1, json!(true))), "{writes:?}");
-                peer.notify_value(
-                    "one",
-                    PropertyBinding { siid: 2, piid: 1 },
-                    json!(true),
+            peer.state.borrow_mut().hold_writes = true;
+            let first = light
+                .begin_light_action(
+                    crate::device::LightTarget::brightness(None, 80.0).unwrap(),
                     false,
-                );
-                peer.notify_value("one", PropertyBinding { siid: 3, piid: 2 }, json!(3), false);
-                peer.notify_value(
-                    "one",
-                    PropertyBinding { siid: 4, piid: 1 },
-                    json!(false),
-                    false,
-                );
-                until(|| {
-                    first.snapshot().power() == Some(crate::device::Power::On)
-                        && fan.snapshot().fan().unwrap().speed.value == Some(3)
-                        && second.snapshot().power() == Some(crate::device::Power::Off)
-                })
-                .await;
-                let current = control.publication.current();
-                let saved = current
-                    .configuration
-                    .device(&DeviceKey::new("xiaomi", "one"))
-                    .unwrap();
-                assert_eq!(saved.functions.len(), 3);
-                assert!(saved.functions.iter().all(|f| f.endpoint != saved.endpoint));
-                assert_eq!(current.derived.visible_functions(&saved.key).len(), 3);
-            })
+                )
+                .unwrap();
+            let brightness = PropertyBinding { siid: 2, piid: 2 };
+            until(|| peer.held_property_index("one", brightness).is_some()).await;
+            let second = fan
+                .begin_fan(crate::device::FanCommand::Power(false))
+                .unwrap();
+            light
+                .stop_light(crate::device::LightDimension::Brightness)
+                .unwrap();
+            assert_eq!(
+                first.ended().await.unwrap_err(),
+                crate::device::CommandError::Stopped
+            );
+            peer.release_property(
+                "one",
+                brightness,
+                json!({"result":[{"did":"one","siid":2,"piid":2,"code":0}]}),
+            )
             .await;
-        }),
-    );
+            peer.release_property(
+                "one",
+                PropertyBinding { siid: 3, piid: 1 },
+                accepted("one", 3, 0),
+            )
+            .await;
+            second.accepted().await.unwrap();
+        })
+        .await;
+    }));
 }
 
 #[test]
-fn stopping_one_light_does_not_cancel_another_lights_queued_action() {
-    let mut input = instance();
-    for service in input["services"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .filter(|service| service["iid"] == 2 || service["iid"] == 4)
-    {
-        service["properties"].as_array_mut().unwrap().push(json!({
-            "iid": 2, "type": "urn:miot-spec-v2:property:brightness:0000000D:example:1", "format": "uint8",
-            "access": ["read", "write", "notify"], "unit": "percentage", "value-range": [1, 100, 1]
-        }));
-    }
-    block_on(
-        Rig::custom_lights(&[("one", "example.composite", input)]).run(|c| async move {
-            c.announce();
-            let peer = Rc::new(Peer::default());
-            for (binding, value) in [
-                (PropertyBinding { siid: 2, piid: 1 }, json!(true)),
-                (PropertyBinding { siid: 2, piid: 2 }, json!(30)),
-                (PropertyBinding { siid: 3, piid: 1 }, json!(true)),
-                (PropertyBinding { siid: 3, piid: 2 }, json!(1)),
-                (PropertyBinding { siid: 4, piid: 1 }, json!(true)),
-                (PropertyBinding { siid: 4, piid: 2 }, json!(30)),
-            ] {
-                peer.value("one", binding, value);
-            }
-            let control = &c;
-            c.peer(peer, |peer| async move {
-                let first = function(&control.context, "one", "light:2");
-                let second = function(&control.context, "one", "light:4");
-                until(|| {
-                    first
-                        .snapshot()
-                        .lighting()
-                        .unwrap()
-                        .brightness_percent
-                        .is_some()
-                        && second
-                            .snapshot()
-                            .lighting()
-                            .unwrap()
-                            .brightness_percent
-                            .is_some()
-                })
-                .await;
-                peer.state.borrow_mut().hold_writes = true;
-                let first_action = first
-                    .begin_light_action(
-                        crate::device::LightTarget::brightness(None, 80.0).unwrap(),
-                        false,
-                    )
-                    .unwrap();
-                until(|| {
-                    peer.state.borrow().held.iter().any(|(publish, _)| {
-                        decode_mips(&publish.payload).unwrap().payload["rpc"]["params"][0]["siid"]
-                            == 2
-                    })
-                })
-                .await;
-                let second_action = second
-                    .begin_light_action(
-                        crate::device::LightTarget::brightness(None, 60.0).unwrap(),
-                        false,
-                    )
-                    .unwrap();
-                first
-                    .stop_light(crate::device::LightDimension::Brightness)
-                    .unwrap();
-                assert_eq!(
-                    first_action.ended().await.unwrap_err(),
-                    crate::device::CommandError::Stopped
-                );
-                let release =
-                    |siid| json!({"result": [{"did": "one", "siid": siid, "piid": 2, "code": 0}]});
-                peer.release_property("one", PropertyBinding { siid: 2, piid: 2 }, release(2))
-                    .await;
-                peer.release_property("one", PropertyBinding { siid: 4, piid: 2 }, release(4))
-                    .await;
-                second_action.accepted().await.unwrap();
+fn a_fan_light_can_be_renamed_without_rebuilding_source_or_matter() {
+    block_on(fan_light().run(|c| async move {
+        c.announce();
+        let peer = fan_light_peer(false);
+        let control = &c;
+        c.peer(peer, |peer| async move {
+            until(|| {
+                let directory = control.context.directory.borrow();
+                let work = directory.devices["one"].work.as_ref().unwrap();
+                work.function_observer("light:2").is_some()
+                    && work.function_observer("fan:3").is_some()
             })
             .await;
-        }),
-    );
-}
-
-#[test]
-fn core_metadata_can_change_without_rebuilding_source_or_matter() {
-    let input = instance();
-    block_on(
-        Rig::custom_lights(&[("one", "example.composite", input.clone())]).run(|c| async move {
-            c.announce();
-            let peer = Rc::new(Peer::default());
-            for (binding, value) in [
-                (PropertyBinding { siid: 2, piid: 1 }, json!(false)),
-                (PropertyBinding { siid: 3, piid: 1 }, json!(true)),
-                (PropertyBinding { siid: 3, piid: 2 }, json!(1)),
-                (PropertyBinding { siid: 4, piid: 1 }, json!(false)),
-            ] {
-                peer.value("one", binding, value);
-            }
-            let control = &c;
-            c.peer(peer, |peer| async move {
-                until(|| {
-                    peer.count("subscribe", "one", 2) == 1
-                        && peer.count("subscribe", "one", 3) == 2
-                        && peer.count("subscribe", "one", 4) == 1
-                })
-                .await;
-                let key = DeviceKey::new("xiaomi", "one");
-                let physical = control.context.physical(&key).unwrap();
-                let before = control.publication.current();
-                let old = before.configuration.device(&key).unwrap().clone();
-                assert!(
-                    old.native
-                        .as_ref()
-                        .unwrap()
-                        .device()
-                        .recognition()
-                        .core()
-                        .is_empty()
-                );
-                let subscriptions = peer
-                    .state
+            let key = DeviceKey::new("xiaomi", "one");
+            let physical = control.context.physical(&key).unwrap();
+            let before = control.publication.current();
+            let old = before.configuration.device(&key).unwrap().clone();
+            let subscriptions = peer
+                .state
+                .borrow()
+                .seen
+                .iter()
+                .filter(|(op, _)| op == "subscribe")
+                .count();
+            control
+                .cloud
+                .lock()
+                .unwrap()
+                .names
+                .insert("one".into(), "Bedroom fan light".into());
+            control.context.request_sync();
+            until(|| {
+                control.publication.current().configuration.descriptions[0]
+                    .name
+                    .as_deref()
+                    == Some("Bedroom fan light")
+            })
+            .await;
+            let current = control.publication.current();
+            let new = current.configuration.device(&key).unwrap();
+            assert!(physical.same_instance(&control.context.physical(&key).unwrap()));
+            assert_eq!(new.functions, old.functions);
+            assert_eq!(new.configuration_version, old.configuration_version);
+            assert_eq!(
+                current.configuration.root_version,
+                before.configuration.root_version
+            );
+            assert_eq!(
+                new.native.as_ref().unwrap().device().recognition().core(),
+                ["light:2"]
+            );
+            assert_eq!(
+                peer.state
                     .borrow()
                     .seen
                     .iter()
                     .filter(|(op, _)| op == "subscribe")
-                    .count();
-                let mut updated = input;
-                updated["type"] = json!("urn:miot-spec-v2:device:light:0000A001:example:1");
-                {
-                    let mut cloud = control.cloud.lock().unwrap();
-                    let urn = updated["type"].as_str().unwrap().to_owned();
-                    cloud.instance_types.insert("one".into(), urn.clone());
-                    cloud.catalog_instances.insert(urn, updated);
-                }
-                control.context.request_sync();
-                until(|| {
-                    control
-                        .publication
-                        .current()
-                        .configuration
-                        .device(&key)
-                        .unwrap()
-                        .native
-                        .as_ref()
-                        .unwrap()
-                        .device()
-                        .recognition()
-                        .category()
-                        == "light"
-                })
-                .await;
-                let current = control.publication.current();
-                let new = current.configuration.device(&key).unwrap();
-                assert!(physical.same_instance(&control.context.physical(&key).unwrap()));
-                assert_eq!(new.functions, old.functions);
-                assert_eq!(new.configuration_version, old.configuration_version);
-                assert_eq!(
-                    current.configuration.root_version,
-                    before.configuration.root_version
-                );
-                assert_eq!(
-                    new.native.as_ref().unwrap().device().recognition().core(),
-                    ["light:2", "light:4"]
-                );
-                assert_eq!(
-                    peer.state
-                        .borrow()
-                        .seen
-                        .iter()
-                        .filter(|(op, _)| op == "subscribe")
-                        .count(),
-                    subscriptions
-                );
-            })
-            .await;
-        }),
-    );
+                    .count(),
+                subscriptions
+            );
+        })
+        .await;
+    }));
 }
 
 #[test]
 fn another_functions_ready_notification_does_not_suppress_fan_feedback() {
     use crate::device::FanCommand;
-    let mut description = instance();
-    let mut second_fan = description["services"][1].clone();
-    second_fan["iid"] = json!(5);
-    description["services"]
-        .as_array_mut()
-        .unwrap()
-        .push(second_fan);
-    let rig = Rig::custom_lights(&[("one", "example.composite", description)]);
-    block_on(rig.run(|c| async move {
+    block_on(fan_light().run(|c| async move {
         c.announce();
-        let peer = Rc::new(Peer::default());
-        for (binding, value) in [
-            (PropertyBinding { siid: 2, piid: 1 }, json!(false)),
-            (PropertyBinding { siid: 3, piid: 1 }, json!(true)),
-            (PropertyBinding { siid: 3, piid: 2 }, json!(1)),
-            (PropertyBinding { siid: 4, piid: 1 }, json!(false)),
-            (PropertyBinding { siid: 5, piid: 1 }, json!(true)),
-            (PropertyBinding { siid: 5, piid: 2 }, json!(1)),
-        ] {
-            peer.value("one", binding, value);
-        }
+        let peer = fan_light_peer(false);
         peer.state
             .borrow_mut()
             .sub_reject
-            .insert(("one".into(), 5, 2));
+            .insert(("one".into(), 3, 2));
         let control = &c;
         c.peer(peer, |peer| async move {
             until(|| {
@@ -396,26 +271,26 @@ fn another_functions_ready_notification_does_not_suppress_fan_feedback() {
                 .unwrap();
             until(|| {
                 control.context.active_notification("one") == Some(PathKind::Local)
-                    && work.function_observer("fan:3").is_some()
-                    && work.function_subscription_problem("fan:5").is_some()
+                    && work.function_observer("light:2").is_some()
+                    && work.function_subscription_problem("fan:3").is_some()
                     && [
-                        PropertyBinding { siid: 5, piid: 1 },
-                        PropertyBinding { siid: 5, piid: 2 },
+                        PropertyBinding { siid: 3, piid: 1 },
+                        PropertyBinding { siid: 3, piid: 2 },
                     ]
                     .iter()
-                    .all(|binding| !work.refresh.borrow().contains("fan:5", *binding))
+                    .all(|binding| !work.refresh.borrow().contains("fan:3", *binding))
             })
             .await;
-            assert!(work.function_observer("fan:5").is_none());
-            let before = peer.count("get", "one", 5);
-            function(&control.context, "one", "fan:5")
+            assert!(work.function_observer("fan:3").is_none());
+            let before = peer.count("get", "one", 3);
+            function(&control.context, "one", "fan:3")
                 .begin_fan(FanCommand::Power(false))
                 .unwrap()
                 .accepted()
                 .await
                 .unwrap();
-            until(|| peer.count("get", "one", 5) == before + 2).await;
-            assert_eq!(peer.count("get", "one", 5), before + 2);
+            until(|| peer.count("get", "one", 3) == before + 2).await;
+            assert_eq!(peer.count("get", "one", 3), before + 2);
         })
         .await;
     }));
