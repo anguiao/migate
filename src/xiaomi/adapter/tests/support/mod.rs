@@ -174,18 +174,8 @@ pub(super) fn sensor_native(did: &str) -> SourceFixture {
     )
 }
 
-pub(super) fn sensor_native_without_battery(did: &str) -> SourceFixture {
-    let mut instance = sensor_native(did).raw.instance;
-    instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|service| {
-            !service["type"]
-                .as_str()
-                .unwrap()
-                .contains(":service:battery:")
-        });
-    SourceFixture::new(did, "miaomiaoce.sensor_ht.t6", instance)
+pub(super) fn sensor_before_battery_support(did: &str) -> SourceFixture {
+    sensor_native(did).previously_recognized(&["temperature:3:1001", "humidity:3:1008"], false)
 }
 
 pub(super) fn cached(_uid: &str, did: &str, multi: bool) -> SourceFixture {
@@ -500,19 +490,6 @@ pub(super) fn accepted(did: &str, siid: u32, code: i32) -> Value {
     json!({"result":[{"did":did,"siid":siid,"piid":1,"code":code}]})
 }
 
-/// Rebuild a valid native description around an explicit function list.
-pub(super) fn device_with_functions(
-    device: &crate::xiaomi::capability::ParsedDevice,
-    functions: Vec<crate::xiaomi::capability::ParsedFunction>,
-) -> crate::xiaomi::capability::ParsedDevice {
-    crate::xiaomi::capability::ParsedDevice::new(
-        device.key().clone(),
-        functions,
-        device.refresh_trigger(),
-    )
-    .unwrap()
-}
-
 pub(super) fn device_with_key(
     device: &crate::xiaomi::capability::ParsedDevice,
     id: &str,
@@ -525,7 +502,6 @@ pub(super) fn device_with_key(
     .unwrap()
 }
 
-/// Rebuild a light description with a different native temperature grid.
 /// Test shorthand for source-boundary observations without a supplied update
 /// time. Production callers always use the explicit `_at` APIs.
 pub(super) trait DeviceWorkTestExt {

@@ -111,22 +111,17 @@ fn failed_recognition_retains_one_source_without_blocking_updates_or_removal() {
         problem.contains(RECOGNITION_FAILURE) && problem.contains("new description read failed"),
         "{problem}"
     );
-    let mut changed = SourceFixture::committed(&before, "two");
-    let mut extra = changed.raw.instance["services"][1].clone();
-    extra["iid"] = json!(42);
-    changed.raw.instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .push(extra);
-    let candidate = changed.raw.recognize(false).unwrap();
     context
         .directory
         .borrow_mut()
         .devices
         .get_mut("two")
         .unwrap()
-        .latest_description = Some(candidate);
-
+        .latest_description
+        .as_mut()
+        .unwrap()
+        .raw
+        .name = Some("Desk outlet".into());
     let plan = app.plan().unwrap().unwrap();
     assert_eq!(
         plan.configuration.device(&retained.raw.key),
@@ -134,11 +129,13 @@ fn failed_recognition_retains_one_source_without_blocking_updates_or_removal() {
     );
     assert_eq!(
         plan.configuration
-            .device(&DeviceKey::new("xiaomi", "two"))
+            .descriptions
+            .iter()
+            .find(|raw| raw.key.id == "two")
             .unwrap()
-            .functions
-            .len(),
-        2
+            .name
+            .as_deref(),
+        Some("Desk outlet")
     );
     app.apply(app.prepare(plan)).unwrap();
     let after = rig.store.devices().load_configuration().unwrap();
@@ -312,14 +309,9 @@ fn a_new_description_resolves_the_retained_recognition_failure() {
 
 #[test]
 fn startup_reparses_cached_source_before_committing_new_capabilities() {
-    let rig = Rig::sensor_without_battery("sensor");
+    let rig = Rig::sensor_before_battery_support("sensor");
     let key = DeviceKey::new("xiaomi", "sensor");
-    let mut before = rig.store.devices().load_configuration().unwrap();
-    before.descriptions[0].instance = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/miaomiaoce-t6.json"
-    ))
-    .unwrap();
-    crate::storage::tests::fixtures::save(&rig.store, &before);
+    let before = rig.store.devices().load_configuration().unwrap();
     let (restored, _) = rig.reopen_adapter();
     let identity = before.device(&key).unwrap();
     assert!(
@@ -382,7 +374,7 @@ fn failed_startup_recomputation_keeps_committed_native_and_the_prior_removal() {
         .iter_mut()
         .find(|device| device.key == key)
         .unwrap()
-        .native = Some(sensor_native_without_battery("sensor").native);
+        .native = Some(sensor_before_battery_support("sensor").native);
     crate::storage::tests::fixtures::save(&rig.store, &before);
     {
         let (source, _) = rig.reopen_adapter();

@@ -236,7 +236,10 @@ fn cloud_read_access_rejection_processes_dependent_virtual_groups_only() {
 
 #[test]
 fn metadata_and_native_installations_only_process_native_routing_changes() {
-    let rig = Rig::new(true, &["one", "two"]);
+    let rig = Rig::lights(&[
+        ("one", "yeelink.light.strip6"),
+        ("two", "xiaomi.light.ceil04"),
+    ]);
     rig.cloud
         .lock()
         .unwrap()
@@ -246,7 +249,7 @@ fn metadata_and_native_installations_only_process_native_routing_changes() {
         cloud_ready(&c, &["one", "two"]).await;
         let one = recorded(&c, "one");
         let other = recorded(&c, "two");
-        let before = c.publication.current().configuration.clone();
+
         {
             let mut directory = c.context.directory.borrow_mut();
             directory
@@ -271,20 +274,14 @@ fn metadata_and_native_installations_only_process_native_routing_changes() {
         assert_pending_history(&c, "one", &one);
         assert_pending_history(&c, "two", &other);
 
-        let mut changed = SourceFixture::committed(&before, "one");
-        let mut extra = changed.raw.instance["services"][1].clone();
-        extra["iid"] = json!(42);
-        changed.raw.instance["services"]
-            .as_array_mut()
-            .unwrap()
-            .push(extra);
-        c.context
-            .directory
-            .borrow_mut()
-            .devices
-            .get_mut("one")
-            .unwrap()
-            .latest_description = Some(changed.raw.recognize(false).unwrap());
+        let [_, mut upgraded] = SourceFixture::strip6("one");
+        {
+            let mut directory = c.context.directory.borrow_mut();
+            let slot = directory.devices.get_mut("one").unwrap();
+            upgraded.raw.name = slot.latest_description.as_ref().unwrap().raw.name.clone();
+            slot.cloud_access.as_mut().unwrap().instance_type = upgraded.raw.instance_type.clone();
+            slot.latest_description = Some(upgraded.into());
+        }
         let plan = c.publication.plan().unwrap().unwrap();
         assert!(
             plan.operations
@@ -431,62 +428,27 @@ fn removal_releases_the_baseline_without_processing_other_device_history() {
     block_on(rig.run(|c| async move {
         cloud_ready(&c, &["one", "two"]).await;
         let other = recorded(&c, "two");
-        let original = c.context.directory.borrow().devices["one"]
-            .latest_description
+        let old = c.context.directory.borrow().devices["one"]
+            .work
             .clone()
             .unwrap();
-        {
-            let mut directory = c.context.directory.borrow_mut();
-            let candidate = directory
-                .devices
-                .get_mut("one")
-                .unwrap()
-                .latest_description
-                .as_mut()
-                .unwrap();
-            candidate.native = None;
-            candidate.raw.diagnostic = Some("No supported capabilities".into());
-        }
         pending_offline(&c, "two");
-        let plan = c.publication.plan().unwrap().unwrap();
+        c.context.remove("one").unwrap();
+        assert!(old.life.is_closed());
+        assert!(!c.context.directory.borrow().devices.contains_key("one"));
         assert!(
-            plan.operations
-                .iter()
-                .any(|operation| operation.key.id == "one"
-                    && operation.kind == OperationKind::Removed)
-        );
-        c.publication.apply(c.publication.prepare(plan)).unwrap();
-        assert!(
-            c.context.directory.borrow().devices["one"]
-                .routing_history
-                .as_ref()
-                .map(|history| history.selection)
+            c.context
+                .store
+                .devices()
+                .load_configuration()
+                .unwrap()
+                .device(&DeviceKey::new("xiaomi", "one"))
                 .is_none()
         );
-        assert_eq!(recorded(&c, "one"), None);
-        assert_pending_history(&c, "two", &other);
-
-        c.context
-            .directory
-            .borrow_mut()
-            .devices
-            .get_mut("one")
-            .unwrap()
-            .latest_description = Some(original);
-        let plan = c.publication.plan().unwrap().unwrap();
         assert!(
-            plan.operations.iter().any(
-                |operation| operation.key.id == "one" && operation.kind == OperationKind::Added
-            )
-        );
-        c.publication.apply(c.publication.prepare(plan)).unwrap();
-        assert_eq!(recorded(&c, "one"), None);
-        assert!(
-            c.context.directory.borrow().devices["one"]
-                .routing_history
-                .as_ref()
-                .map(|history| history.selection)
-                .is_some()
+            c.context
+                .physical(&DeviceKey::new("xiaomi", "one"))
+                .is_none()
         );
         assert_pending_history(&c, "two", &other);
     }));

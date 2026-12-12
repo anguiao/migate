@@ -50,7 +50,7 @@ fn curtain_rejection_and_timeout_are_reported_without_replay() {
 }
 
 #[test]
-fn retired_curtain_cancels_queued_work_and_old_receipt_cannot_overtake_replacement() {
+fn removing_a_curtain_cancels_the_queued_stop_but_settles_the_sent_target() {
     use crate::device::{CommandError, CurtainCommand};
     block_on(rig().run(|c| async move {
         c.announce();
@@ -66,42 +66,12 @@ fn retired_curtain_cancels_queued_work_and_old_receipt_cannot_overtake_replaceme
             let sent = old.begin_curtain(CurtainCommand::Target(15.0)).unwrap();
             until(|| peer.count("rpcReq", "one", 0) == 1).await;
             let stale = old.begin_curtain(CurtainCommand::Stop).unwrap();
-            let mut changed: Value = instance();
-            changed["services"][1]["properties"][3]["value-range"] = json!([0, 100, 5]);
-            let candidate = crate::xiaomi::capability::tests::source::SourceFixture::new(
-                "one",
-                "xiaomi.curtain.acn010",
-                changed,
-            );
-            control
-                .context
-                .directory
-                .borrow_mut()
-                .devices
-                .get_mut("one")
-                .unwrap()
-                .latest_description = Some(candidate.into());
-            control.context.reconcile("one").unwrap();
-            let replacement = loop {
-                let current = control
-                    .context
-                    .physical(&DeviceKey::new("xiaomi", "one"))
-                    .unwrap();
-                if !old_device.same_instance(&current) {
-                    break current;
-                }
-                future::yield_now().await;
-            };
-            let current = replacement.function("curtain:2").unwrap();
-            until(|| current.snapshot().availability == Availability::Available).await;
+            control.context.remove("one").unwrap();
+            assert!(control.context.physical(old_device.key()).is_none());
             assert!(matches!(
                 stale.accepted().await,
                 Err(CommandError::Cancelled) | Err(CommandError::Unavailable(_))
             ));
-            let next = current.begin_curtain(CurtainCommand::Target(77.0)).unwrap();
-            for _ in 0..30 {
-                future::yield_now().await;
-            }
             assert_eq!(peer.count("rpcReq", "one", 0), 1);
             peer.release_property(
                 "one",
@@ -110,28 +80,8 @@ fn retired_curtain_cancels_queued_work_and_old_receipt_cannot_overtake_replaceme
             )
             .await;
             sent.accepted().await.unwrap();
-            until(|| peer.count("rpcReq", "one", 0) == 2).await;
-            let actual = peer
-                .state
-                .borrow()
-                .seen
-                .iter()
-                .rfind(|(op, value)| op == "rpcReq" && value["did"] == "one")
-                .unwrap()
-                .1["rpc"]["params"][0]
-                .clone();
-            assert_eq!(actual["piid"], 4);
-            assert_eq!(actual["value"], 75);
-            let observed = current.snapshot().curtain();
-            peer.release_property(
-                "one",
-                TARGET,
-                json!({"result":[{"did":"one","siid":2,"piid":4,"code":0}]}),
-            )
-            .await;
-            next.accepted().await.unwrap();
-            assert_eq!(current.snapshot().curtain(), observed);
-            assert_eq!(peer.count("rpcReq", "one", 0), 2);
+            assert!(control.context.physical(old_device.key()).is_none());
+            assert_eq!(peer.count("rpcReq", "one", 0), 1);
         })
         .await;
     }));

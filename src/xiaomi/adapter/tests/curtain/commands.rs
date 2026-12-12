@@ -3,9 +3,7 @@ use super::*;
 #[test]
 fn curtain_local_commands_write_one_quantized_property_without_refresh() {
     use crate::device::CurtainCommand;
-    let mut description: Value = instance();
-    description["services"][1]["properties"][3]["value-range"] = json!([0, 100, 5]);
-    let rig = Rig::custom_lights(&[("one", "xiaomi.curtain.acn010", description)]);
+    let rig = rig();
     block_on(rig.run(|c| async move {
         c.announce();
         let control = &c;
@@ -33,7 +31,7 @@ fn curtain_local_commands_write_one_quantized_property_without_refresh() {
             for line in ["list", "status one"] {
                 let output = terminal(control, line).await;
                 assert!(
-                    output.contains("target 27.4%; properties 2.4=25; actual path hub; accepted."),
+                    output.contains("target 27.4%; properties 2.4=27; actual path hub; accepted."),
                     "{output}"
                 );
             }
@@ -73,7 +71,7 @@ fn curtain_local_commands_write_one_quantized_property_without_refresh() {
                 vec![
                     (json!(2), json!(4), json!(100)),
                     (json!(2), json!(4), json!(0)),
-                    (json!(2), json!(4), json!(25)),
+                    (json!(2), json!(4), json!(27)),
                     (json!(2), json!(1), json!(2))
                 ]
             );

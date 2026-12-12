@@ -234,14 +234,14 @@ impl Rig {
     }
 
     /// A restored sensor whose stored native facts have no battery capability.
-    pub(in super::super) fn sensor_without_battery(did: &str) -> Self {
+    pub(in super::super) fn sensor_before_battery_support(did: &str) -> Self {
         Self::build_with(
             true,
             &[did],
             None,
             None,
             &[],
-            &[(did, super::sensor_native_without_battery(did))],
+            &[(did, super::sensor_before_battery_support(did))],
         )
     }
 
