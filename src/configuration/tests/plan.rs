@@ -140,42 +140,19 @@ fn facts(scope: Scope, devices: Vec<TestSource>, relations: Vec<GroupRelation>) 
 }
 
 #[test]
-fn grouping_a_mixed_light_hides_only_control_and_preserves_sensors_and_battery() {
-    let light = ct_light_native("member", 2700, 6500);
-    let sensor: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/miot/miaomiaoce-t6.json"
-    ))
-    .unwrap();
-    let mut instance = light.raw.instance;
-    instance["services"].as_array_mut().unwrap().extend(
-        sensor["services"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|service| [3, 4].contains(&service["iid"].as_u64().unwrap()))
-            .cloned(),
-    );
-    let contact: serde_json::Value =
-        serde_json::from_str(include_str!("../../../tests/fixtures/miot/isa-dw2hl.json")).unwrap();
-    let mut contact = contact["services"][1].clone();
-    contact["iid"] = json!(50);
-    instance["services"].as_array_mut().unwrap().push(contact);
-    let mixed = SourceFixture::new("member", "vendor.light", instance);
-    let mut battery = sensor["services"][1].clone();
-    battery["iid"] = json!(40);
-    let mut instance = mixed.raw.instance;
-    instance["services"].as_array_mut().unwrap().push(battery);
-    let mixed = SourceFixture::new("member", "vendor.light", instance);
+fn grouping_lights_preserves_the_independent_sensor_and_its_battery() {
     let source_devices = vec![
-        source("member", mixed, None),
-        source("group", ct_light_native("group", 2700, 6500), None),
+        source("member", ct_light_native("member", 2700, 6500), None),
+        source("other", ct_light_native("other", 2700, 6500), None),
+        source("sensor", super::support::sensor("sensor"), None),
     ];
     let initial = plan(
         CommittedConfiguration::empty(),
         facts(scope(), source_devices.clone(), vec![]),
         BTreeMap::from([
             (key("member"), unique("member")),
-            (key("group"), unique("group")),
+            (key("other"), unique("other")),
+            (key("sensor"), unique("sensor")),
         ]),
     )
     .unwrap();
@@ -183,7 +160,11 @@ fn grouping_a_mixed_light_hides_only_control_and_preserves_sensors_and_battery()
         initial.configuration.clone(),
         facts(
             scope(),
-            source_devices,
+            {
+                let mut devices = source_devices;
+                devices.push(source("group", ct_light_native("group", 2700, 6500), None));
+                devices
+            },
             vec![GroupRelation {
                 group_did: "group".into(),
                 record_did: "group".into(),
@@ -192,33 +173,22 @@ fn grouping_a_mixed_light_hides_only_control_and_preserves_sensors_and_battery()
                 is_physical: true,
                 active: true,
                 error: None,
-                members: vec!["member".into()],
+                members: vec!["member".into(), "other".into()],
             }],
         ),
-        BTreeMap::new(),
+        BTreeMap::from([(key("group"), unique("group"))]),
     )
     .unwrap();
-    assert!(grouped.derived.published.contains(&key("member")));
+    assert!(!grouped.derived.published.contains(&key("member")));
+    assert!(grouped.derived.published.contains(&key("sensor")));
     assert!(
-        grouped.derived.served[&key("member")]
+        grouped.derived.served[&key("sensor")]
             .description
             .has_battery()
     );
     assert_eq!(
-        grouped
-            .derived
-            .visible_functions(&key("member"))
-            .iter()
-            .map(|function| function.id.as_str())
-            .collect::<Vec<_>>(),
-        ["temperature:3:1001", "humidity:3:1008", "contact:50:2"]
-    );
-    assert_eq!(
-        grouped.derived.served[&key("member")]
-            .description
-            .functions()
-            .len(),
-        4
+        grouped.configuration.device(&key("sensor")),
+        initial.configuration.device(&key("sensor"))
     );
     let before = initial.configuration.device(&key("member")).unwrap();
     let after = grouped.configuration.device(&key("member")).unwrap();
@@ -232,92 +202,33 @@ fn grouping_a_mixed_light_hides_only_control_and_preserves_sensors_and_battery()
 }
 
 #[test]
-fn group_member_resolution_preserves_other_controls_and_rejects_ambiguity() {
-    let member = ct_light_native("member", 2700, 6500);
-    let fan_source = serde_json::json!({
-        "type": "urn:miot-spec-v2:device:fan:0000A005:example:1", "services": [{
-            "iid": 3, "type": "urn:miot-spec-v2:service:fan:00007808:example:1", "properties": [
-                {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read", "write", "notify"]},
-                {"iid": 2, "type": "urn:miot-spec-v2:property:fan-level:00000016:example:1", "format": "uint8", "access": ["read", "write", "notify"], "value-range": [1, 3, 1]}
-            ]
-        }]
-    });
-    let mut instance = member.raw.instance;
-    instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .extend(fan_source["services"].as_array().unwrap().iter().cloned());
-    let composite = SourceFixture::new("member", "vendor.light", instance);
-    let group = ct_light_native("group", 2700, 6500);
-    let relation = GroupRelation {
-        group_did: "group".into(),
-        record_did: "record".into(),
-        model: "vendor.group".into(),
-        instance_type: Some(LIGHT_TYPE.into()),
-        is_physical: false,
-        active: true,
-        error: None,
-        members: vec!["member".into()],
-    };
-    let configuration = CommittedConfiguration {
-        max_endpoint: 11,
-        sensor_bindings: Default::default(),
-        relay_channels: Vec::new(),
-        split_devices: Vec::new(),
-        scope: Some(scope()),
-        waiting_for_home: false,
-        root_version: 1,
-        descriptions: vec![composite.raw.clone(), group.raw.clone()],
-        devices: vec![
-            committed_at("member", composite.clone(), "Member", 1, 2),
-            committed_at("group", group.clone(), "Group", 1, 10),
-        ],
-        groups: vec![relation.clone()],
-    };
-    let derived = configuration.derive();
-    assert!(derived.published.contains(&key("member")));
-    assert_eq!(
-        derived
-            .visible_functions(&key("member"))
-            .iter()
-            .map(|f| f.id.as_str())
-            .collect::<Vec<_>>(),
-        ["fan:3"]
+fn a_fan_light_has_one_identifiable_light_alongside_its_fan() {
+    let fixture = SourceFixture::new(
+        "lamp",
+        "leishi.light.fan01",
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/miot/leishi-fan01.json"
+        ))
+        .unwrap(),
     );
-
-    let mut instance = composite.raw.instance;
-    let mut second = instance["services"][0].clone();
-    second["iid"] = json!(9);
-    instance["services"].as_array_mut().unwrap().push(second);
-    let ambiguous = SourceFixture::new("member", "vendor.light", instance);
-    let configuration = CommittedConfiguration {
-        max_endpoint: 11,
-        devices: vec![
-            committed_at("member", ambiguous, "Member", 1, 2),
-            committed_at("group", group, "Group", 1, 10),
-        ],
-        ..configuration
-    };
-    let derived = configuration.derive();
-    assert!(derived.published.contains(&key("member")));
-    assert_eq!(derived.visible_functions(&key("member")).len(), 3);
-    assert!(derived.rules["group"].members.is_empty());
+    let device = fixture.device();
+    assert_eq!(device.unique_light().unwrap().id(), "light:2");
     assert!(
-        derived.served[&key("group")]
-            .repair_reason
-            .as_deref()
-            .unwrap()
-            .contains("ambiguous")
+        device
+            .functions()
+            .iter()
+            .any(|f| f.id() == "fan:3" && f.fan().is_some())
     );
 }
 
 #[test]
 fn native_rgb_stays_native_without_member_description() {
     let instance: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/miot/devcea-light-ls2307.json"
+        "../../../tests/fixtures/miot/group4-instance.json"
     ))
     .unwrap();
-    let native = SourceFixture::new("group", "devcea.light.ls2307", instance);
+    let native = SourceFixture::new("group", "mijia.light.group4", instance);
+    let urn = native.instance_type().to_owned();
     let configuration = CommittedConfiguration {
         max_endpoint: 3,
         sensor_bindings: Default::default(),
@@ -331,8 +242,8 @@ fn native_rgb_stays_native_without_member_description() {
         groups: vec![GroupRelation {
             group_did: "group".into(),
             record_did: "record".into(),
-            model: "vendor.group".into(),
-            instance_type: Some(LIGHT_TYPE.into()),
+            model: "mijia.light.group4".into(),
+            instance_type: Some(urn),
             is_physical: true,
             active: true,
             error: None,

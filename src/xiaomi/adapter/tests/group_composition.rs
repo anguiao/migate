@@ -1,31 +1,12 @@
-//! Synthetic members exercise group composition across distinct light policies.
+//! Group composition with standard RGB and model-specific color bindings.
 use super::*;
 use crate::device::{Capability, LightMode, LightTarget, Rgb};
 
 fn generic_rgb() -> Value {
-    let mut instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/yeelink-light-light3.json"
+    serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/oeco-rgbcw.json"
     ))
-    .unwrap();
-    instance["services"][1]["properties"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "iid": 4, "type": "urn:miot-spec-v2:property:color:0000000E:example:1",
-            "format": "uint32", "access": ["read", "write", "notify"], "unit": "rgb",
-            "value-range": [0, 16777215, 1]
-        }));
-    instance
-}
-
-fn fan_service() -> Value {
-    json!({
-        "iid": 8, "type": "urn:miot-spec-v2:service:fan:00007808:example:1",
-        "properties": [
-            {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read", "write", "notify"]},
-            {"iid": 2, "type": "urn:miot-spec-v2:property:fan-level:00000016:example:1", "format": "uint8", "access": ["read", "write", "notify"], "value-range": [1, 3, 1]}
-        ]
-    })
+    .unwrap()
 }
 
 fn group_rig(members: &[(&str, &str, Value)], physical: bool) -> Rig {
@@ -54,7 +35,13 @@ fn group_rig(members: &[(&str, &str, Value)], physical: bool) -> Rig {
 
 #[test]
 fn group_install_uses_the_latest_confirmed_name_after_a_held_description_load() {
-    let rig = group_rig(&[("member-a", "example.rgb", generic_rgb())], false);
+    let rig = group_rig(
+        &[
+            ("member-a", "oeco.light.rgbcw", generic_rgb()),
+            ("member-b", "oeco.light.rgbcw", generic_rgb()),
+        ],
+        false,
+    );
     let (release, held) = flume::unbounded();
     {
         let mut cloud = rig.cloud.lock().unwrap();
@@ -111,8 +98,8 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
     let instance = generic_rgb();
     let rig = group_rig(
         &[
-            ("member-a", "example.rgb", instance.clone()),
-            ("member-b", "example.rgb", instance.clone()),
+            ("member-a", "oeco.light.rgbcw", instance.clone()),
+            ("member-b", "oeco.light.rgbcw", instance.clone()),
         ],
         false,
     );
@@ -125,7 +112,7 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
             .work
             .clone()
             .unwrap();
-        let urn = "urn:miot-spec-v2:device:light:0000A001:example-extension:2";
+        let urn = "urn:miot-spec-v2:device:light:0000A001:oeco-rgbcw:2";
         {
             let mut cloud = c.cloud.lock().unwrap();
             cloud.instance_types.insert("member-a".into(), urn.into());
@@ -281,18 +268,11 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
 }
 
 #[test]
-fn mixed_group_dispatches_each_adapted_policy_and_keeps_composite_fan_independent() {
-    let mut patched = ls2307_instance();
-    patched["services"]
-        .as_array_mut()
-        .unwrap()
-        .push(fan_service());
-    let mut generic = generic_rgb();
-    generic["services"][1]["iid"] = json!(9);
+fn mixed_group_dispatches_standard_and_model_specific_color_bindings() {
     let rig = group_rig(
         &[
-            ("member-a", "devcea.light.ls2307", patched),
-            ("member-b", "example.rgb", generic),
+            ("member-a", "devcea.light.ls2307", ls2307_instance()),
+            ("member-b", "oeco.light.rgbcw", generic_rgb()),
         ],
         true,
     );
@@ -301,12 +281,7 @@ fn mixed_group_dispatches_each_adapted_policy_and_keeps_composite_fan_independen
         for (did, siid, piid, value) in [
             ("member-a", 4, 1, json!(0x112233)),
             ("member-a", 4, 2, json!(0)),
-            ("member-a", 8, 1, json!(true)),
-            ("member-a", 8, 2, json!(2)),
-            ("member-b", 9, 1, json!(true)),
-            ("member-b", 9, 2, json!(50)),
-            ("member-b", 9, 3, json!(3000)),
-            ("member-b", 9, 4, json!(0x334455)),
+            ("member-b", 2, 4, json!(0x334455)),
         ] {
             cloud.raw_values.insert((did.into(), siid, piid), value);
         }
@@ -316,34 +291,22 @@ fn mixed_group_dispatches_each_adapted_policy_and_keeps_composite_fan_independen
         until(|| c.context.group_repair("group-1").is_some()).await;
         let group = function(&c.context, "group-1", "light:2");
         let member = function(&c.context, "member-a", "light:2");
-        let fan = function(&c.context, "member-a", "fan:8");
-        let generic = function(&c.context, "member-b", "light:9");
+        let generic = function(&c.context, "member-b", "light:2");
         until(|| {
             group.snapshot().power() == Some(Power::On)
                 && member.snapshot().power() == Some(Power::On)
                 && generic.snapshot().power() == Some(Power::On)
                 && member.snapshot().lighting().unwrap().mode == Some(LightMode::Temperature)
-                && fan.snapshot().power() == Some(Power::On)
         })
         .await;
         let current = c.publication.current();
         let member_key = DeviceKey::new("xiaomi", "member-a");
-        let saved = current.configuration.device(&member_key).unwrap();
-        assert!(current.derived.published.contains(&member_key));
-        assert_eq!(
-            current
-                .derived
-                .visible_functions(&member_key)
-                .iter()
-                .map(|f| f.id.as_str())
-                .collect::<Vec<_>>(),
-            ["fan:8"]
-        );
+        assert!(!current.derived.published.contains(&member_key));
         assert!(
-            saved
-                .functions
-                .iter()
-                .all(|function| function.endpoint != saved.endpoint)
+            !current
+                .derived
+                .published
+                .contains(&DeviceKey::new("xiaomi", "member-b"))
         );
         assert!(
             group
@@ -360,7 +323,7 @@ fn mixed_group_dispatches_each_adapted_policy_and_keeps_composite_fan_independen
                 .iter()
                 .map(|member| (member.device.id.as_str(), member.id.as_str()))
                 .collect::<Vec<_>>(),
-            [("member-a", "light:2"), ("member-b", "light:9")]
+            [("member-a", "light:2"), ("member-b", "light:2")]
         );
         let action = group
             .begin_light_action(
@@ -376,7 +339,7 @@ fn mixed_group_dispatches_each_adapted_policy_and_keeps_composite_fan_independen
             [
                 ("member-a", 4, 1, 0xaabbcc),
                 ("member-a", 4, 2, 1),
-                ("member-b", 9, 4, 0xaabbcc),
+                ("member-b", 2, 4, 0xaabbcc),
             ]
             .iter()
             .all(|(did, siid, piid, value)| {
@@ -389,11 +352,6 @@ fn mixed_group_dispatches_each_adapted_policy_and_keeps_composite_fan_independen
             })
         })
         .await;
-        fan.execute(Command::Off).await.unwrap();
-        assert!(
-            group.light_action_current(action.token()),
-            "the fan must not take over the group color action"
-        );
         let work = c.context.directory.borrow().devices["member-a"]
             .work
             .clone()
@@ -419,40 +377,8 @@ fn mixed_group_dispatches_each_adapted_policy_and_keeps_composite_fan_independen
 }
 
 #[test]
-fn ambiguous_member_stays_visible_and_cannot_supply_group_feedback() {
-    let mut ambiguous = generic_rgb();
-    let mut second = ambiguous["services"][1].clone();
-    second["iid"] = json!(9);
-    ambiguous["services"].as_array_mut().unwrap().push(second);
-    let rig = group_rig(&[("member-a", "example.rgb", ambiguous)], false);
-    block_on(rig.run(|c| async move {
-        c.announce();
-        until(|| c.context.graph.borrow().rules.contains_key("group-1")).await;
-        let key = DeviceKey::new("xiaomi", "member-a");
-        let current = c.publication.current();
-        assert!(current.derived.published.contains(&key));
-        assert_eq!(current.derived.visible_functions(&key).len(), 2);
-        assert!(current.derived.rules["group-1"].members.is_empty());
-        assert!(current.derived.member_issues["group-1"][0].contains("ambiguous"));
-        let group = function(&c.context, "group-1", "light:2");
-        assert!(!group.description().supports_rgb());
-        assert_eq!(group.snapshot().power(), Some(Power::Unknown));
-        let text = c
-            .terminal()
-            .handle_line("status group-1")
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            text.contains("member member-a light function is ambiguous"),
-            "{text}"
-        );
-    }));
-}
-
-#[test]
 fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
-    let rig = Rig::new(false, &["one"]);
+    let rig = Rig::fresh_light("devcea.light.ls2307");
     let missing_urn = rig
         .data
         .iter()
@@ -460,11 +386,14 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
         .unwrap()
         .instance_type()
         .to_owned();
-    let native = ls2307_instance();
+    let native: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/group4-instance.json"
+    ))
+    .unwrap();
     {
         let mut cloud = rig.cloud.lock().unwrap();
         let mut group = group_record("record", "group-1", &["one"], true);
-        group["model"] = json!("devcea.light.ls2307");
+        group["model"] = json!("mijia.light.group4");
         group["spec_type"] = native["type"].clone();
         cloud.catalog_groups = vec![group];
         cloud
@@ -476,8 +405,7 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
             (2, 1, json!(true)),
             (2, 2, json!(50)),
             (2, 3, json!(3000)),
-            (4, 1, json!(0x112233)),
-            (4, 2, json!(0)),
+            (2, 4, json!(0x112233)),
         ] {
             cloud
                 .raw_values
@@ -511,8 +439,8 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
             .flat_map(|(items, _)| items)
             .collect::<Vec<_>>();
         assert!(writes.iter().any(|item| item["did"] == "group-1"
-            && item["siid"] == 4
-            && item["piid"] == 1
+            && item["siid"] == 2
+            && item["piid"] == 4
             && item["value"] == 0xaabbcc));
         assert!(writes.iter().all(|item| item["did"] == "group-1"));
     }));

@@ -140,8 +140,11 @@ fn native_rgb_is_not_repaired_and_scene_mode_is_not_rgb() {
     // A native instance that already exposes real RGB is used as-is.
     let native = parse_group(
         DeviceKey::new("xiaomi", "group-1"),
-        "devcea.light.ls2307",
-        &ls2307(),
+        "mijia.light.group4",
+        &serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/miot/group4-instance.json"
+        ))
+        .unwrap(),
     )
     .unwrap();
     assert!(
@@ -159,16 +162,14 @@ fn native_rgb_is_not_repaired_and_scene_mode_is_not_rgb() {
 fn generic_rgb_and_patched_lights_can_extend_one_group() {
     let group = parse_group3();
     let patched = parse_model("patched", "devcea.light.ls2307", &ls2307());
-    let mut generic = light3();
-    generic["services"][1]["properties"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "iid": 4, "type": "urn:miot-spec-v2:property:color:0000000E:example:1",
-            "format": "uint32", "access": ["read", "write", "notify"], "unit": "rgb",
-            "value-range": [0, 16777215, 1]
-        }));
-    let generic = parse_model("generic", "example.rgb", &generic);
+    let generic = parse_model(
+        "generic",
+        "oeco.light.rgbcw",
+        &serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/miot/oeco-rgbcw.json"
+        ))
+        .unwrap(),
+    );
     assert!(
         generic
             .device()

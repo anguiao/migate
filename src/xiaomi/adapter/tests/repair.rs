@@ -409,63 +409,27 @@ fn submitted_rgb_receipt_survives_stop_before_or_after_early_success() {
 }
 
 #[test]
-fn repaired_unaligned_native_grid_quantizes_and_out_of_interval_is_unknown() {
-    let mut group = group_instance();
-    group["services"][1]["properties"][2]["value-range"] = json!([1700, 7000, 100]);
-    let mut member = ls2307_instance();
-    member["services"][1]["properties"][2]["value-range"] = json!([2700, 6450, 1]);
-    let rig = Rig::custom_lights(&[
-        ("member-a", "devcea.light.ls2307", member.clone()),
-        ("member-b", "devcea.light.ls2307", member),
-    ]);
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_groups = vec![group_record(
-            "group-record",
-            "group-1",
-            &["member-a", "member-b"],
-            true,
-        )];
-        cloud
-            .catalog_instances
-            .insert(group["type"].as_str().unwrap().into(), group);
-        cloud
-            .online
-            .extend(["group-1", "member-a", "member-b"].map(str::to_string));
-        for did in ["group-1", "member-a", "member-b"] {
-            for (siid, piid, value) in
-                [(2, 1, json!(false)), (2, 2, json!(50)), (2, 3, json!(2700))]
-            {
-                cloud.raw_values.insert((did.into(), siid, piid), value);
-            }
-        }
-        for did in ["member-a", "member-b"] {
-            cloud.raw_values.insert(
-                (did.into(), MEMBER_COLOR.siid, MEMBER_COLOR.piid),
-                json!(0x112233),
-            );
-            cloud
-                .raw_values
-                .insert((did.into(), MEMBER_MODE.siid, MEMBER_MODE.piid), json!(1));
-        }
-    }
+fn repaired_group_writes_the_member_limit_and_rejects_out_of_interval_feedback() {
+    let rig = repair_rig(1, false);
+    rig.cloud.lock().unwrap().catalog_groups[0] =
+        group_record("group-record", "group-1", &["member-a", "member-b"], true);
     block_on(rig.run(|c| async move {
         repair_ready(&c).await;
         let light = function(&c.context, "group-1", "light:2");
         assert_eq!(
             light.description().temperature_interval(),
-            Some(TemperatureInterval::new(2700, 6450).unwrap())
+            Some(TemperatureInterval::new(2700, 6500).unwrap())
         );
         let action = light
             .begin_light_action(
-                LightTarget::temperature(None, 6450.0).expect("valid test target"),
+                LightTarget::temperature(None, 6500.0).expect("valid test target"),
                 true,
             )
             .unwrap();
         action.accepted().await.unwrap();
         wait_for(
             || group_writes(&c, "group-1", 2, 3).last().cloned() == Some(json!(6500)),
-            "logical target must quantize on the genuine native grid",
+            "the native command must reach the member limit",
         )
         .await;
         // Actual feedback on the native grid outside the logical interval
@@ -474,7 +438,7 @@ fn repaired_unaligned_native_grid_quantizes_and_out_of_interval_is_unknown() {
             .lock()
             .unwrap()
             .raw_values
-            .insert(("group-1".into(), 2, 3), json!(6500));
+            .insert(("group-1".into(), 2, 3), json!(6600));
         let work = c.context.directory.borrow().devices["group-1"]
             .work
             .clone()

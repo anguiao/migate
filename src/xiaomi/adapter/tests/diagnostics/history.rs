@@ -295,23 +295,14 @@ fn activating_another_function_records_a_handover_even_when_the_device_summary_i
 }
 
 fn mixed_group_rig() -> Rig {
-    let mut light = ls2307_instance();
-    let mut humidity = sensor_native("sensor").raw.instance["services"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|service| service["iid"] == 3)
-        .unwrap()
-        .clone();
-    humidity["iid"] = json!(30);
-    humidity["properties"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|property| property["iid"] == 1008);
-    light["services"].as_array_mut().unwrap().push(humidity);
     let rig = Rig::custom_lights(&[
-        ("member-a", "devcea.light.ls2307", light),
+        ("member-a", "devcea.light.ls2307", ls2307_instance()),
         ("member-b", "devcea.light.ls2307", ls2307_instance()),
+        (
+            "sensor",
+            "miaomiaoce.sensor_ht.t6",
+            sensor_native("sensor").raw.instance,
+        ),
     ]);
     {
         let mut cloud = rig.cloud.lock().unwrap();
@@ -339,16 +330,16 @@ fn mixed_group_rig() -> Rig {
         }
         cloud
             .raw_values
-            .insert(("member-a".into(), 30, 1008), json!(40.0));
+            .insert(("sensor".into(), 3, 1008), json!(40.0));
     }
     rig
 }
 
 #[test]
-fn non_member_function_handover_preserves_the_light_groups_reason() {
+fn independent_sensor_handover_preserves_the_light_groups_reason() {
     let rig = mixed_group_rig();
     let (rig, listener, cloud) = with_cloud_rig(rig);
-    let held = "device/member-a/up/properties_changed/30/1008";
+    let held = "device/sensor/up/properties_changed/3/1008";
     cloud.state.borrow_mut().hold.insert(held.into());
     block_on(rig.run(|c| async move {
         future::or(cloud.run(&listener), async {
@@ -362,11 +353,11 @@ fn non_member_function_handover_preserves_the_light_groups_reason() {
                         .any(|subscription| subscription.filters[0].path == held)
             })
             .await;
-            let member = c.context.directory.borrow().devices["member-a"]
+            let sensor = c.context.directory.borrow().devices["sensor"]
                 .work
                 .clone()
                 .unwrap();
-            assert!(member.function_observer("humidity:30:1008").is_none());
+            assert!(sensor.function_observer("humidity:3:1008").is_none());
             c.cloud.lock().unwrap().property_status = 503;
             assert!(
                 function(&c.context, "member-b", "light:2")
@@ -383,9 +374,9 @@ fn non_member_function_handover_preserves_the_light_groups_reason() {
             let previous = recorded(&c, "group-1");
             cloud.state.borrow_mut().hold.remove(held);
             cloud.release(held);
-            until(|| member.function_observer("humidity:30:1008").is_some()).await;
+            until(|| sensor.function_observer("humidity:3:1008").is_some()).await;
             assert_eq!(
-                recorded(&c, "member-a").as_deref(),
+                recorded(&c, "sensor").as_deref(),
                 Some("notification subscriptions ready; source activated")
             );
             assert_eq!(recorded(&c, "group-1"), previous);

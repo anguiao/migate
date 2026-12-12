@@ -9,12 +9,14 @@ use diesel::connection::SimpleConnection;
 #[test]
 fn native_rgb_group_uses_member_temperature_interval_without_repair() {
     let rig = repair_rig(0, true);
-    let mut native = ls2307_instance();
-    native["services"][1]["properties"][2]["value-range"] = json!([2000, 8000, 1]);
+    let native: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/group4-instance.json"
+    ))
+    .unwrap();
     {
         let mut cloud = rig.cloud.lock().unwrap();
         let mut group = group_record("group-record", "group-1", &["member-a", "member-b"], false);
-        group["model"] = json!("devcea.light.ls2307");
+        group["model"] = json!("mijia.light.group4");
         group["spec_type"] = native["type"].clone();
         cloud.catalog_groups = vec![group];
         cloud
@@ -35,8 +37,8 @@ fn native_rgb_group_uses_member_temperature_interval_without_repair() {
             .native;
         let bindings = cached.device().functions()[0].lighting().unwrap();
         assert!(bindings.color().is_some(), "RGB must stay genuinely native");
-        assert_eq!(bindings.temperature().as_ref().unwrap().range().min(), 2000);
-        assert_eq!(bindings.temperature().as_ref().unwrap().range().max(), 8000);
+        assert_eq!(bindings.temperature().as_ref().unwrap().range().min(), 1700);
+        assert_eq!(bindings.temperature().as_ref().unwrap().range().max(), 7000);
         assert_eq!(
             light.description().temperature_interval(),
             Some(TemperatureInterval::new(2700, 6500).unwrap())
@@ -84,7 +86,7 @@ fn native_rgb_group_uses_member_temperature_interval_without_repair() {
         assert!(
             items
                 .iter()
-                .any(|item| item["siid"] == 4 && item["piid"] == 1 && item["value"] == 0xff0000),
+                .any(|item| item["siid"] == 2 && item["piid"] == 4 && item["value"] == 0xff0000),
             "native RGB must use its own binding"
         );
     }));
