@@ -184,6 +184,13 @@ impl Rig {
             .insert(outlet["type"].as_str().unwrap().into(), outlet);
         rig
     }
+    pub(in super::super) fn catalog(
+        restore: bool,
+        members: &[&str],
+        devices: &[(&str, &str, Value)],
+    ) -> Self {
+        Self::build_with(restore, members, None, None, devices, &[])
+    }
     pub(in super::super) fn fresh_light(model: &str) -> Self {
         Self::build(false, &["one"], Some(model))
     }

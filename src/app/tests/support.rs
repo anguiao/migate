@@ -66,14 +66,6 @@ impl crate::app::EffectiveConfiguration {
             .find(|entry| entry.physical.key() == key)
             .map(|entry| entry.physical.clone())
     }
-
-    pub(crate) fn published_devices(&self) -> Vec<crate::device::PhysicalDevice> {
-        self.entries
-            .iter()
-            .filter(|entry| self.derived.published.contains(entry.physical.key()))
-            .map(|entry| entry.physical.clone())
-            .collect()
-    }
 }
 
 pub(in crate::app) fn saved_relay(

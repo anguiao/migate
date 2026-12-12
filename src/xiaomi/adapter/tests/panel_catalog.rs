@@ -5,24 +5,44 @@ use diesel::connection::SimpleConnection;
 const PANEL: &str = "urn:miot-spec-v2:device:control-panel:0000A099:xiaomi-86v1:1";
 const SWITCH: &str = "urn:miot-spec-v2:device:switch:0000A003:zimi-dhkg05:1:0000C810";
 
-fn record(did: &str, urn: &str, name: &str, split: Option<Value>) -> Value {
-    let mut value = json!({
-        "did": did, "model": "xiaomi.controller.86v1", "spec_type": urn,
+fn panel(did: &str) -> (&str, &'static str, Value) {
+    (
+        did,
+        "xiaomi.controller.86v1",
+        serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/miot/xiaomi-86v1.json"
+        ))
+        .unwrap(),
+    )
+}
+
+fn record(did: &str, name: &str) -> Value {
+    json!({
+        "did": did, "model": "xiaomi.controller.86v1", "spec_type": PANEL,
         "isOnline": true, "name": name,
-    });
-    if let Some(split) = split {
-        value["extra"] = json!({"split": split});
-    }
-    value
+    })
 }
 
 fn alias(did: &str, parent: &str, siid: u32, name: &str) -> Value {
-    record(
-        did,
-        PANEL,
-        name,
-        Some(json!({"parentId": parent, "moduleId": siid})),
-    )
+    let mut record = record(did, name);
+    record["extra"] = json!({"split":{"parentId":parent, "moduleId":siid}});
+    record
+}
+
+fn assert_panel(store: &Store, did: &str) {
+    let saved = store.devices().load_configuration().unwrap();
+    let device = saved.device(&DeviceKey::new("xiaomi", did)).unwrap();
+    let native = device.native.as_ref().unwrap();
+    assert_eq!(native.model(), "xiaomi.controller.86v1");
+    assert_eq!(native.instance_type(), PANEL);
+    assert_eq!(
+        device
+            .functions
+            .iter()
+            .map(|f| f.id.as_str())
+            .collect::<Vec<_>>(),
+        ["relay:10", "relay:11", "relay:12"]
+    );
 }
 
 fn stored_splits(store: &Store) -> Vec<SplitDevice> {
@@ -176,21 +196,25 @@ fn untyped_split_with_full_panel_details_publishes_and_controls_only_the_parent(
 
 #[test]
 fn complete_catalog_binds_names_and_filters_aliases_before_description_requests() {
-    let rig = Rig::new(
+    let rig = Rig::catalog(
         false,
         &["panel", "left-alias", "middle-alias", "single", "other"],
+        &[
+            panel("panel"),
+            (
+                "single",
+                "zimi.switch.dhkg01",
+                serde_json::from_str(include_str!(
+                    "../../../../tests/fixtures/miot/zimi-dhkg01.json"
+                ))
+                .unwrap(),
+            ),
+        ],
     );
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.names.insert("panel".into(), "Panel".into());
         cloud.names.insert("single".into(), "Single key".into());
-        cloud
-            .catalog_overrides
-            .insert("panel".into(), record("panel", PANEL, "Panel", None));
-        cloud.catalog_overrides.insert(
-            "single".into(),
-            record("single", SWITCH, "Single key", None),
-        );
         cloud.catalog_overrides.insert(
             "left-alias".into(),
             alias("left-alias", "panel", 10, "Left load"),
@@ -202,7 +226,18 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
     }
     block_on(rig.run(|c| async move {
         c.announce();
-        until(|| c.publication.current().published_devices().len() >= 3).await;
+        until(|| c.publication.current().configuration.relay_channels.len() == 4).await;
+        assert_panel(&c.store, "panel");
+        let current = c.publication.current();
+        let panel_labels = current
+            .configuration
+            .relay_channels
+            .iter()
+            .filter(|ch| ch.key.device.id == "panel")
+            .map(|ch| (ch.key.id.as_str(), ch.label.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(panel_labels["relay:10"], "Left load");
+        assert_eq!(panel_labels["relay:11"], "Middle load");
         let channels = stored_splits(&c.store);
         assert_eq!(channels.len(), 2);
         assert!(channels.iter().any(|item| item.did == "left-alias"
@@ -298,7 +333,8 @@ fn complete_catalog_binds_names_and_filters_aliases_before_description_requests(
 
 #[test]
 fn cached_alias_never_restores_as_a_physical_device_even_when_catalog_is_offline() {
-    let mut rig = Rig::new(true, &["panel", "left-alias", "other"]);
+    let mut rig = Rig::catalog(true, &["panel", "left-alias", "other"], &[panel("panel")]);
+    assert_panel(&rig.store, "panel");
     let mut db = open_database(rig.store.path());
     db.batch_execute(
         "UPDATE home_configuration SET settings_json = json_insert(settings_json, '$.split_devices[#]',
@@ -309,9 +345,6 @@ fn cached_alias_never_restores_as_a_physical_device_even_when_catalog_is_offline
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.catalog_status = 503;
-        cloud
-            .catalog_overrides
-            .insert("panel".into(), record("panel", PANEL, "Panel", None));
         cloud.catalog_overrides.insert(
             "left-alias".into(),
             alias("left-alias", "panel", 10, "Left load"),
@@ -389,17 +422,25 @@ fn cached_alias_never_restores_as_a_physical_device_even_when_catalog_is_offline
 #[test]
 fn complete_membership_commits_split_withdrawals_before_device_information() {
     for remove_panel in [false, true] {
-        let mut rig = Rig::new(
+        let mut rig = Rig::catalog(
             true,
             &["panel", "left-alias", "right-alias", "other", "other-alias"],
+            &[panel("panel"), panel("other")],
         );
         let mut saved = rig.store.devices().load_configuration().unwrap();
-        saved
-            .devices
-            .retain(|device| !device.key.id.ends_with("-alias"));
-        saved
-            .descriptions
-            .retain(|raw| !raw.key.id.ends_with("-alias"));
+        let panels = ["panel", "other"].map(|did| {
+            crate::xiaomi::capability::tests::source::SourceFixture::committed(&saved, did)
+        });
+        saved = crate::configuration::tests::support::next(
+            &saved,
+            saved.scope.clone().unwrap(),
+            panels.into(),
+        )
+        .configuration;
+        assert_eq!(saved.relay_channels.len(), 6);
+        for channel in &mut saved.relay_channels {
+            channel.mode = Some(crate::device::RelayMode::Wired);
+        }
         saved.split_devices = [
             ("left-alias", "panel", 10, "Left"),
             ("other-alias", "other", 10, "Other"),
@@ -416,11 +457,6 @@ fn complete_membership_commits_split_withdrawals_before_device_information() {
         let saved = crate::storage::tests::fixtures::save(&rig.store, &saved);
         {
             let mut cloud = rig.cloud.lock().unwrap();
-            for panel in ["panel", "other"] {
-                cloud
-                    .catalog_overrides
-                    .insert(panel.into(), record(panel, PANEL, panel, None));
-            }
             for split in &saved.split_devices {
                 cloud.catalog_overrides.insert(
                     split.did.clone(),
@@ -451,6 +487,8 @@ fn complete_membership_commits_split_withdrawals_before_device_information() {
             };
             c.context.request_sync();
             until(|| c.cloud.lock().unwrap().infos > infos).await;
+            assert_panel(&c.store,"other");
+            if !remove_panel {assert_panel(&c.store, "panel");}
             let stored = c.store.devices().load_configuration().unwrap();
             let panel = DeviceKey::new("xiaomi", "panel");
             assert_eq!(stored.device(&panel).is_none(), remove_panel);
@@ -491,7 +529,7 @@ fn complete_membership_commits_split_withdrawals_before_device_information() {
 
 #[test]
 fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
-    let rig = Rig::new(
+    let rig = Rig::catalog(
         false,
         &[
             "panel",
@@ -500,12 +538,10 @@ fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
             "unmatched-alias",
             "other",
         ],
+        &[panel("panel")],
     );
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        cloud
-            .catalog_overrides
-            .insert("panel".into(), record("panel", PANEL, "Panel", None));
         cloud.catalog_overrides.insert(
             "own-alias".into(),
             alias("own-alias", "panel", 10, "Own load"),
@@ -522,14 +558,15 @@ fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
         );
         cloud
             .catalog_groups
-            .push(record("foreign-panel", PANEL, "Foreign panel", None));
+            .push(record("foreign-panel", "Foreign panel"));
         cloud
             .catalog_groups
             .push(alias("outside-alias", "panel", 11, "Outside load"));
     }
     block_on(rig.run(|c| async move {
         c.announce();
-        until(|| c.publication.current().published_devices().len() >= 2).await;
+        until(|| c.publication.current().configuration.relay_channels.len() == 3).await;
+        assert_panel(&c.store, "panel");
         let channels = stored_splits(&c.store);
         assert_eq!(
             channels
@@ -561,13 +598,10 @@ fn another_home_cannot_contribute_panel_names_or_turn_an_alias_into_a_device() {
 
 #[test]
 fn failed_first_catalog_defers_unknown_devices_until_the_retry_classifies_them() {
-    let rig = Rig::new(false, &["panel", "left-alias", "other"]);
+    let rig = Rig::catalog(false, &["panel", "left-alias", "other"], &[panel("panel")]);
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.catalog_status = 503;
-        cloud
-            .catalog_overrides
-            .insert("panel".into(), record("panel", PANEL, "Panel", None));
         cloud.catalog_overrides.insert(
             "left-alias".into(),
             alias("left-alias", "panel", 10, "Left load"),
@@ -582,7 +616,8 @@ fn failed_first_catalog_defers_unknown_devices_until_the_retry_classifies_them()
         c.cloud.lock().unwrap().catalog_status = 200;
         c.clock.advance(Duration::from_secs(3));
         c.context.request_sync();
-        until(|| c.publication.current().published_devices().len() == 2).await;
+        until(|| c.publication.current().configuration.relay_channels.len() == 3).await;
+        assert_panel(&c.store, "panel");
         assert!(
             !c.context
                 .directory
