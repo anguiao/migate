@@ -116,8 +116,7 @@ fn stale_local_metadata_does_not_block_local_control_after_cloud_admission() {
 
 #[test]
 fn supported_descriptions_and_selected_home_membership_remain_required() {
-    let rig = Rig::new(false, &["one", "multi"]);
-    rig.cloud.lock().unwrap().unsupported.insert("multi".into());
+    let rig = Rig::with_gateway(&["one"]);
     block_on(rig.run(|c| async move {
         c.announce();
         let control = &c;
@@ -131,10 +130,10 @@ fn supported_descriptions_and_selected_home_membership_remain_required() {
                     .unwrap()
                     .descriptions
                     .iter()
-                    .any(|raw| raw.key.id == "multi" && raw.diagnostic.is_some())
+                    .any(|raw| raw.key.id == "gateway" && raw.diagnostic.is_some())
             })
             .await;
-            control.context.reconcile("multi").unwrap();
+            control.context.reconcile("gateway").unwrap();
             assert!(
                 control
                     .store
@@ -144,12 +143,16 @@ fn supported_descriptions_and_selected_home_membership_remain_required() {
                     .descriptions
                     .iter()
                     .any(|raw| {
-                        raw.key.id == "multi"
-                            && raw.diagnostic.as_deref().unwrap().contains("missing")
+                        raw.key.id == "gateway"
+                            && raw
+                                .diagnostic
+                                .as_deref()
+                                .unwrap()
+                                .contains("unsupported MIoT device type")
                     })
             );
             assert_eq!(control.context.physical_devices().len(), 1);
-            for did in ["multi", "two"] {
+            for did in ["gateway", "two"] {
                 assert!(
                     control
                         .store
@@ -161,27 +164,18 @@ fn supported_descriptions_and_selected_home_membership_remain_required() {
                         .is_none()
                 );
             }
-            let urn = "urn:miot-spec-v2:device:outlet:0000A002:cuco-cp7pd:2";
-            let mut instance: Value = serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/cuco-cp7pd.json"
-            ))
-            .unwrap();
-            instance["type"] = json!(urn);
-            {
-                let mut cloud = control.cloud.lock().unwrap();
-                cloud.unsupported.clear();
-                cloud.instance_types.insert("multi".into(), urn.into());
-                cloud.catalog_instances.insert(urn.into(), instance);
-            }
+            control.cloud.lock().unwrap().members.push("multi".into());
             control.context.request_sync();
             peer.list_changed(&["multi"]);
             initialized(control, &peer, &["one", "multi"]).await;
-            assert!(
-                control
-                    .context
-                    .physical(&DeviceKey::new("xiaomi", "two"))
-                    .is_none()
-            );
+            for did in ["gateway", "two"] {
+                assert!(
+                    control
+                        .context
+                        .physical(&DeviceKey::new("xiaomi", did))
+                        .is_none()
+                );
+            }
         })
         .await;
     }));

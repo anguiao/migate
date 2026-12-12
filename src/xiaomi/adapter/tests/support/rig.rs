@@ -20,7 +20,6 @@ pub(in super::super) struct CloudState {
     pub(in super::super) other_home: bool,
     pub(in super::super) extra_home: Option<Vec<String>>,
     pub(in super::super) partial: bool,
-    pub(in super::super) unsupported: BTreeSet<String>,
     pub(in super::super) detail_status: u16,
     pub(in super::super) detail_delay: Duration,
     pub(in super::super) detail_gate: Option<flume::Receiver<()>>,
@@ -139,6 +138,29 @@ impl Rig {
     pub(in super::super) fn new(restore: bool, members: &[&str]) -> Self {
         Self::build(restore, members, None)
     }
+
+    /// A cloud-only gateway with a complete spec but no supported functions.
+    pub(in super::super) fn with_gateway(other_members: &[&str]) -> Self {
+        let mut rig = Self::new(false, &[other_members, &["gateway"]].concat());
+        rig.data
+            .retain(|record| record.device().key().id != "gateway");
+        let instance: Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/miot/lumi-mgl03.json"
+        ))
+        .unwrap();
+        let urn = instance["type"].as_str().unwrap().to_owned();
+        {
+            let mut cloud = rig.cloud.lock().unwrap();
+            cloud.names.insert("gateway".into(), "Hall gateway".into());
+            cloud
+                .models
+                .insert("gateway".into(), "lumi.gateway.mgl03".into());
+            cloud.instance_types.insert("gateway".into(), urn.clone());
+            cloud.catalog_instances.insert(urn, instance);
+        }
+        rig
+    }
+
     pub(in super::super) fn enable_recovery(&self) {
         use crate::xiaomi::auth::{AccountClientIdentity, AccountCredentials};
         let mut record = self.store.xiaomi().load().unwrap().unwrap();
@@ -731,13 +753,6 @@ impl Rig {
                     .as_ref()
                     .and_then(|urn| state.catalog_instances.get(urn))
                 {
-                    let mut instance = instance.clone();
-                    if records.iter().any(|record| {
-                        requested_type.as_deref() == Some(record.instance_type())
-                            && state.unsupported.contains(&record.device().key().id)
-                    }) {
-                        instance["services"] = json!([]);
-                    }
                     let response = MockResponse::json(200, &instance.to_string());
                     return match state.instance_gates.get(requested_type.as_ref().unwrap()) {
                         Some(gate) => response.gated(gate.clone()),

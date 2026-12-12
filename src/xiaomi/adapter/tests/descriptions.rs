@@ -46,12 +46,7 @@ fn catalog_renames_update_stored_source_names_without_refetching_instances() {
 
 #[test]
 fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
-    let rig = Rig::new(false, &["one"]);
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.unsupported.insert("one".into());
-        cloud.names.insert("one".into(), "Future device".into());
-    }
+    let rig = Rig::with_gateway(&[]);
     block_on(rig.run(|c| async move {
         c.announce();
         until(|| {
@@ -61,19 +56,21 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
                 .unwrap()
                 .descriptions
                 .iter()
-                .any(|raw| raw.key.id == "one" && raw.diagnostic.is_some())
+                .any(|raw| raw.key.id == "gateway" && raw.diagnostic.is_some())
         })
         .await;
         assert!(c.publication.matter_configuration().entries.is_empty());
         assert!(c.context.physical_devices().is_empty());
         let saved = c.store.devices().load_configuration().unwrap();
         let raw = &saved.descriptions[0];
-        assert_eq!(raw.name.as_deref(), Some("Future device"));
+        assert_eq!(raw.model, "lumi.gateway.mgl03");
+        assert!(!raw.instance["services"].as_array().unwrap().is_empty());
+        assert_eq!(raw.name.as_deref(), Some("Hall gateway"));
         assert!(
             raw.diagnostic
                 .as_deref()
                 .unwrap()
-                .contains("no supported MIoT functions")
+                .contains("unsupported MIoT device type")
         );
         let urn = raw.instance_type.clone();
         let reads = c.cloud.lock().unwrap().instance_reads[&urn];
@@ -84,10 +81,14 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
         let terminal = c.terminal();
         let list = terminal.handle_line("list").await.unwrap().unwrap();
         assert!(
-            list.contains("one") && list.contains("no supported MIoT functions"),
+            list.contains("gateway") && list.contains("unsupported MIoT device type"),
             "{list}"
         );
-        let detail = terminal.handle_line("status one").await.unwrap().unwrap();
+        let detail = terminal
+            .handle_line("status gateway")
+            .await
+            .unwrap()
+            .unwrap();
         assert!(detail.contains("recognition issue"), "{detail}");
         c.cloud.lock().unwrap().members.clear();
         c.context.request_sync();
@@ -105,9 +106,9 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
                 .devices()
                 .load_configuration()
                 .unwrap()
-                .admitted(&DeviceKey::new("xiaomi", "one"))
+                .admitted(&DeviceKey::new("xiaomi", "gateway"))
         );
-        c.cloud.lock().unwrap().members.push("one".into());
+        c.cloud.lock().unwrap().members.push("gateway".into());
         c.context.request_sync();
         until(|| {
             !c.store
@@ -121,7 +122,7 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
         let reads_before_restart = c.cloud.lock().unwrap().instance_reads.clone();
         let (restored, _) = c.reopen_adapter();
         assert!(
-            restored.context.directory.borrow().devices["one"]
+            restored.context.directory.borrow().devices["gateway"]
                 .latest_description
                 .as_ref()
                 .unwrap()
@@ -131,14 +132,14 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
         );
         assert!(restored.context.physical_devices().is_empty());
         assert_eq!(
-            restored.context.directory.borrow().devices["one"]
+            restored.context.directory.borrow().devices["gateway"]
                 .latest_description
                 .as_ref()
                 .unwrap()
                 .raw
                 .name
                 .as_deref(),
-            Some("Future device")
+            Some("Hall gateway")
         );
         let app = crate::app::App::open(restored.source_handle(), c.store.clone());
         assert!(app.plan().unwrap().is_none());
