@@ -997,6 +997,12 @@ fn cloud_record(state: &CloudState, record: &NativeDescription) -> Value {
 
 fn light_fixture(model: &str) -> &'static str {
     match model {
+        "yeelink.light.nl2" => {
+            include_str!("../../../../../tests/fixtures/miot/yeelink-light-nl2.json")
+        }
+        "yeelink.light.monoa" => {
+            include_str!("../../../../../tests/fixtures/miot/yeelink-light-monoa.json")
+        }
         "devcea.light.ls2307" => {
             include_str!("../../../../../tests/fixtures/miot/devcea-light-ls2307.json")
         }

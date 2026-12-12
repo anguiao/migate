@@ -620,26 +620,36 @@ fn battery_read_and_subscription_diagnostics_remain_independent() {
 
 #[test]
 fn a_restored_sensor_without_battery_still_reports_why_capability_is_missing() {
-    block_on(Rig::sensor_without_battery("sensor").run(|c| async move {
-        c.announce();
-        until(|| {
-            c.context
-                .diagnostics()
-                .devices
-                .iter()
-                .any(|device| device.did == "sensor")
-        })
-        .await;
-        let status = battery_status(&c.context, "sensor");
-        assert!(
-            status
-                .battery_problem
-                .as_deref()
-                .is_some_and(|problem| problem.contains("battery service is missing")),
-            "{status:?}"
-        );
-        assert_eq!(battery(&c.context, "sensor"), None);
-    }));
+    block_on(
+        Rig::custom_lights(&[(
+            "sensor",
+            "lumi.sensor_ht.gl02",
+            serde_json::from_str(include_str!(
+                "../../../../../tests/fixtures/miot/lumi-gl02.json"
+            ))
+            .unwrap(),
+        )])
+        .run(|c| async move {
+            c.announce();
+            until(|| {
+                c.context
+                    .diagnostics()
+                    .devices
+                    .iter()
+                    .any(|device| device.did == "sensor")
+            })
+            .await;
+            let status = battery_status(&c.context, "sensor");
+            assert!(
+                status
+                    .battery_problem
+                    .as_deref()
+                    .is_some_and(|problem| problem.contains("battery service is missing")),
+                "{status:?}"
+            );
+            assert_eq!(battery(&c.context, "sensor"), None);
+        }),
+    );
 }
 
 #[test]

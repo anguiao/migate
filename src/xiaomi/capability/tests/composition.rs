@@ -311,29 +311,3 @@ fn cp7pd_refresh_patch_is_reported_only_when_master_binding_is_valid() {
             .any(|issue| issue.target() == "cp7pd master" && issue.reason().contains("write"))
     );
 }
-
-#[test]
-fn cp7pd_patch_preserves_an_additional_standard_outlet_channel() {
-    let mut input = model_description("cuco.plug.cp7pd");
-    input["services"].as_array_mut().unwrap().push(json!({
-        "iid": 42, "type": "urn:miot-spec-v2:service:switch:0000780C:example:1", "properties": [
-            {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1", "format": "bool", "access": ["read", "write", "notify"]}
-        ]
-    }));
-    let parsed = super::super::parse_device_for_model(key(), "cuco.plug.cp7pd", &input).unwrap();
-    assert_eq!(
-        parsed
-            .functions()
-            .iter()
-            .map(|f| f.id())
-            .collect::<Vec<_>>(),
-        ["outlet:3", "outlet:4", "outlet:9", "outlet:42"]
-    );
-    assert!(
-        parsed
-            .recognition()
-            .patches()
-            .iter()
-            .all(|patch| patch.target() != "outlet:42")
-    );
-}

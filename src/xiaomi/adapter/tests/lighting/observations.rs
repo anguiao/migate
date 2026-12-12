@@ -113,86 +113,75 @@ fn local_light_acceptance_keeps_actual_state_until_feedback() {
 
 #[test]
 fn on_off_and_dimmable_source_io_use_only_real_bindings() {
-    block_on(
-        Rig::profile_light("xiaomi.light.ceil04", profile_instance(false, false)).run(
-            |c| async move {
-                c.announce();
-                let peer = Rc::new(Peer::default());
-                peer.value("one", POWER, json!(true));
-                let control = &c;
-                c.peer(peer, |peer| async move {
-                    until(|| control.context.active_notification("one") == Some(PathKind::Local))
-                        .await;
-                    let light = function(&control.context, "one", "light:2");
-                    until(|| {
-                        light
-                            .snapshot()
-                            .power()
-                            .and_then(crate::device::Power::value)
-                            == Some(true)
-                    })
-                    .await;
-                    let work = control.context.directory.borrow().devices["one"]
-                        .work
-                        .clone()
-                        .unwrap();
-                    assert_eq!(work.bindings().len(), 1);
-                    light.execute(Command::Off).await.unwrap();
-                    let seen = peer.state.borrow();
-                    let (_, last) = seen
-                        .seen
-                        .iter()
-                        .rev()
-                        .find(|(op, _)| op == "rpcReq")
-                        .unwrap();
-                    let params = last["rpc"]["params"].as_array().unwrap();
-                    assert_eq!(params.len(), 1);
-                    assert_eq!(params[0]["siid"], 2);
-                    assert_eq!(params[0]["piid"], 1);
-                    assert_eq!(params[0]["value"], false);
-                })
-                .await;
-            },
-        ),
-    );
-    block_on(
-        Rig::profile_light("xiaomi.light.ceil04", profile_instance(true, false)).run(
-            |c| async move {
-                c.announce();
-                let peer = Rc::new(Peer::default());
-                peer.value("one", POWER, json!(true));
-                peer.value("one", BRIGHTNESS, json!(50));
-                let control = &c;
-                c.peer(peer, |peer| async move {
-                    until(|| control.context.active_notification("one") == Some(PathKind::Local))
-                        .await;
-                    let light = function(&control.context, "one", "light:2");
-                    until(|| light.snapshot().lighting().unwrap().brightness_percent == Some(50.0))
-                        .await;
-                    let work = control.context.directory.borrow().devices["one"]
-                        .work
-                        .clone()
-                        .unwrap();
-                    assert_eq!(work.bindings().len(), 2);
-                    let action = light.begin_light_action(brightness(70.0), true).unwrap();
-                    action.accepted().await.unwrap();
-                    let seen = peer.state.borrow();
-                    let (_, last) = seen
-                        .seen
-                        .iter()
-                        .rev()
-                        .find(|(op, _)| op == "rpcReq")
-                        .unwrap();
-                    let params = last["rpc"]["params"].as_array().unwrap();
-                    assert_eq!(params.len(), 1);
-                    assert_eq!(params[0]["siid"], 2);
-                    assert_eq!(params[0]["piid"], 2);
-                    assert_eq!(params[0]["value"], 70);
-                })
-                .await;
-            },
-        ),
-    );
+    block_on(Rig::light("yeelink.light.nl2").run(|c| async move {
+        c.announce();
+        let peer = Rc::new(Peer::default());
+        peer.value("one", POWER, json!(true));
+        let control = &c;
+        c.peer(peer, |peer| async move {
+            until(|| control.context.active_notification("one") == Some(PathKind::Local)).await;
+            let light = function(&control.context, "one", "light:2");
+            until(|| {
+                light
+                    .snapshot()
+                    .power()
+                    .and_then(crate::device::Power::value)
+                    == Some(true)
+            })
+            .await;
+            let work = control.context.directory.borrow().devices["one"]
+                .work
+                .clone()
+                .unwrap();
+            assert_eq!(work.bindings().len(), 1);
+            light.execute(Command::Off).await.unwrap();
+            let seen = peer.state.borrow();
+            let (_, last) = seen
+                .seen
+                .iter()
+                .rev()
+                .find(|(op, _)| op == "rpcReq")
+                .unwrap();
+            let params = last["rpc"]["params"].as_array().unwrap();
+            assert_eq!(params.len(), 1);
+            assert_eq!(params[0]["siid"], 2);
+            assert_eq!(params[0]["piid"], 1);
+            assert_eq!(params[0]["value"], false);
+        })
+        .await;
+    }));
+    block_on(Rig::light("yeelink.light.monoa").run(|c| async move {
+        c.announce();
+        let peer = Rc::new(Peer::default());
+        peer.value("one", POWER, json!(true));
+        peer.value("one", BRIGHTNESS, json!(50));
+        let control = &c;
+        c.peer(peer, |peer| async move {
+            until(|| control.context.active_notification("one") == Some(PathKind::Local)).await;
+            let light = function(&control.context, "one", "light:2");
+            until(|| light.snapshot().lighting().unwrap().brightness_percent == Some(50.0)).await;
+            let work = control.context.directory.borrow().devices["one"]
+                .work
+                .clone()
+                .unwrap();
+            assert_eq!(work.bindings().len(), 2);
+            let action = light.begin_light_action(brightness(70.0), true).unwrap();
+            action.accepted().await.unwrap();
+            let seen = peer.state.borrow();
+            let (_, last) = seen
+                .seen
+                .iter()
+                .rev()
+                .find(|(op, _)| op == "rpcReq")
+                .unwrap();
+            let params = last["rpc"]["params"].as_array().unwrap();
+            assert_eq!(params.len(), 1);
+            assert_eq!(params[0]["siid"], 2);
+            assert_eq!(params[0]["piid"], 2);
+            assert_eq!(params[0]["value"], 70);
+        })
+        .await;
+    }));
 }
 
 #[test]

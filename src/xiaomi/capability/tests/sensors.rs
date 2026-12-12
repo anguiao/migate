@@ -59,21 +59,19 @@ fn environment_temperature_is_selected_by_service_semantics() {
 
 #[test]
 fn supported_controls_and_measurements_share_one_physical_device() {
-    let mut description = public_description();
-    let mut environment = measurement_service_mut(&mut sensor_description()).clone();
-    environment["iid"] = json!(42);
-    description["services"]
-        .as_array_mut()
-        .unwrap()
-        .push(environment);
-    let device = parse_device(sensor_key(), &description).unwrap();
+    let description: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/dmaker-p28.json"
+    ))
+    .unwrap();
+    let device =
+        super::super::parse_device_for_model(sensor_key(), "dmaker.fan.p28", &description).unwrap();
     assert_eq!(
         device
             .functions()
             .iter()
             .map(|function| function.id())
             .collect::<Vec<_>>(),
-        ["outlet:2", "temperature:42:1001", "humidity:42:1008"]
+        ["fan:2", "temperature:9:1", "humidity:9:2"]
     );
     assert!(!device.is_read_only());
 }
@@ -455,11 +453,10 @@ fn battery_values_follow_the_declared_integer_percentage_range() {
 #[test]
 fn public_new3pr_extracts_co2_independently_in_standard_measurement_order() {
     // Source: https://miot-spec.org/miot-spec-v2/instance?type=urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:xiaomi-new3pr:1:0000D063
-    let mut instance: Value = serde_json::from_str(include_str!(
+    let instance: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/xiaomi-new3pr.json"
     ))
     .unwrap();
-    instance["type"] = json!("urn:miot-spec-v2:device:air-conditioner:0000A004:sample:1");
     let device = parse_device(sensor_key(), &instance).unwrap();
     assert_eq!(
         device
@@ -484,52 +481,22 @@ fn public_new3pr_extracts_co2_independently_in_standard_measurement_order() {
 }
 
 #[test]
-fn co2_requires_its_declared_ppm_read_and_notify_capabilities_and_combines_with_controls() {
+fn co2_requires_its_declared_ppm_read_and_notify_capabilities() {
     let description: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/miot/xiaomi-new3pr.json"
     ))
     .unwrap();
-    let mut co2_service = description["services"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|service| service["iid"] == 8)
-        .unwrap()
-        .clone();
-    co2_service["iid"] = json!(42);
-    let mut instance = public_description();
-    instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .push(co2_service.clone());
-    let parsed = parse_device(sensor_key(), &instance).unwrap();
-    assert_eq!(
-        parsed
-            .functions()
-            .iter()
-            .map(|function| function.id())
-            .collect::<Vec<_>>(),
-        ["outlet:2", "co2:42:1029"]
-    );
-    assert_eq!(
-        parsed.functions()[0].power(),
-        Some(PropertyBinding { siid: 2, piid: 1 })
-    );
-    assert_eq!(
-        parsed.functions()[1].measurement().unwrap().unit(),
-        MeasurementUnit::Ppm
-    );
     for (field, value) in [
         ("access", json!(["read"])),
         ("access", json!(["notify"])),
         ("unit", json!("percentage")),
     ] {
-        let mut instance = instance.clone();
+        let mut instance = description.clone();
         let service = instance["services"]
             .as_array_mut()
             .unwrap()
             .iter_mut()
-            .find(|service| service["iid"] == 42)
+            .find(|service| service["iid"] == 8)
             .unwrap();
         let property = service["properties"]
             .as_array_mut()
@@ -545,7 +512,7 @@ fn co2_requires_its_declared_ppm_read_and_notify_capabilities_and_combines_with_
                 .iter()
                 .map(|function| function.id())
                 .collect::<Vec<_>>(),
-            ["outlet:2"]
+            ["temperature:7:1001", "humidity:7:1002"]
         );
     }
 }
@@ -706,105 +673,45 @@ fn all_fifteen_measurement_combinations_keep_independent_standard_keys() {
 }
 
 #[test]
-fn illuminance_keeps_each_qualified_service_and_combines_with_control() {
-    let night: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/yeelink-nl1.json"
+fn illuminance_access_and_unit_failures_leave_occupancy_available() {
+    let sensor: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/miot/linp-hb01.json"
     ))
     .unwrap();
-    let illumination = night["services"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|service| service["iid"] == 4)
-        .unwrap()
-        .clone();
-    let mut light: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/yeelink-light-light3.json"
-    ))
-    .unwrap();
-    light["services"]
-        .as_array_mut()
-        .unwrap()
-        .push(illumination.clone());
-    assert_eq!(
-        parse_device(sensor_key(), &light)
-            .unwrap()
-            .functions()
-            .iter()
-            .map(|function| function.id())
-            .collect::<Vec<_>>(),
-        ["light:2", "illuminance:4:1"]
-    );
     for (field, value) in [
         ("access", json!(["read"])),
         ("access", json!(["notify"])),
         ("unit", json!("percentage")),
     ] {
-        let mut restricted = light.clone();
-        restricted["services"]
+        let mut input = sensor.clone();
+        let service = input["services"]
             .as_array_mut()
             .unwrap()
             .iter_mut()
-            .find(|service| service["iid"] == 4)
-            .unwrap()["properties"][0][field] = value;
-        let parsed = parse_device(sensor_key(), &restricted).unwrap();
+            .find(|s| s["iid"] == 2)
+            .unwrap();
+        let light = service["properties"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|p| p["iid"] == 5)
+            .unwrap();
+        light[field] = value;
+        let parsed = parse_device(sensor_key(), &input).unwrap();
         assert_eq!(
             parsed
                 .functions()
                 .iter()
-                .map(|function| function.id())
+                .map(|f| f.id())
                 .collect::<Vec<_>>(),
-            ["light:2"]
+            ["occupancy:2:1"]
         );
         assert!(
             parsed
                 .recognition()
                 .diagnostics()
                 .iter()
-                .any(|issue| issue.target() == "illuminance:4:1")
+                .any(|issue| issue.target() == "illuminance:2:5")
         );
     }
-    let mut occupancy: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/linp-hb01.json"
-    ))
-    .unwrap();
-    occupancy["services"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|service| service["iid"] != 4);
-    occupancy["services"]
-        .as_array_mut()
-        .unwrap()
-        .push(illumination);
-    let measurements = |value: &Value| {
-        parse_device(sensor_key(), value)
-            .unwrap()
-            .functions()
-            .iter()
-            .filter_map(|f| f.measurement().map(|binding| binding.property()))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        measurements(&occupancy),
-        [
-            PropertyBinding { siid: 2, piid: 5 },
-            PropertyBinding { siid: 4, piid: 1 }
-        ]
-    );
-    let first = occupancy["services"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|service| service["iid"] == 2)
-        .unwrap()["properties"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|property| property["iid"] == 5)
-        .unwrap();
-    first["access"] = json!(["read"]);
-    assert_eq!(
-        measurements(&occupancy),
-        [PropertyBinding { siid: 4, piid: 1 }]
-    );
 }

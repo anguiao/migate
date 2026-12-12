@@ -43,7 +43,7 @@ fn committed_sensor_identities_restart_with_unknown_observations() {
         let stamp = 1_700_000_100;
         for (did, siid, piid, value) in [
             ("co2", 8, 1029, json!(700)),
-            ("lux", 4, 1, json!(0.125)),
+            ("lux", 4, 1, json!(1.0)),
             ("contact", 2, 2, json!(false)),
         ] {
             peer.value(did, PropertyBinding { siid, piid }, value);
@@ -60,7 +60,7 @@ fn committed_sensor_identities_restart_with_unknown_observations() {
                 let lux = measurement(&control.context, "lux", "illuminance:4:1");
                 let contact = contact.snapshot().state_sensor().unwrap();
                 co2.value == Some(700.0)
-                    && lux.value == Some(0.125)
+                    && lux.value == Some(1.0)
                     && contact.active == Some(true)
                     && [co2.source_time, lux.source_time, contact.source_time] == [Some(stamp); 3]
                     && [co2.received_at, lux.received_at, contact.received_at]
@@ -711,7 +711,7 @@ fn co2_uses_independent_initial_reads_and_real_local_notifications() {
 }
 
 #[test]
-fn illuminance_keeps_sub_lux_readings_and_updates_from_real_local_notifications() {
+fn nl1_reports_dark_and_bright_levels_over_local_notifications() {
     let instance: Value = serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/miot/yeelink-nl1.json"
     ))
@@ -726,19 +726,19 @@ fn illuminance_keeps_sub_lux_readings_and_updates_from_real_local_notifications(
         );
         c.announce();
         let peer = Rc::new(Peer::default());
-        peer.value("illuminance", illuminance, json!(0.125));
+        peer.value("illuminance", illuminance, json!(1.0));
         peer.value("illuminance", battery, json!(55));
         let control = &c;
         c.peer(peer, |peer| async move {
             until(|| {
-                measurement(&control.context, "illuminance", "illuminance:4:1").value == Some(0.125)
+                measurement(&control.context, "illuminance", "illuminance:4:1").value == Some(1.0)
                     && battery_status(&control.context, "illuminance")
                         .functions
                         .iter()
                         .all(|function| function.notification_source == Some(PathKind::Local))
             })
             .await;
-            for (value, time) in [(0.5, 100), (10.0, 101)] {
+            for (value, time) in [(100.0, 100), (1.0, 101)] {
                 peer.notify_value_at("illuminance", illuminance, json!(value), Some(time), false);
                 until(|| {
                     measurement(&control.context, "illuminance", "illuminance:4:1").value

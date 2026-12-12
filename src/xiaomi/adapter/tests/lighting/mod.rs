@@ -2,23 +2,6 @@ use super::*;
 use crate::device::{LightColorTarget, LightDimension, LightMode, LightTarget, Rgb};
 use crate::xiaomi::capability::PropertyBinding;
 
-fn profile_instance(brightness: bool, temperature: bool) -> Value {
-    let mut instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/xiaomi-light-ceil04.json"
-    ))
-    .unwrap();
-    instance["services"][1]["properties"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|property| {
-            let kind = property["type"].as_str().unwrap_or_default();
-            kind.contains(":on:")
-                || (brightness && kind.contains(":brightness:"))
-                || (temperature && kind.contains(":color-temperature:"))
-        });
-    instance
-}
-
 const BRIGHTNESS: PropertyBinding = PropertyBinding { siid: 2, piid: 2 };
 const TEMPERATURE: PropertyBinding = PropertyBinding { siid: 2, piid: 3 };
 const COLOR: PropertyBinding = PropertyBinding { siid: 4, piid: 1 };

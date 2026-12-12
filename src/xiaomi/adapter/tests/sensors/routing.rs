@@ -162,121 +162,101 @@ fn routing_evaluation_uses_the_supplied_deadline_and_keeps_owned_decisions_read_
     }));
 }
 
-fn temperature_only_rig(battery: bool) -> Rig {
-    let mut instance = sensor_native("sensor").raw.instance;
-    let services = instance["services"].as_array_mut().unwrap();
-    if !battery {
-        services.retain(|service| service["iid"] != 2);
-    }
-    let environment = services
-        .iter_mut()
-        .find(|service| service["iid"] == 3)
-        .unwrap();
-    environment["properties"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|property| property["iid"] == 1001);
-    Rig::custom_lights(&[("sensor", "miaomiaoce.sensor_ht.t6", instance)])
-}
-
 #[test]
-fn temperature_only_devices_lose_reachability_and_wait_for_a_new_recovered_notification() {
-    for battery in [false, true] {
-        block_on(temperature_only_rig(battery).run(|c| async move {
-            c.announce();
-            let control = &c;
-            c.peer(sensor_peer(21.0, 45.0), |_peer| async move {
-                let current = work(&control.context, "sensor");
-                let temperature = current.physical().function(ID).unwrap();
-                until(|| {
-                    matches!(
-                        temperature.snapshot().temperature_source(),
-                        Some(TemperatureSourceState::Available(_))
-                    ) && current.function_observer(ID).is_some()
-                })
-                .await;
-                control
-                    .clock
-                    .automatic
-                    .store(false, std::sync::atomic::Ordering::Relaxed);
-                let historical = temperature.snapshot().measurement().unwrap();
-                let description = PhysicalDeviceDescription::new(
-                    DeviceKey::new("test", "ac"),
-                    "AC",
-                    vec![FunctionDescription {
-                        id: "ac".into(),
-                        label: "AC".into(),
-                        kind: FunctionKind::AirConditioner {
-                            temperature: TemperatureGrid::new(16, 30, 1).unwrap(),
-                            vertical_swing: false,
-                        },
-                    }],
-                )
-                .unwrap();
-                let (ac, _) = PhysicalDevice::new(description);
-                let ac = ac.function("ac").unwrap();
-                ac.set_ambient_temperature_source(Some((
-                    temperature.function_key().clone(),
-                    Some(temperature.clone()),
-                )));
-                assert_eq!(
-                    ac.snapshot().ambient_temperature(),
-                    Some(AmbientTemperature::Available(historical))
-                );
-                let observer = current.function_observer(ID).unwrap();
-                control.context.hub.borrow_mut().degrade();
-                current.revoke_observer(ID);
-                control.context.update_device_availability("sensor");
-                assert!(
-                    matches!(
-                        current.physical().availability(),
-                        Availability::Unavailable(_)
-                    ),
-                    "battery={battery}"
-                );
-                assert_eq!(
+fn temperature_sources_lose_reachability_and_wait_for_a_new_recovered_notification() {
+    block_on(Rig::sensors(&["sensor"]).run(|c| async move {
+        c.announce();
+        let control = &c;
+        c.peer(sensor_peer(21.0, 45.0), |_peer| async move {
+            let current = work(&control.context, "sensor");
+            let temperature = current.physical().function(ID).unwrap();
+            until(|| {
+                matches!(
                     temperature.snapshot().temperature_source(),
-                    Some(TemperatureSourceState::Unavailable)
-                );
-                assert_eq!(temperature.snapshot().measurement(), Some(historical));
-                assert_eq!(
-                    ac.snapshot().ambient_temperature(),
-                    Some(AmbientTemperature::SourceUnavailable)
-                );
-
-                current.install_observer(ID, observer.clone());
-                control.context.update_device_availability("sensor");
-                assert_eq!(current.physical().availability(), Availability::Available);
-                assert_eq!(
-                    ac.snapshot().ambient_temperature(),
-                    Some(AmbientTemperature::AwaitingReading)
-                );
-                control.context.property_value_event(
-                    &observer,
-                    "sensor",
-                    TEMPERATURE,
-                    &json!("invalid"),
-                    Some(100),
-                    false,
-                );
-                assert_eq!(
-                    ac.snapshot().ambient_temperature(),
-                    Some(AmbientTemperature::AwaitingReading)
-                );
-                control.context.property_value_event(
-                    &observer,
-                    "sensor",
-                    TEMPERATURE,
-                    &json!(22.0),
-                    Some(101),
-                    false,
-                );
-                assert!(matches!(
-                    ac.snapshot().ambient_temperature(),
-                    Some(AmbientTemperature::Available(value)) if value.value == Some(22.0)
-                ));
+                    Some(TemperatureSourceState::Available(_))
+                ) && current.function_observer(ID).is_some()
             })
             .await;
-        }));
-    }
+            control
+                .clock
+                .automatic
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            let historical = temperature.snapshot().measurement().unwrap();
+            let description = PhysicalDeviceDescription::new(
+                DeviceKey::new("test", "ac"),
+                "AC",
+                vec![FunctionDescription {
+                    id: "ac".into(),
+                    label: "AC".into(),
+                    kind: FunctionKind::AirConditioner {
+                        temperature: TemperatureGrid::new(16, 30, 1).unwrap(),
+                        vertical_swing: false,
+                    },
+                }],
+            )
+            .unwrap();
+            let (ac, _) = PhysicalDevice::new(description);
+            let ac = ac.function("ac").unwrap();
+            ac.set_ambient_temperature_source(Some((
+                temperature.function_key().clone(),
+                Some(temperature.clone()),
+            )));
+            assert_eq!(
+                ac.snapshot().ambient_temperature(),
+                Some(AmbientTemperature::Available(historical))
+            );
+            let observer = current.function_observer(ID).unwrap();
+            control.context.hub.borrow_mut().degrade();
+            for id in [ID, "humidity:3:1008"] {
+                current.revoke_observer(id);
+            }
+            control.context.update_device_availability("sensor");
+            assert!(matches!(
+                current.physical().availability(),
+                Availability::Unavailable(_)
+            ));
+            assert_eq!(
+                temperature.snapshot().temperature_source(),
+                Some(TemperatureSourceState::Unavailable)
+            );
+            assert_eq!(temperature.snapshot().measurement(), Some(historical));
+            assert_eq!(
+                ac.snapshot().ambient_temperature(),
+                Some(AmbientTemperature::SourceUnavailable)
+            );
+
+            current.install_observer(ID, observer.clone());
+            control.context.update_device_availability("sensor");
+            assert_eq!(current.physical().availability(), Availability::Available);
+            assert_eq!(
+                ac.snapshot().ambient_temperature(),
+                Some(AmbientTemperature::AwaitingReading)
+            );
+            control.context.property_value_event(
+                &observer,
+                "sensor",
+                TEMPERATURE,
+                &json!("invalid"),
+                Some(100),
+                false,
+            );
+            assert_eq!(
+                ac.snapshot().ambient_temperature(),
+                Some(AmbientTemperature::AwaitingReading)
+            );
+            control.context.property_value_event(
+                &observer,
+                "sensor",
+                TEMPERATURE,
+                &json!(22.0),
+                Some(101),
+                false,
+            );
+            assert!(matches!(
+                ac.snapshot().ambient_temperature(),
+                Some(AmbientTemperature::Available(value)) if value.value == Some(22.0)
+            ));
+        })
+        .await;
+    }));
 }

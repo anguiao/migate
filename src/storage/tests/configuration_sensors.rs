@@ -3,7 +3,7 @@
 use super::configuration::{
     fixture, load, native_document, next, save, scope, seed, set_native_document,
 };
-use crate::configuration::tests::support::{sensor, without_battery};
+use crate::configuration::tests::support::sensor;
 use crate::xiaomi::capability::tests::source::SourceFixture;
 use crate::{
     configuration::CommittedConfiguration,
@@ -11,8 +11,6 @@ use crate::{
     xiaomi::capability::{MeasurementUnit, NumericFormat, PropertyBinding},
 };
 use serde_json::{Value, json};
-
-const OUTLET: &str = include_str!("../../../tests/fixtures/miot/outlet.json");
 
 #[test]
 fn recognizing_humidity_appends_one_endpoint_to_the_existing_sensor() {
@@ -45,19 +43,14 @@ fn recognizing_humidity_appends_one_endpoint_to_the_existing_sensor() {
 }
 
 #[test]
-fn mixed_controls_measurements_and_battery_round_trip_without_replanning() {
+fn fan_control_and_measurements_round_trip_without_replanning() {
     let directory = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(directory.path()).unwrap();
-    let original = sensor("sensor");
-    let mut instance = original.raw.instance;
-    instance["type"] = json!("urn:miot-spec-v2:device:outlet:0000A002:sample:1");
-    instance["services"][1]["iid"] = json!(40);
-    let outlet: Value = serde_json::from_str(OUTLET).unwrap();
-    instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .push(outlet["services"][1].clone());
-    let native = SourceFixture::new("sensor", "sample", instance);
+    let native = fixture(
+        "fan",
+        "dmaker.fan.p28",
+        include_str!("../../../tests/fixtures/miot/dmaker-p28.json"),
+    );
     let planned = next(
         &CommittedConfiguration::empty(),
         scope("account", "home"),
@@ -73,7 +66,7 @@ fn mixed_controls_measurements_and_battery_round_trip_without_replanning() {
             .iter()
             .map(|function| function.id.as_str())
             .collect::<Vec<_>>(),
-        ["outlet:2", "temperature:3:1001", "humidity:3:1008"]
+        ["fan:2", "temperature:9:1", "humidity:9:2"]
     );
     assert!(
         restored.devices[0]
@@ -88,7 +81,7 @@ fn mixed_controls_measurements_and_battery_round_trip_without_replanning() {
             .unwrap()
             .device()
             .battery()
-            .is_some()
+            .is_none()
     );
     let unchanged = next(
         &restored,
@@ -289,7 +282,11 @@ fn invalid_sensor_measurement_ranges_are_rejected_at_the_storage_boundary() {
 fn native_measurement_metadata_is_preserved_without_a_battery_field() {
     let dir = tempfile::tempdir().unwrap();
     let store = crate::storage::Store::open(dir.path()).unwrap();
-    let sensor = without_battery(sensor("sensor"));
+    let sensor = fixture(
+        "sensor",
+        "lumi.sensor_ht.gl02",
+        include_str!("../../../tests/fixtures/miot/lumi-gl02.json"),
+    );
     let planned = next(
         &CommittedConfiguration::empty(),
         scope("account", "home"),
@@ -313,22 +310,11 @@ fn native_measurement_metadata_is_preserved_without_a_battery_field() {
 #[test]
 fn co2_configuration_restores_identity_native_binding_and_endpoints() {
     let directory = tempfile::tempdir().unwrap();
-    let original = fixture(
+    let native = fixture(
         "co2",
         "xiaomi.sensor_ht.new3pr",
         include_str!("../../../tests/fixtures/miot/xiaomi-new3pr.json"),
     );
-    let mut instance = original.raw.instance;
-    for service in instance["services"].as_array_mut().unwrap() {
-        service.as_object_mut().unwrap().remove("events");
-        if let Some(properties) = service["properties"].as_array_mut() {
-            properties.retain(|property| {
-                let urn = property["type"].as_str().unwrap();
-                urn.contains(":property:co2-density:") || urn.contains(":property:battery-level:")
-            });
-        }
-    }
-    let native = SourceFixture::new("co2", "xiaomi.sensor_ht.new3pr", instance);
     let store = crate::storage::Store::open(directory.path()).unwrap();
     let planned = next(
         &CommittedConfiguration::empty(),
@@ -342,10 +328,22 @@ fn co2_configuration_restores_identity_native_binding_and_endpoints() {
     let restored = load(&reopened);
     assert_eq!(restored, planned);
     let device = &restored.devices[0];
-    assert_eq!(device.functions.len(), 1);
-    assert_ne!(device.functions[0].endpoint, device.endpoint);
-    let co2 = &device.native.as_ref().unwrap().device().functions()[0];
-    assert_eq!(co2.id(), "co2:8:1029");
+    assert_eq!(device.functions.len(), 3);
+    assert!(
+        device
+            .functions
+            .iter()
+            .all(|f| f.endpoint != device.endpoint)
+    );
+    let co2 = device
+        .native
+        .as_ref()
+        .unwrap()
+        .device()
+        .functions()
+        .iter()
+        .find(|f| f.id() == "co2:8:1029")
+        .unwrap();
     assert_eq!(
         co2.kind(),
         FunctionKind::CarbonDioxide(MeasurementRange::new(400.0, 5000.0).unwrap())

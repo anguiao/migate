@@ -141,55 +141,52 @@ fn addressing_is_explicit_and_invalid_commands_produce_no_writes() {
 fn explicit_target_does_not_redirect_a_mixed_device_command() {
     block_on(async {
         let (_dir, store, status, mut devices, mut existing_receivers) = fixture();
-        let (physical, mut receivers) = PhysicalDevice::new(
-            PhysicalDeviceDescription::new(
-                DeviceKey::new("xiaomi", "mixed"),
-                "Mixed",
-                vec![
-                    FunctionDescription {
-                        id: "outlet:2".into(),
-                        label: "Power".into(),
-                        kind: FunctionKind::Outlet,
-                    },
-                    FunctionDescription {
-                        id: "temperature:3:1001".into(),
-                        label: "Temperature".into(),
-                        kind: FunctionKind::Temperature(
-                            crate::device::MeasurementRange::new(-30.0, 100.0).unwrap(),
-                        ),
-                    },
-                ],
-            )
+        let native = crate::xiaomi::capability::tests::source::SourceFixture::new(
+            "mixed",
+            "dmaker.fan.p28",
+            serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/miot/dmaker-p28.json"
+            ))
             .unwrap(),
         );
+        let (physical, mut receivers) =
+            PhysicalDevice::new(native.physical_description("Living room fan"));
         physical.set_availability(Availability::Available);
-        add_device(&store, &physical.description());
+        support::add_native(&store, &physical.description(), native);
         devices.push(physical.clone());
         for (line, expected) in [
             ("on mixed", "Invalid command usage"),
             ("on mixed missing", "Unknown function"),
-            ("on mixed temperature:3:1001", "does not support"),
+            ("on mixed temperature:9:1", "does not support"),
         ] {
             let result = handle_line(&devices, &store.devices(), &status, line)
                 .await
                 .unwrap()
                 .unwrap();
             assert!(result.contains(expected), "{line}: {result}");
-            assert!(poll_once(receivers[0].next_power()).await.is_none());
+            assert!(poll_once(receivers[0].next_operation()).await.is_none());
             for receiver in &mut existing_receivers {
                 assert!(poll_once(receiver.next_power()).await.is_none());
             }
         }
         let (result, ()) = future::zip(
-            handle_line(&devices, &store.devices(), &status, "on mixed outlet:2"),
+            handle_line(&devices, &store.devices(), &status, "on mixed fan:2"),
             async {
-                let request = receivers[0].next_power().await.unwrap();
-                assert!(request.target);
+                let crate::device::DeviceRequest::Fan(request) =
+                    receivers[0].next_operation().await.unwrap()
+                else {
+                    panic!("expected a fan request")
+                };
+                assert_eq!(request.command, crate::device::FanCommand::Power(true));
+                request
+                    .mark_sent(crate::device::FanStep::Power(true))
+                    .unwrap();
+                request.step_accepted().unwrap();
                 request.accept().unwrap();
             },
         )
         .await;
-        assert_eq!(result.unwrap().unwrap(), "mixed/outlet:2: command accepted");
+        assert_eq!(result.unwrap().unwrap(), "mixed/fan:2: command accepted");
     });
 }
 

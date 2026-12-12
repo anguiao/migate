@@ -23,6 +23,14 @@ impl Context<'_> {
 }
 
 pub(super) fn add_device(store: &Store, description: &PhysicalDeviceDescription) {
+    add_native(store, description, native_for(description));
+}
+
+pub(super) fn add_native(
+    store: &Store,
+    description: &PhysicalDeviceDescription,
+    native: crate::xiaomi::capability::tests::source::SourceFixture,
+) {
     let mut configuration = store.devices().load_configuration().unwrap();
     assert!(configuration.device(description.key()).is_none());
     let endpoint = configuration
@@ -35,7 +43,6 @@ pub(super) fn add_device(store: &Store, description: &PhysicalDeviceDescription)
         .max()
         .unwrap_or(1)
         + 1;
-    let native = native_for(description);
     let native_description = native.physical_description(description.label());
     let mut device = crate::storage::tests::fixtures::identity(&native_description, endpoint);
     configuration.descriptions.push(native.raw.clone());

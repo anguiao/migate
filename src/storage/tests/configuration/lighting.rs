@@ -4,24 +4,20 @@ use super::*;
 fn each_light_profile_round_trips_its_bindings_and_endpoint_identity() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let mut lights: Vec<_> = [("switch", false), ("dimmer", true)]
-        .into_iter()
-        .map(|(id, brightness)| {
-            let mut instance: Value = serde_json::from_str(CEILING).unwrap();
-            instance["services"][1]["properties"]
-                .as_array_mut()
-                .unwrap()
-                .retain(|property| {
-                    let kind = property["type"].as_str().unwrap();
-                    kind.contains(":on:") || (brightness && kind.contains(":brightness:"))
-                });
-            native(id, "xiaomi.light.ceil04", instance)
-        })
-        .collect();
-    lights.extend([
+    let lights = vec![
+        fixture(
+            "switch",
+            "yeelink.light.nl2",
+            include_str!("../../../../tests/fixtures/miot/yeelink-light-nl2.json"),
+        ),
+        fixture(
+            "dimmer",
+            "yeelink.light.monoa",
+            include_str!("../../../../tests/fixtures/miot/yeelink-light-monoa.json"),
+        ),
         fixture("ct", "xiaomi.light.ceil04", CEILING),
         fixture("rgb", "devcea.light.ls2307", LS2307),
-    ]);
+    ];
     let expected = seed(&store, lights);
     drop(store);
     let restored = load(&Store::open(dir.path()).unwrap());

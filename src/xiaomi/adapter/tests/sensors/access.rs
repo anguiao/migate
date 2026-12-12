@@ -2,75 +2,34 @@
 
 use super::*;
 
-fn mixed_proxy_instance() -> Value {
-    let mut instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/xiaomi-light-ceil04.json"
-    ))
-    .unwrap();
-    let sensor: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/miaomiaoce-t6.json"
-    ))
-    .unwrap();
-    let mut environment = sensor["services"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|service| service["iid"] == 3)
-        .unwrap()
-        .clone();
-    environment["iid"] = json!(42);
-    instance["services"]
-        .as_array_mut()
-        .unwrap()
-        .push(environment);
-    instance
+fn mixed_proxy_rig() -> Rig {
+    Rig::custom_lights(&[(
+        "proxy.sensor",
+        "dmaker.fan.p28",
+        serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/miot/dmaker-p28.json"
+        ))
+        .unwrap(),
+    )])
 }
 
 #[test]
 fn mixed_proxy_read_only_functions_do_not_require_an_eligible_control_path() {
-    let mut instance = mixed_proxy_instance();
-    let magnet: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/isa-dw2hl.json"
-    ))
-    .unwrap();
-    let mut service = magnet["services"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|service| {
-            service["type"]
-                .as_str()
-                .unwrap()
-                .contains(":magnet-sensor:")
-        })
-        .unwrap()
-        .clone();
-    service["iid"] = json!(43);
-    instance["services"].as_array_mut().unwrap().push(service);
-    let rig = Rig::custom_lights(&[("proxy.sensor", "xiaomi.light.ceil04", instance)]);
+    let rig = mixed_proxy_rig();
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.online.clear();
         cloud
             .raw_values
-            .insert(("proxy.sensor".into(), 43, 2), json!(false));
+            .insert(("proxy.sensor".into(), 9, 1), json!(21.0));
         cloud
             .raw_values
-            .insert(("proxy.sensor".into(), 42, 1001), json!(21.0));
-        cloud
-            .raw_values
-            .insert(("proxy.sensor".into(), 42, 1008), json!(45.0));
+            .insert(("proxy.sensor".into(), 9, 2), json!(45.0));
     }
     block_on(rig.run(|c| async move {
         until(|| {
-            measurement(&c.context, "proxy.sensor", "temperature:42:1001").value == Some(21.0)
-                && measurement(&c.context, "proxy.sensor", "humidity:42:1008").value == Some(45.0)
-                && function(&c.context, "proxy.sensor", "contact:43:2")
-                    .snapshot()
-                    .state_sensor()
-                    .unwrap()
-                    .active
-                    == Some(true)
+            measurement(&c.context, "proxy.sensor", "temperature:9:1").value == Some(21.0)
+                && measurement(&c.context, "proxy.sensor", "humidity:9:2").value == Some(45.0)
         })
         .await;
         let status = battery_status(&c.context, "proxy.sensor");
@@ -81,7 +40,7 @@ fn mixed_proxy_read_only_functions_do_not_require_an_eligible_control_path() {
             status
                 .functions
                 .iter()
-                .find(|function| function.function == "light:2")
+                .find(|function| function.function == "fan:2")
                 .unwrap()
                 .selected_read
                 .is_none()
@@ -90,7 +49,7 @@ fn mixed_proxy_read_only_functions_do_not_require_an_eligible_control_path() {
             status
                 .functions
                 .iter()
-                .filter(|function| function.function != "light:2")
+                .filter(|function| function.function != "fan:2")
                 .all(|function| function.selected_read == Some(PathKind::Cloud))
         );
         assert_eq!(
@@ -102,11 +61,7 @@ fn mixed_proxy_read_only_functions_do_not_require_an_eligible_control_path() {
 
 #[test]
 fn mixed_proxy_cloud_notifications_cannot_borrow_another_functions_access() {
-    let (rig, listener, cloud) = with_cloud_rig(Rig::custom_lights(&[(
-        "proxy.sensor",
-        "xiaomi.light.ceil04",
-        mixed_proxy_instance(),
-    )]));
+    let (rig, listener, cloud) = with_cloud_rig(mixed_proxy_rig());
     block_on(rig.run(|c| async move {
         future::or(cloud.run(&listener), async {
             until(|| {
@@ -117,18 +72,19 @@ fn mixed_proxy_cloud_notifications_cannot_borrow_another_functions_access() {
             })
             .await;
             let current = work(&c.context, "proxy.sensor");
-            let source = current.function_observer("light:2").unwrap();
+            let source = current.function_observer("fan:2").unwrap();
             let power = current
                 .native
                 .device()
                 .functions()
                 .iter()
-                .find(|function| function.id() == "light:2")
+                .find(|function| function.id() == "fan:2")
                 .unwrap()
                 .power()
                 .unwrap();
-            let main = current.physical().function("light:2").unwrap();
-            main.observe(false);
+            let main = current.physical().function("fan:2").unwrap();
+            main.observe_fan(crate::device::FanValue::Power(false), None, 0);
+            assert_eq!(main.snapshot().power(), Some(Power::Off));
 
             // Revoke the actual control eligibility and deliver queued values
             // synchronously, before asynchronous source selection can run.
@@ -142,14 +98,11 @@ fn mixed_proxy_cloud_notifications_cannot_borrow_another_functions_access() {
                 .as_mut()
                 .unwrap()
                 .online = false;
-            assert!(current.function_observer("light:2").is_some());
+            assert!(current.function_observer("fan:2").is_some());
             c.context.property_value_event(
                 &source,
                 "proxy.sensor",
-                PropertyBinding {
-                    siid: 42,
-                    piid: 1001,
-                },
+                PropertyBinding { siid: 9, piid: 1 },
                 &json!(22.0),
                 Some(1),
                 false,
@@ -163,7 +116,7 @@ fn mixed_proxy_cloud_notifications_cannot_borrow_another_functions_access() {
                 false,
             );
             assert_eq!(
-                measurement(&c.context, "proxy.sensor", "temperature:42:1001").value,
+                measurement(&c.context, "proxy.sensor", "temperature:9:1").value,
                 Some(22.0)
             );
             assert_eq!(main.snapshot().power(), Some(Power::Off));

@@ -7,16 +7,21 @@ use crate::{
 
 #[test]
 fn fan_configuration_restores_shape_identity_and_unknown_state() {
-    for swing in [true, false] {
+    for (model, data, swing) in [
+        (
+            "dmaker.fan.p5c",
+            include_str!("../../../tests/fixtures/miot/dmaker-p5c.json"),
+            true,
+        ),
+        (
+            "opple.fan.fan",
+            include_str!("../../../tests/fixtures/miot/opple-fan.json"),
+            false,
+        ),
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::storage::Store::open(directory.path()).unwrap();
-        let mut instance: serde_json::Value =
-            serde_json::from_str(include_str!("../../../tests/fixtures/miot/dmaker-p5c.json"))
-                .unwrap();
-        if !swing {
-            instance["services"][1]["properties"][3]["access"] = serde_json::json!(["read"]);
-        }
-        let native = SourceFixture::new("fan", "dmaker.fan.p5c", instance);
+        let native = SourceFixture::new("fan", model, serde_json::from_str(data).unwrap());
         let planned = next(
             &CommittedConfiguration::empty(),
             scope("account", "home"),
