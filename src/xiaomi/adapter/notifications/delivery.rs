@@ -405,25 +405,6 @@ impl Context {
         if !self.current_notifications(handle) {
             return;
         }
-        if let Some(slot) = self.directory.borrow_mut().devices.get_mut(did) {
-            if let Some(access) = &mut slot.cloud_access {
-                if online != access.online
-                    && let Some(work) = &slot.work
-                {
-                    work.retry_subscriptions();
-                }
-                access.online = online;
-            } else {
-                self.request_sync();
-                return;
-            }
-        } else {
-            return;
-        }
-        // Online reports only update this path's access, never HTTP/auth suspension.
-        self.update_availability(did);
-        self.update_device_routing(did, "cloud online conditions changed");
-        self.changed.notify(usize::MAX);
-        self.refresh_changed.notify(usize::MAX);
+        self.cloud_online(did, Some(online), "cloud online conditions changed");
     }
 }

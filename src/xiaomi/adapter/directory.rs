@@ -325,23 +325,12 @@ impl Directory {
         }
     }
 
-    pub(super) fn device_error(&mut self, did: &str, error: &CloudError) -> bool {
+    pub(super) fn forbid_cloud_access(&mut self, did: &str) -> bool {
         let Some(slot) = self.devices.get_mut(did) else {
             return false;
         };
-        let mut changed = false;
-        if error.is_device_offline()
-            && let Some(access) = &mut slot.cloud_access
-            && access.online
-        {
-            access.online = false;
-            changed = true;
-        }
-        if error.is_device_forbidden() && !slot.cloud_forbidden {
-            slot.cloud_forbidden = true;
-            changed = true;
-        }
-        changed
+        slot.online_check = None;
+        !std::mem::replace(&mut slot.cloud_forbidden, true)
     }
 
     pub(super) fn problem(&self) -> Option<&str> {
@@ -362,6 +351,10 @@ impl Directory {
 
     pub(super) fn begin_sync(&mut self) {
         self.sync_not_before = None;
+        // A full sync covers earlier rejections, but not ones received during the fetch.
+        for slot in self.devices.values_mut() {
+            slot.online_check = None;
+        }
     }
 
     pub(super) fn sync_failed(&mut self, now: Duration) -> Duration {
@@ -395,6 +388,8 @@ pub(super) struct DeviceSlot {
     pub(super) work: Option<Rc<DeviceWork>>,
     pub(super) cloud_access: Option<CloudDeviceInfo>,
     pub(super) cloud_forbidden: bool,
+    /// The rejection that triggered a pending or in-flight online check.
+    pub(super) online_check: Option<Rc<CloudError>>,
     /// The one in-flight directory load and the model/URN target it may
     /// apply. `None` target is a genuine first read without metadata facts.
     pub(super) loading: Option<Loading>,
@@ -432,6 +427,14 @@ pub(super) struct Loading {
     pub(super) target: Option<(String, String)>,
 }
 impl DeviceSlot {
+    /// A new state notification or permission rejection supersedes the query.
+    pub(super) fn finish_online_check(&mut self, check: &Rc<CloudError>) -> bool {
+        self.online_check
+            .take_if(|current| Rc::ptr_eq(current, check))
+            .is_some()
+            && !self.cloud_forbidden
+    }
+
     fn update_description_name(&mut self, name: &Option<String>) {
         if name.is_some()
             && let Some(source) = &mut self.latest_description

@@ -1,13 +1,13 @@
-use super::{model::AdapterError, state::Context};
+use super::{model::AdapterError, routing::CloudPath, state::Context};
 use crate::{
     configuration::{Scope, Withdrawal},
     device::DeviceKey,
     xiaomi::{
         auth::{AuthenticationState, FailureReason},
         catalog::{self, CatalogError},
-        cloud::CloudClient,
+        cloud::{CloudClient, CloudError},
         discovery::Discovery,
-        mijia::CloudGroupStatus,
+        mijia::{CloudDeviceInfo, CloudGroupStatus, OwnedHome},
     },
 };
 use futures_lite::future;
@@ -24,6 +24,7 @@ pub(super) async fn run(
     context: Rc<Context>,
 ) -> Result<(), AdapterError> {
     let mut due = context.clock.now();
+    let mut synced_home = None;
     loop {
         let listener = context.sync_changed.listen();
         let floor = context.directory.borrow().sync_deadline();
@@ -36,14 +37,17 @@ pub(super) async fn run(
             .await;
             continue;
         }
-        context.directory.borrow_mut().begin_sync();
         if !context.sync_requested.replace(false) && context.clock.now() < due {
+            if let Some(home) = &synced_home {
+                context.check_online(home).await;
+            }
             future::or(context.clock.wait_until(due), async {
                 listener.await;
             })
             .await;
             continue;
         }
+        context.directory.borrow_mut().begin_sync();
         if context.mijia_path().is_none() {
             let credentials = context.credentials_changed.listen();
             future::or(
@@ -313,22 +317,7 @@ pub(super) async fn run(
                 .map(|(did, _)| did.clone())
                 .collect::<Vec<_>>()
         };
-        let Some(infos) = future::or(
-            async {
-                context.mijia_retired(token).await;
-                None
-            },
-            async {
-                Some(
-                    context
-                        .mijia
-                        .get_home_devices(&token.session, &home, &requested)
-                        .await,
-                )
-            },
-        )
-        .await
-        else {
+        let Some(infos) = context.home_device_info(token, &home, &requested).await else {
             context.reload_credentials();
             context.request_sync();
             continue;
@@ -337,10 +326,7 @@ pub(super) async fn run(
             continue;
         }
         let infos = match infos {
-            Ok(infos) => infos
-                .into_iter()
-                .map(|info| (info.did.clone(), info))
-                .collect::<BTreeMap<_, _>>(),
+            Ok(infos) => infos,
             Err(error) => {
                 context.cloud_error(token, None, &error);
                 context.discard_rematch();
@@ -594,6 +580,7 @@ pub(super) async fn run(
             context.sync_groups(cloud, token, &update.active)?;
         }
         context.stage();
+        synced_home = Some(home);
         due = if catalog.is_some() {
             context.clock.now() + MEMBER_INTERVAL
         } else {
@@ -606,6 +593,92 @@ pub(super) async fn run(
 }
 
 impl Context {
+    async fn home_device_info(
+        &self,
+        path: &CloudPath,
+        home: &OwnedHome,
+        requested: &[String],
+    ) -> Option<Result<BTreeMap<String, CloudDeviceInfo>, CloudError>> {
+        let fetch = self.mijia.get_home_devices(&path.session, home, requested);
+        let result = future::or(
+            async {
+                self.mijia_retired(path).await;
+                None
+            },
+            async { Some(fetch.await) },
+        )
+        .await?;
+        Some(result.map(|infos| {
+            infos
+                .into_iter()
+                .map(|info| (info.did.clone(), info))
+                .collect()
+        }))
+    }
+
+    /// Query rejected devices between full syncs. Only the full directory
+    /// establishes membership, group relations and description targets.
+    async fn check_online(&self, home: &OwnedHome) {
+        let checks = {
+            let live = self.directory.borrow();
+            live.devices
+                .iter()
+                .filter_map(|(did, slot)| {
+                    let check = slot.online_check.clone()?;
+                    let work = slot.work.clone()?;
+                    let record = live.group(did).map_or(did, |group| &group.record_did);
+                    Some((record.clone(), (work, check)))
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        if checks.is_empty()
+            || !self.directory.borrow().scope_valid()
+            || self.credentials.borrow().http_paused()
+        {
+            return;
+        }
+        let Some(path) = self.mijia_path() else {
+            return;
+        };
+        if path.uid != home.uid || path.home_id.as_ref() != Some(&home.home_id) {
+            return;
+        }
+        let requested = checks.keys().cloned().collect::<Vec<_>>();
+        let infos = match self.home_device_info(&path, home, &requested).await {
+            Some(Ok(infos)) => Some(infos),
+            Some(Err(error)) => {
+                if error.is_unauthorized() {
+                    self.cloud_error(&path, None, &error);
+                }
+                log::warn!("Cloud online check failed: {error}");
+                None
+            }
+            None => None,
+        };
+        let current = self.current_mijia(&path) && self.directory.borrow().scope_valid();
+        for (record, (work, check)) in checks {
+            let did = &work.key.id;
+            let pending = self
+                .directory
+                .borrow_mut()
+                .devices
+                .get_mut(did)
+                .is_some_and(|slot| slot.finish_online_check(&check));
+            if pending
+                && current
+                && !work.life.is_closed()
+                && let Some(infos) = &infos
+            {
+                let online = infos.get(&record).map(|info| info.online);
+                self.cloud_online(
+                    did,
+                    online,
+                    &format!("Cloud information refreshed after {check}"),
+                );
+            }
+        }
+    }
+
     fn discard_rematch(&self) {
         if self.configuration.borrow().waiting_for_home {
             self.directory.borrow_mut().discard_rematch();

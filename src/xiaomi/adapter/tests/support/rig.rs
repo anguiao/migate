@@ -45,6 +45,7 @@ pub(in super::super) struct CloudState {
     pub(in super::super) sts_requests: usize,
     pub(in super::super) online: BTreeSet<String>,
     pub(in super::super) infos: usize,
+    pub(in super::super) last_info_dids: Value,
     pub(in super::super) omitted_info: BTreeSet<String>,
     pub(in super::super) info_status: u16,
     pub(in super::super) info_gate: Option<flume::Receiver<()>>,
@@ -696,11 +697,15 @@ impl Rig {
                     let value = json!({"code":0,"result":{"list":list,"has_more":state.catalog_partial,"next_start_did":Value::Null}});
                     return MockResponse::json(200, &value.to_string());
                 }
-                if requested
-                    .iter()
-                    .all(|did| info_dids.contains(did.as_str().unwrap()))
-                {
+                if requested.iter().all(|did| {
+                    info_dids.contains(did.as_str().unwrap())
+                        || state
+                            .catalog_groups
+                            .iter()
+                            .any(|group| group["did"] == *did)
+                }) {
                     state.infos += 1;
+                    state.last_info_dids = body["dids"].clone();
                     let list = records
                         .iter()
                         .filter(|record| {
@@ -708,6 +713,13 @@ impl Rig {
                             state.members.contains(did) && !state.omitted_info.contains(did)
                         })
                         .map(|record| cloud_record(&state, record))
+                        .chain(
+                            state
+                                .catalog_groups
+                                .iter()
+                                .filter(|group| requested.contains(&group["did"]))
+                                .cloned(),
+                        )
                         .collect::<Vec<_>>();
                     let value =
                         json!({"code":0,"result":{"list":list,"has_more":state.info_partial}});

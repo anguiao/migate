@@ -199,7 +199,7 @@ fn first_cloud_read_failure_unblocks_without_waiting_for_its_retry() {
 }
 
 #[test]
-fn cloud_offline_result_counts_before_it_retires_the_read_path() {
+fn offline_read_finishes_without_retry_before_the_online_check_completes() {
     let rig = Rig::new(true, &["one"]);
     let (release, gate) = flume::bounded(1);
     {
@@ -214,8 +214,23 @@ fn cloud_offline_result_counts_before_it_retires_the_read_path() {
         until(|| !c.cloud.lock().unwrap().property_reads.is_empty()).await;
         assert!(c.context.cloud_candidate("one", true).is_ok());
         assert!(!source.initial_reads_ready(&configuration));
+        c.cloud.lock().unwrap().online.remove("one");
+        let (checked, checking) = flume::bounded(1);
+        c.cloud.lock().unwrap().info_gate = Some(checking);
         release.send(()).unwrap();
         until(|| source.initial_reads_ready(&configuration)).await;
+        assert!(c.context.cloud_candidate("one", true).is_ok());
+        let device = work(&c.context, "one");
+        assert!(
+            device
+                .refresh
+                .borrow()
+                .property_problem("outlet:2", POWER)
+                .is_some()
+        );
+        assert!(!device.refresh.borrow().contains("outlet:2", POWER));
+        checked.send(()).unwrap();
+        until(|| c.context.cloud_candidate("one", true).is_err()).await;
         assert!(
             !c.context.directory.borrow().devices["one"]
                 .cloud_access

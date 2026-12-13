@@ -178,11 +178,13 @@ fn foreground_cloud_read_device_rejection_only_revokes_the_affected_device() {
             c.clock
                 .automatic
                 .store(false, std::sync::atomic::Ordering::Relaxed);
-            c.cloud
-                .lock()
-                .unwrap()
-                .read_codes
-                .insert(("one".into(), 2, 1), code);
+            {
+                let mut cloud = c.cloud.lock().unwrap();
+                cloud.read_codes.insert(("one".into(), 2, 1), code);
+                if code == -704_042_011 {
+                    cloud.online.remove("one");
+                }
+            }
             let before = cloud_reads(&c, "one", 2);
             work(&c, "one").refresh_property("outlet:2", PropertyBinding { siid: 2, piid: 1 });
             c.clock.advance(Duration::from_millis(201));

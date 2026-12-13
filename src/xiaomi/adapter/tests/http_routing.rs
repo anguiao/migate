@@ -35,9 +35,24 @@ fn ble_and_proxy_cloud_routes_ignore_the_online_flag_for_writable_properties() {
                 assert_eq!(routes.read.selected_kind(), Some(PathKind::Cloud));
                 assert_eq!(routes.notification_source, Some(PathKind::Cloud));
                 assert_eq!(cloud.count(&format!("device/{did}/state/#")), 0);
+                let before = c.cloud.lock().unwrap().infos;
+                c.cloud.lock().unwrap().property_code = -704_042_011;
+                assert!(matches!(
+                    light.execute(Command::On).await,
+                    Err(crate::device::CommandError::Rejected(_))
+                ));
+                until(|| {
+                    c.cloud.lock().unwrap().infos > before
+                        && c.context.directory.borrow().devices[did]
+                            .online_check
+                            .is_none()
+                })
+                .await;
+                assert_eq!(c.context.device_routes(did).physical_online, None);
+                c.cloud.lock().unwrap().property_code = 0;
                 light.execute(Command::On).await.unwrap();
             }
-            assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), dids.len());
+            assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), 2 * dids.len());
         })
         .await;
     }));
@@ -223,8 +238,107 @@ fn background_property_http_failure_keeps_both_cloud_controls_available() {
 }
 
 #[test]
-fn background_property_device_errors_revoke_only_current_device_access() {
-    for code in [-704_042_011, -704_010_000, -704_012_904, -704_012_905] {
+fn offline_write_rechecks_only_the_target_without_replaying_or_assuming_it_is_offline() {
+    let rig = Rig::new(true, &["one", "two"]);
+    rig.cloud
+        .lock()
+        .unwrap()
+        .online
+        .extend(["one".into(), "two".into()]);
+    block_on(rig.run(|c| async move {
+        cloud_ready(&c, &["one", "two"]).await;
+        let one = function(&c.context, "one", "outlet:2");
+        until(|| one.snapshot().power() == Some(Power::Off)).await;
+        let (release, gate) = flume::bounded(1);
+        let (homes, infos) = {
+            let mut cloud = c.cloud.lock().unwrap();
+            cloud.property_code = -704_042_011;
+            cloud.info_gate = Some(gate);
+            (cloud.homes, cloud.infos)
+        };
+        assert_eq!(
+            one.execute(Command::On).await,
+            Err(crate::device::CommandError::Rejected(
+                "cloud code -704042011".into()
+            ))
+        );
+        until(|| c.cloud.lock().unwrap().infos > infos).await;
+        assert_eq!(one.snapshot().availability, Availability::Available);
+        {
+            let mut cloud = c.cloud.lock().unwrap();
+            assert_eq!(cloud.infos, infos + 1);
+            assert_eq!(cloud.last_info_dids, json!(["one"]));
+            assert_eq!(cloud.homes, homes);
+            cloud.info_gate = None;
+            cloud.property_code = 0;
+        }
+        release.send(()).unwrap();
+        until(|| {
+            c.context.directory.borrow().devices["one"]
+                .online_check
+                .is_none()
+        })
+        .await;
+        assert_eq!(one.snapshot().power(), Some(Power::Off));
+        assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 1);
+        one.execute(Command::On).await.unwrap();
+        assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 2);
+    }));
+}
+
+#[test]
+fn an_online_check_cannot_override_newer_notifications_or_permission_errors() {
+    let dids = ["one", "two", "three"];
+    let (rig, listener, peer) = with_cloud_peer(&dids);
+    block_on(rig.run(|c| async move {
+        future::or(peer.run(&listener), async {
+            cloud_ready(&c, &dids).await;
+            until(|| cloud_active(&c, "one")).await;
+            let (release, gate) = flume::bounded(1);
+            let before = {
+                let mut state = c.cloud.lock().unwrap();
+                state.omitted_info.insert("three".into());
+                state.info_gate = Some(gate);
+                state.infos
+            };
+            let token = c.context.mijia_path().unwrap();
+            let rejected = |did, code| {
+                c.context.cloud_error(
+                    &token,
+                    Some(did),
+                    &CloudError::new("get properties", CloudErrorKind::PropertyRejected(code)),
+                );
+            };
+            for did in dids {
+                rejected(did, -704_042_011);
+            }
+            until(|| c.cloud.lock().unwrap().infos > before).await;
+            rejected("one", -704_042_011);
+            peer.online("one", false);
+            until(|| c.context.device_routes("one").physical_online == Some(false)).await;
+            rejected("two", -704_012_904);
+            release.send(()).unwrap();
+            until(|| {
+                c.context.directory.borrow().devices["three"]
+                    .cloud_access
+                    .is_none()
+            })
+            .await;
+            assert_eq!(c.cloud.lock().unwrap().infos, before + 1);
+            assert_eq!(c.context.device_routes("one").physical_online, Some(false));
+            assert!(c.context.directory.borrow().devices["two"].cloud_forbidden);
+            for did in dids {
+                assert!(c.context.cloud_candidate(did, true).is_err());
+                assert!(c.context.cloud_candidate(did, false).is_err());
+            }
+        })
+        .await;
+    }));
+}
+
+#[test]
+fn background_permission_errors_revoke_only_current_device_access() {
+    for code in [-704_010_000, -704_012_904, -704_012_905] {
         let rig = Rig::new(true, &["one", "two"]);
         rig.cloud
             .lock()
@@ -270,8 +384,19 @@ fn retired_background_read_keeps_device_access_but_current_token_rejection_is_pr
             CloudErrorKind::PropertyRejected(-704_042_011),
         );
         let unauthorized = CloudError::new("get properties", CloudErrorKind::Unauthorized);
+        c.context.cloud_property_read_error(&stale, &work, &offline);
+        assert!(
+            c.context.directory.borrow().devices["one"]
+                .online_check
+                .is_none()
+        );
         work.life.close();
         c.context.cloud_property_read_error(&token, &work, &offline);
+        assert!(
+            c.context.directory.borrow().devices["one"]
+                .online_check
+                .is_none()
+        );
         assert!(
             c.context.directory.borrow().devices["one"]
                 .cloud_access
@@ -396,8 +521,8 @@ fn http_temporary_failure_pauses_the_account_until_a_complete_scoped_sync() {
 }
 
 #[test]
-fn http_device_errors_only_suspend_the_target_and_other_business_errors_keep_it_available() {
-    for code in [-704_042_011, -704_010_000, -704_012_904, -9] {
+fn http_permission_errors_only_suspend_the_target_and_other_business_errors_keep_it_available() {
+    for code in [-704_010_000, -704_012_904, -9] {
         let rig = Rig::new(true, &["one", "two"]);
         rig.cloud
             .lock()

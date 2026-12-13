@@ -43,6 +43,7 @@ pub(super) enum ReadResult {
     Observed,
     Retired,
     Failed(String),
+    Offline(String),
 }
 
 fn record_battery_read(work: &DeviceWork, read: &Refresh, result: &ReadResult) {
@@ -57,7 +58,9 @@ fn record_battery_read(work: &DeviceWork, read: &Refresh, result: &ReadResult) {
     }
     match result {
         ReadResult::Observed => work.set_battery_read_problem(None),
-        ReadResult::Failed(problem) => work.set_battery_read_problem(Some(problem.clone())),
+        ReadResult::Failed(problem) | ReadResult::Offline(problem) => {
+            work.set_battery_read_problem(Some(problem.clone()))
+        }
         ReadResult::Retired => {}
     }
 }
@@ -338,16 +341,17 @@ impl RefreshState {
         if !self.required(&read) {
             return;
         }
+        let retry = !read.periodic && matches!(result, ReadResult::Failed(_));
         match result {
             ReadResult::Observed => {
                 self.problems.remove(&read.key());
             }
             ReadResult::Retired if read.periodic => {}
             ReadResult::Retired => self.requeue(read),
-            ReadResult::Failed(problem) => {
+            ReadResult::Failed(problem) | ReadResult::Offline(problem) => {
                 self.resolve_initial(&read.id, read.input);
                 self.problems.insert(read.key(), problem);
-                if read.periodic {
+                if !retry {
                     return;
                 }
                 if read.attempts == 3 {

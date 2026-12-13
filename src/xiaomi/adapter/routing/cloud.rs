@@ -1,5 +1,5 @@
 use super::*;
-use crate::xiaomi::cloud::CloudError;
+use crate::xiaomi::cloud::{CloudError, unreliable_online};
 use std::time::Duration;
 
 impl Context {
@@ -84,12 +84,56 @@ impl Context {
             self.update_all_availability();
             self.update_routing(&format!("Mijia HTTP request failed: {error}"));
         } else if let Some(did) = did {
-            let access_changed = self.directory.borrow_mut().device_error(did, error);
-            if access_changed {
+            if error.is_device_offline() {
+                if let Some(slot) = self.directory.borrow_mut().devices.get_mut(did)
+                    && !slot.cloud_forbidden
+                    && slot.online_check.is_none()
+                {
+                    slot.online_check = Some(Rc::new(error.clone()));
+                    self.sync_changed.notify(usize::MAX);
+                }
+            } else if error.is_device_forbidden()
+                && self.directory.borrow_mut().forbid_cloud_access(did)
+            {
                 self.update_availability(did);
                 self.update_device_routing(did, &format!("Mijia HTTP request failed: {error}"));
             }
         }
+        self.changed.notify(usize::MAX);
+        self.refresh_changed.notify(usize::MAX);
+    }
+    /// An omitted record withdraws cloud access, not home membership.
+    pub(in crate::xiaomi::adapter) fn cloud_online(
+        &self,
+        did: &str,
+        online: Option<bool>,
+        reason: &str,
+    ) {
+        {
+            let mut live = self.directory.borrow_mut();
+            let Some(slot) = live.devices.get_mut(did) else {
+                return;
+            };
+            slot.online_check = None;
+            let Some(access) = &mut slot.cloud_access else {
+                self.request_sync();
+                return;
+            };
+            if let Some(online) = online {
+                let changed = online != access.online;
+                access.online = online;
+                if !changed || unreliable_online(did) {
+                    return;
+                }
+                if let Some(work) = &slot.work {
+                    work.retry_subscriptions();
+                }
+            } else {
+                slot.cloud_access = None;
+            }
+        }
+        self.update_availability(did);
+        self.update_device_routing(did, reason);
         self.changed.notify(usize::MAX);
         self.refresh_changed.notify(usize::MAX);
     }

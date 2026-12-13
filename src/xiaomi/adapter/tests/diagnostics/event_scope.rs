@@ -66,12 +66,16 @@ fn cloud_write_device_errors_leave_other_devices_pending_until_their_own_event()
             let global = c.context.diagnostics().routing.last_switch_reason;
             pending_offline(&c, "two");
             c.cloud.lock().unwrap().property_code = code;
+            if code == -704_042_011 {
+                c.cloud.lock().unwrap().online.remove("one");
+            }
             assert!(matches!(
                 function(&c.context, "one", "outlet:2")
                     .execute(Command::On)
                     .await,
                 Err(crate::device::CommandError::Rejected(_))
             ));
+            until(|| c.context.cloud_candidate("one", true).is_err()).await;
             assert!(recorded(&c, "one").unwrap().contains(&code.to_string()));
             assert_pending_history(&c, "two", &other);
             assert_eq!(c.context.diagnostics().routing.last_switch_reason, global);

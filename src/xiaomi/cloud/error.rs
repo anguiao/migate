@@ -6,6 +6,7 @@ pub enum CloudErrorKind {
     HttpStatus(u16),
     Business(i64),
     PropertyRejected(i64),
+    ActionRejected(i64),
     Protocol,
     Network,
     Timeout,
@@ -59,6 +60,7 @@ impl CloudError {
             CloudErrorKind::Unauthorized
                 | CloudErrorKind::Business(-704_012_903..=-704_012_901)
                 | CloudErrorKind::PropertyRejected(-704_012_903..=-704_012_901)
+                | CloudErrorKind::ActionRejected(-704_012_903..=-704_012_901)
         )
     }
     pub fn is_timeout(&self) -> bool {
@@ -72,15 +74,22 @@ impl CloudError {
                 | CloudErrorKind::HttpStatus(408 | 429 | 500..=599)
         )
     }
-    // Xiaomi distinguishes device offline and access errors
-    // from property errors. Only a correlated item can invalidate device access.
+    // Only results correlated with a requested property or action identify a device.
+    fn device_code(&self) -> Option<i64> {
+        match self.kind {
+            CloudErrorKind::PropertyRejected(code) | CloudErrorKind::ActionRejected(code) => {
+                Some(code)
+            }
+            _ => None,
+        }
+    }
     pub fn is_device_offline(&self) -> bool {
-        matches!(self.kind, CloudErrorKind::PropertyRejected(-704_042_011))
+        self.device_code() == Some(-704_042_011)
     }
     pub fn is_device_forbidden(&self) -> bool {
         matches!(
-            self.kind,
-            CloudErrorKind::PropertyRejected(-704_010_000 | -704_012_904 | -704_012_905)
+            self.device_code(),
+            Some(-704_010_000 | -704_012_904 | -704_012_905)
         )
     }
     pub fn http_status(&self) -> Option<u16> {
@@ -113,6 +122,9 @@ impl fmt::Display for CloudError {
             }
             CloudErrorKind::PropertyRejected(code) => {
                 write!(formatter, "cloud property rejected with code {code}")
+            }
+            CloudErrorKind::ActionRejected(code) => {
+                write!(formatter, "cloud action rejected with code {code}")
             }
             CloudErrorKind::Protocol if self.invalid_signature => {
                 formatter.write_str("cloud rejected the request signature")

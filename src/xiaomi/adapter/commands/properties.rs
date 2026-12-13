@@ -24,7 +24,9 @@ type AfterWrite =
 pub(super) fn cloud_command_error(error: &CloudError) -> CommandError {
     match error.kind() {
         CloudErrorKind::Timeout => CommandError::Timeout,
-        CloudErrorKind::Business(code) | CloudErrorKind::PropertyRejected(code) => {
+        CloudErrorKind::Business(code)
+        | CloudErrorKind::PropertyRejected(code)
+        | CloudErrorKind::ActionRejected(code) => {
             CommandError::Rejected(format!("cloud code {code}"))
         }
         _ => CommandError::SendFailed(error.to_string()),
@@ -35,6 +37,7 @@ pub(super) fn cloud_receipt(error: &CloudError) -> StepReceipt {
         error.kind(),
         CloudErrorKind::Business(_)
             | CloudErrorKind::PropertyRejected(_)
+            | CloudErrorKind::ActionRejected(_)
             | CloudErrorKind::Unauthorized
     ) {
         StepReceipt::Rejected(error.to_string())

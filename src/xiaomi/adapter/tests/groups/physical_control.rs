@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn an_offline_group_write_rechecks_its_catalog_record_and_leaves_members_alone() {
+    let rig = repair_rig(0, true);
+    rig.cloud.lock().unwrap().catalog_groups = vec![group_record(
+        "group-record",
+        "group-1",
+        &["member-a", "member-b"],
+        true,
+    )];
+    block_on(rig.run(|c| async move {
+        repair_ready(&c).await;
+        {
+            let mut state = c.cloud.lock().unwrap();
+            state.property_code = -704_042_011;
+            state.catalog_groups[0]["isOnline"] = json!(false);
+        }
+        let light = function(&c.context, "group-1", "light:2");
+        assert!(matches!(
+            light.execute(Command::Off).await,
+            Err(crate::device::CommandError::Rejected(_))
+        ));
+        until(|| c.context.device_routes("group-1").physical_online == Some(false)).await;
+        assert_eq!(
+            c.cloud.lock().unwrap().last_info_dids,
+            json!(["group-record"])
+        );
+        for member in ["member-a", "member-b"] {
+            assert!(c.context.cloud_candidate(member, true).is_ok());
+        }
+    }));
+}
+
+#[test]
 fn physical_group_write_uses_its_own_did_and_read_owns_state() {
     let rig = Rig::new(false, &["one"]);
     let instance: Value = serde_json::from_str(include_str!(

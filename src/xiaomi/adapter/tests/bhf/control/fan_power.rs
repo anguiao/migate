@@ -78,6 +78,32 @@ fn a_rejected_speed_change_does_not_fail_an_existing_power_on() {
 }
 
 #[test]
+fn a_correlated_offline_action_refreshes_access_without_repeating_the_action() {
+    let (rig, listener, cloud) = rig();
+    block_on(rig.run(|c| async move {
+        future::or(cloud.run(&listener), async {
+            let blow = function(&c, BLOW);
+            eventually(|| blow.snapshot().fan().unwrap().speed.value == Some(2)).await;
+            {
+                let mut state = c.cloud.lock().unwrap();
+                state.action_code = -704_042_011;
+                state.online.remove(DID);
+            }
+            let low = blow.begin_fan(FanCommand::Speed(1)).unwrap();
+            assert!(matches!(
+                low.accepted().await,
+                Err(CommandError::Rejected(_))
+            ));
+            eventually(|| c.context.device_routes(DID).physical_online == Some(false)).await;
+            let state = c.cloud.lock().unwrap();
+            assert_eq!(state.action_requests.len(), 1);
+            assert!(state.numeric_writes.is_empty());
+        })
+        .await;
+    }));
+}
+
+#[test]
 fn a_cancelled_queued_low_only_satisfies_on_if_the_fan_is_still_running() {
     for (running, interlocked) in [(false, false), (true, false), (true, true)] {
         let (rig, listener, cloud) = rig();

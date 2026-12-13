@@ -256,10 +256,15 @@ pub(super) fn read_cloud_batch(
                     }
                 },
                 Some(Err(error)) => {
-                    ReadResult::Failed(work.problem_input("read", read.input, &error))
+                    let problem = work.problem_input("read", read.input, &error);
+                    if error.is_device_offline() {
+                        ReadResult::Offline(problem)
+                    } else {
+                        ReadResult::Failed(problem)
+                    }
                 }
             };
-            let current = !matches!(outcome, ReadResult::Failed(_))
+            let current = !matches!(outcome, ReadResult::Failed(_) | ReadResult::Offline(_))
                 || !ordered_read(&work, &read)
                 || work
                     .observations

@@ -158,7 +158,10 @@ impl Context {
             .borrow_mut()
             .devices
             .get_mut(did)
-            .and_then(|slot| slot.work.take());
+            .and_then(|slot| {
+                slot.online_check = None;
+                slot.work.take()
+            });
         if let Some(work) = work {
             let physical = work.physical();
             physical.set_availability(Availability::Unavailable("source retired".into()));

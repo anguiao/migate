@@ -403,46 +403,28 @@ async fn submit_low_speed(
             action.aiid,
             Vec::new(),
         )
-        .await;
-    let receipt = match &result {
-        Ok(action) if action.code == 0 => {
-            operation.receipts(vec![StepReceipt::Accepted]);
-            BatchReceipt {
-                result: Ok(()),
-                maintenance: None,
-            }
-        }
-        Ok(action) => {
-            let error = CloudError::new(
+        .await
+        .and_then(|action| match action.code {
+            0 => Ok(()),
+            code => Err(CloudError::new(
                 "invoke Xiaomi action",
-                crate::xiaomi::cloud::CloudErrorKind::Business(action.code),
-            );
-            operation.receipts(vec![cloud_receipt(&error)]);
+                crate::xiaomi::cloud::CloudErrorKind::ActionRejected(code),
+            )),
+        });
+    let (receipt, result) = match result {
+        Ok(()) => (StepReceipt::Accepted, Ok(())),
+        Err(error) => {
             context.cloud_error(
                 &credentials,
                 alive(work, sink).then_some(did.as_str()),
                 &error,
             );
-            BatchReceipt {
-                result: Err(CommandError::Rejected(format!(
-                    "cloud code {}",
-                    action.code
-                ))),
-                maintenance: None,
-            }
-        }
-        Err(error) => {
-            operation.receipts(vec![cloud_receipt(error)]);
-            context.cloud_error(
-                &credentials,
-                alive(work, sink).then_some(did.as_str()),
-                error,
-            );
-            BatchReceipt {
-                result: Err(cloud_command_error(error)),
-                maintenance: None,
-            }
+            (cloud_receipt(&error), Err(cloud_command_error(&error)))
         }
     };
-    BatchAttempt::Settled(receipt)
+    operation.receipts(vec![receipt]);
+    BatchAttempt::Settled(BatchReceipt {
+        result,
+        maintenance: None,
+    })
 }

@@ -170,6 +170,7 @@ fn malformed_periodic_response_preserves_correlated_offline_error() {
     block_on(rig.run(|c| async move {
         settled(&c, &["one"]).await;
         c.clock.automatic.store(false, Ordering::Relaxed);
+        c.cloud.lock().unwrap().online.remove("one");
         c.cloud.lock().unwrap().read_results = Some(vec![
             json!({"did":"one","siid":2,"piid":1,"code":-704_042_011}),
             json!({"did":"foreign","siid":2,"piid":1,"code":0,"value":true}),
