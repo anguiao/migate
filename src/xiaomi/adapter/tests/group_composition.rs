@@ -9,21 +9,15 @@ fn generic_rgb() -> Value {
     .unwrap()
 }
 
-fn group_rig(members: &[(&str, &str, Value)], physical: bool) -> Rig {
-    let rig = Rig::custom_lights(members);
-    let mut cloud = rig.cloud.lock().unwrap();
-    cloud.catalog_groups = vec![group_record(
+fn group_rig(lights: &[(&str, &str, Value)], physical: bool) -> Rig {
+    let rig = Rig::custom_lights(lights).with_group(
         "group-record",
         "group-1",
-        &members.iter().map(|(did, _, _)| *did).collect::<Vec<_>>(),
+        &["member-a", "member-b"],
         physical,
-    )];
-    let group = group_instance();
-    cloud
-        .catalog_instances
-        .insert(group["type"].as_str().unwrap().into(), group);
-    cloud.online.insert("group-1".into());
-    for did in members.iter().map(|(did, _, _)| *did).chain(["group-1"]) {
+    );
+    let mut cloud = rig.cloud.lock().unwrap();
+    for did in lights.iter().map(|(did, _, _)| *did).chain(["group-1"]) {
         cloud.online.insert(did.into());
         for (siid, piid, value) in [(2, 1, json!(true)), (2, 2, json!(50)), (2, 3, json!(3000))] {
             cloud.raw_values.insert((did.into(), siid, piid), value);
@@ -95,11 +89,17 @@ fn group_install_uses_the_latest_confirmed_name_after_a_held_description_load() 
 
 #[test]
 fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
-    let instance = generic_rgb();
+    let [before_upgrade, after_upgrade] = SourceFixture::strip6("member-c");
     let rig = group_rig(
         &[
-            ("member-a", "oeco.light.rgbcw", instance.clone()),
-            ("member-b", "oeco.light.rgbcw", instance.clone()),
+            ("member-a", "oeco.light.rgbcw", generic_rgb()),
+            ("member-b", "oeco.light.rgbcw", generic_rgb()),
+            (
+                "member-c",
+                "yeelink.light.strip6",
+                before_upgrade.raw.instance,
+            ),
+            ("member-d", "oeco.light.rgbcw", generic_rgb()),
         ],
         false,
     );
@@ -108,26 +108,28 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
         until(|| c.context.group_repair("group-1").is_some()).await;
         let before = c.store.devices().load_configuration().unwrap();
         let rules = c.context.graph.borrow().rules.clone();
-        let old_member = c.context.directory.borrow().devices["member-a"]
+        let old_member = c.context.directory.borrow().devices["member-c"]
             .work
             .clone()
             .unwrap();
-        let urn = "urn:miot-spec-v2:device:light:0000A001:oeco-rgbcw:2";
+        // C joins A while its new strip6 description is temporarily unreadable.
+        let revised = after_upgrade.raw.instance;
+        let urn = revised["type"].as_str().unwrap();
         {
             let mut cloud = c.cloud.lock().unwrap();
-            cloud.instance_types.insert("member-a".into(), urn.into());
+            cloud.instance_types.insert("member-c".into(), urn.into());
             cloud
                 .catalog_instances
                 .insert(urn.into(), json!({"type": urn, "services": [{}]}));
             cloud.members.push("two".into());
             cloud.catalog_groups = vec![
-                group_record("group-record", "group-1", &["member-a"], false),
-                group_record("new-record", "new-group", &["member-b"], false),
+                group_record("group-record", "group-1", &["member-a", "member-c"], false),
+                group_record("new-record", "new-group", &["member-b", "member-d"], false),
             ];
         }
         c.context.request_sync();
         until(|| {
-            c.context.directory.borrow().devices["member-a"]
+            c.context.directory.borrow().devices["member-c"]
                 .description_problem()
                 .is_some()
         })
@@ -140,7 +142,7 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
                 .iter()
                 .any(|group| {
                     group.membership.group_did == "group-1"
-                        && group.membership.members == ["member-a"]
+                        && group.membership.members == ["member-a", "member-c"]
                 })
         })
         .await;
@@ -154,7 +156,7 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
             })
         })
         .await;
-        // Unrelated B and a newly confirmed group wait for configured A.
+        // The new group and the unrelated outlet wait for C to recover.
         assert_eq!(c.store.devices().load_configuration().unwrap(), before);
         assert!(
             !c.publication
@@ -173,13 +175,11 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
         assert_eq!(c.context.graph.borrow().rules, rules);
         assert!(Rc::ptr_eq(
             &old_member,
-            c.context.directory.borrow().devices["member-a"]
+            c.context.directory.borrow().devices["member-c"]
                 .work
                 .as_ref()
                 .unwrap()
         ));
-        let mut revised = instance;
-        revised["type"] = json!(urn);
         c.cloud.lock().unwrap().catalog_groups[0]["spec_type"] = Value::Null;
         c.context.request_sync();
         until(|| {
@@ -198,7 +198,7 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
         c.context.request_sync();
         until(|| {
             let directory = c.context.directory.borrow();
-            directory.devices["member-a"]
+            directory.devices["member-c"]
                 .latest_description
                 .as_ref()
                 .is_some_and(|description| description.raw.instance_type == urn)
@@ -209,8 +209,9 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
         .await;
         assert_eq!(c.store.devices().load_configuration().unwrap(), before);
         assert_eq!(c.context.graph.borrow().rules, rules);
+        assert!(c.context.group_repair("group-1").is_some());
         c.cloud.lock().unwrap().catalog_groups[0] =
-            group_record("group-record", "group-1", &["member-a"], false);
+            group_record("group-record", "group-1", &["member-a", "member-c"], false);
         c.context.request_sync();
         until(|| {
             c.publication
@@ -218,8 +219,8 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
                 .configuration
                 .descriptions
                 .iter()
-                .any(|raw| raw.key.id == "member-a" && raw.instance_type == urn)
-                && c.context.graph.borrow().rules["group-1"].members.len() == 1
+                .any(|raw| raw.key.id == "member-c" && raw.instance_type == urn)
+                && c.context.graph.borrow().rules["group-1"].members.len() == 2
                 && c.publication
                     .current()
                     .derived
@@ -232,37 +233,40 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
                     .contains_key("new-group")
         })
         .await;
+        assert!(c.context.group_repair("new-group").is_some());
         let after = c.store.devices().load_configuration().unwrap();
         assert_eq!(
             after
                 .descriptions
                 .iter()
-                .find(|raw| raw.key.id == "member-a")
+                .find(|raw| raw.key.id == "member-c")
                 .unwrap()
                 .instance,
             revised
         );
-        assert_eq!(
-            after
+        for (did, members) in [
+            ("group-1", ["member-a", "member-c"]),
+            ("new-group", ["member-b", "member-d"]),
+        ] {
+            let group = after
                 .groups
                 .iter()
-                .find(|group| group.group_did == "group-1")
-                .unwrap()
-                .members,
-            ["member-a"]
-        );
+                .find(|group| group.group_did == did)
+                .unwrap();
+            assert_eq!(group.members, members);
+        }
         assert_eq!(
             after
-                .device(&DeviceKey::new("xiaomi", "member-a"))
+                .device(&DeviceKey::new("xiaomi", "member-c"))
                 .unwrap()
                 .endpoint,
             before
-                .device(&DeviceKey::new("xiaomi", "member-a"))
+                .device(&DeviceKey::new("xiaomi", "member-c"))
                 .unwrap()
                 .endpoint
         );
         assert!(c.context.diagnostics().pending.iter().all(|pending| {
-            pending.did != "member-a" || !pending.reason.contains("invalid MIoT description")
+            pending.did != "member-c" || !pending.reason.contains("invalid MIoT description")
         }));
     }));
 }
@@ -378,7 +382,14 @@ fn mixed_group_dispatches_standard_and_model_specific_color_bindings() {
 
 #[test]
 fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
-    let rig = Rig::fresh_light("devcea.light.ls2307");
+    let rig = Rig::light_catalog(
+        false,
+        &[
+            ("one", "devcea.light.ls2307"),
+            ("two", "yeelink.light.strip6"),
+        ],
+        &[],
+    );
     let missing_urn = rig
         .data
         .iter()
@@ -392,7 +403,7 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
     .unwrap();
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        let mut group = group_record("record", "group-1", &["one"], true);
+        let mut group = group_record("record", "group-1", &["one", "two"], true);
         group["model"] = json!("mijia.light.group4");
         group["spec_type"] = native["type"].clone();
         cloud.catalog_groups = vec![group];
@@ -414,7 +425,15 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
     }
     block_on(rig.run(|c| async move {
         c.announce();
-        until(|| c.context.graph.borrow().rules.contains_key("group-1")).await;
+        until(|| {
+            c.context
+                .graph
+                .borrow()
+                .rules
+                .get("group-1")
+                .is_some_and(|rule| rule.members.iter().any(|member| member.device.id == "two"))
+        })
+        .await;
         let group = function(&c.context, "group-1", "light:2");
         until(|| group.snapshot().power() == Some(Power::On)).await;
         let current = c.publication.current();
@@ -422,7 +441,13 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
         assert!(group.description().supports_rgb());
         assert!(served.repair.is_none());
         assert!(served.repair_reason.is_none());
-        assert!(current.derived.member_issues["group-1"][0].contains("description is missing"));
+        let rule = &current.derived.rules["group-1"];
+        assert_eq!(rule.confirmed_members, 2);
+        assert_eq!(rule.members.len(), 1);
+        assert!(
+            current.derived.member_issues["group-1"][0]
+                .contains("member one description is missing")
+        );
         group
             .begin_light_action(
                 LightTarget::rgb(None, Rgb::from_packed(0xaabbcc).unwrap()),

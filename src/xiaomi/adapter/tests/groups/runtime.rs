@@ -1,30 +1,21 @@
 use super::*;
 use crate::storage::tests::database::open_database;
 use diesel::connection::SimpleConnection;
+
 #[test]
 fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state() {
-    let rig = Rig::catalog(
+    let rig = Rig::light_catalog(
         false,
-        &["one", "two"],
-        &[(
-            "one",
-            "yeelink.light.strip6",
-            serde_json::from_str(include_str!(
-                "../../../../../tests/fixtures/miot/yeelink-strip6-v1.json"
-            ))
-            .unwrap(),
-        )],
+        &[
+            ("one", "yeelink.light.strip6"),
+            ("other", "yeelink.light.light3"),
+        ],
+        &["two"],
     )
+    .with_group("record-1", "group-1", &["one", "other"], false)
     .with_stall_timeout(Duration::from_secs(15));
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
-    let urn = instance["type"].as_str().unwrap().to_string();
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_instances.insert(urn, instance);
-        cloud.catalog_groups = vec![group_record("record-1", "group-1", &["one"], false)];
         cloud.online.insert("two".into());
         for (piid, value) in [(1, json!(false)), (2, json!(50)), (3, json!(3000))] {
             cloud.raw_values.insert(("group-1".into(), 2, piid), value);
@@ -33,21 +24,9 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
     block_on(rig.run_result_without_publication(|c| async move {
         c.announce();
         until(|| {
-            c.context
-                .directory
-                .borrow()
-                .confirmed_groups()
-                .iter()
-                .any(|group| {
-                    group.active
-                        && group
-                            .membership
-                            .members
-                            .iter()
-                            .any(|member| member == "one")
-                })
-        })
-        .await;
+            c.context.directory.borrow().group("group-1")
+                .is_some_and(|group| group.active && group.membership.members == ["one", "other"])
+        }).await;
         let port = free_udp_port();
         let store = c.store.clone();
         let identity = store.load_identity().unwrap();
@@ -94,26 +73,8 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
         let assertions = async {
             let group = DeviceKey::new("xiaomi", "group-1");
             let two = DeviceKey::new("xiaomi", "two");
-            until(|| {
-                store
-                    .devices()
-                    .load_configuration()
-                    .unwrap()
-                    .device(&group)
-                    .cloned()
-                    .is_some()
-            })
-            .await;
-            until(|| {
-                store
-                    .devices()
-                    .load_configuration()
-                    .unwrap()
-                    .device(&two)
-                    .cloned()
-                    .is_some()
-            })
-            .await;
+            wait_for_group_pair(&c).await;
+            until(|| store.devices().load_configuration().unwrap().admitted(&two)).await;
             until(|| runtime_socket_live(port)).await;
             let version = || store.devices().load_configuration().unwrap().root_version;
             let root_before = version();
@@ -139,13 +100,13 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
                 "{report}"
             );
             assert!(
-                report.contains("Native group (virtual): members one."),
+                report.contains("Native group (virtual): members one, other."),
                 "{report}"
             );
             let list = terminal_command(&mut terminal_input, &replies, "list").await;
             assert_eq!(
                 device_ids(&list),
-                BTreeSet::from(["group-1".into(), "one".into(), "two".into()])
+                BTreeSet::from(["group-1", "one", "other", "two"].map(String::from))
             );
             assert!(list.contains("one (name one):"), "{list}");
             assert!(list.contains("Matter: hidden or reserved;"), "{list}");
@@ -154,13 +115,12 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
 
             // Phase 1: a pure relation change rebuilds but must not bump any
             // configuration version. The unresolved member has no source device.
-            c.cloud.lock().unwrap().members.push("member-a".into());
-            c.cloud.lock().unwrap().catalog_groups = vec![group_record(
-                "record-1",
-                "group-1",
-                &["one", "member-a"],
-                false,
-            )];
+            {
+                let mut cloud = c.cloud.lock().unwrap();
+                cloud.members.push("member-a".into());
+                cloud.catalog_groups[0] =
+                    group_record("record-1", "group-1", &["one", "other", "member-a"], false);
+            }
             c.context.request_sync();
             until(|| {
                 store
@@ -181,12 +141,12 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
                 "{report}"
             );
             assert!(
-                report.contains("Native group (virtual): members member-a, one."),
+                report.contains("Native group (virtual): members member-a, one, other."),
                 "{report}"
             );
             assert_eq!(
                 device_ids(&report),
-                BTreeSet::from(["group-1".into(), "one".into(), "two".into()])
+                BTreeSet::from(["group-1", "one", "other", "two"].map(String::from))
             );
             let group_after_relation = store
                 .devices()
@@ -231,7 +191,8 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
             assert!(light.light_action_current(token));
 
             // Strip6 gains color temperature as the unresolved member leaves.
-            c.cloud.lock().unwrap().catalog_groups = vec![group_record("record-1","group-1",&["one"],false)];
+            c.cloud.lock().unwrap().catalog_groups[0] =
+                group_record("record-1", "group-1", &["one", "other"], false);
             c.upgrade_strip6();
             until(|| {
                 let saved = store.devices().load_configuration().unwrap();
@@ -239,7 +200,7 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
                     && saved
                         .groups
                         .iter()
-                        .any(|relation| relation.members == ["one"])
+                        .any(|relation| relation.members == ["one", "other"])
             })
             .await;
             assert!(
@@ -275,11 +236,11 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
                 "{report}"
             );
             assert!(
-                report.contains("Native group (virtual): members one."),
+                report.contains("Native group (virtual): members one, other."),
                 "{report}"
             );
             assert!(
-                report.contains("Effective temperature range: 1700–6500 K."),
+                report.contains("Effective temperature range: 2700–6500 K."),
                 "{report}"
             );
             assert!(!report.contains("Configuration apply failed:"), "{report}");
@@ -340,12 +301,8 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
             )
             .unwrap();
             let before_failure = runner_starts.get();
-            c.cloud.lock().unwrap().catalog_groups = vec![group_record(
-                "record-1",
-                "group-1",
-                &["one", "member-a"],
-                false,
-            )];
+            c.cloud.lock().unwrap().catalog_groups[0] =
+                group_record("record-1", "group-1", &["one", "other", "member-a"], false);
             c.context.request_sync();
             until(|| runner_starts.get() > before_failure).await;
             until(|| runtime_socket_live(port)).await;
@@ -356,7 +313,7 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
                     .iter()
                     .map(|member| member.device.id.as_str())
                     .collect::<Vec<_>>(),
-                ["one"]
+                ["one", "other"]
             );
             let group_after_failure = store
                 .devices()
@@ -387,18 +344,18 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
                 "{report}"
             );
             assert!(
-                report.contains("Native group (virtual): members one."),
+                report.contains("Native group (virtual): members one, other."),
                 "{report}"
             );
-            assert!(!report.contains("members member-a, one."), "{report}");
+            assert!(!report.contains("members member-a, one, other."), "{report}");
             assert!(
-                report.contains("Effective temperature range: 1700–6500 K."),
+                report.contains("Effective temperature range: 2700–6500 K."),
                 "{report}"
             );
             let list = terminal_command(&mut terminal_input, &replies, "list").await;
             assert_eq!(device_ids(&list), device_ids(&committed_list));
             assert!(
-                list.contains("Native group (virtual): members one."),
+                list.contains("Native group (virtual): members one, other."),
                 "{list}"
             );
             Ok::<(), crate::RuntimeError>(())

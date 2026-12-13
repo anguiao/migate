@@ -196,10 +196,6 @@ impl Rig {
     ) -> Self {
         Self::build_with(restore, members, None, None, devices, &[])
     }
-    pub(in super::super) fn fresh_light(model: &str) -> Self {
-        Self::build(false, &["one"], Some(model))
-    }
-
     pub(in super::super) fn light(model: &str) -> Self {
         Self::build(true, &["one"], Some(model))
     }

@@ -121,23 +121,20 @@ fn notification_after_write_preserves_state_and_advances_the_channel_fifo() {
 
 #[test]
 fn virtual_groups_follow_typed_members_and_new_relations_without_group_reads() {
-    let rig = Rig::lights(&[
-        ("one", "xiaomi.light.ceil04"),
-        ("two", "xiaomi.light.ceil04"),
-    ]);
+    let lights = ["one", "two", "three", "four"];
+    let rig = Rig::lights(&lights.map(|did| (did, "xiaomi.light.ceil04")))
+        .with_group("record-1", "group-1", &["one", "two"], false)
+        .with_group("record-2", "group-2", &["three", "four"], false);
+    let (rig, listener, peer) = with_cloud_rig(rig);
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        let instance = super::super::support::group_instance();
-        cloud
-            .catalog_instances
-            .insert(instance["type"].as_str().unwrap().into(), instance);
-        cloud.catalog_groups = vec![
-            super::super::support::group_record("record-1", "group-1", &["one"], false),
-            super::super::support::group_record("record-2", "group-2", &["two"], false),
-        ];
-        cloud.online.extend(["one", "two"].map(str::to_owned));
-        for did in ["one", "two"] {
-            for (piid, value) in [(1, json!(false)), (2, json!(50)), (3, json!(2700))] {
+        for did in lights {
+            let temperature = if matches!(did, "one" | "two") {
+                2700
+            } else {
+                3200
+            };
+            for (piid, value) in [(1, json!(false)), (2, json!(50)), (3, json!(temperature))] {
                 cloud.raw_values.insert((did.into(), 2, piid), value);
             }
         }
@@ -149,11 +146,6 @@ fn virtual_groups_follow_typed_members_and_new_relations_without_group_reads() {
             .raw_values
             .insert(("group-2".into(), 2, 1), json!(true));
     }
-    let listener = Async::<TcpListener>::bind(([127, 0, 0, 1], 0)).unwrap();
-    rig.network
-        .notification_address
-        .set(Some(listener.get_ref().local_addr().unwrap()));
-    let peer = Rc::new(CloudPeer::default());
     block_on(rig.run(|c| async move {
         let peer_run = peer.clone();
         future::or(peer_run.run(&listener), async {
@@ -166,12 +158,14 @@ fn virtual_groups_follow_typed_members_and_new_relations_without_group_reads() {
                 })
             })
             .await;
-            until(|| cloud_active(&c, "one") && cloud_active(&c, "two")).await;
+            until(|| lights.iter().all(|did| cloud_active(&c, did))).await;
             let first = function(&c.context, "group-1", "light:2");
             let second = function(&c.context, "group-2", "light:2");
             until(|| {
                 first.snapshot().power() == Some(Power::Off)
                     && second.snapshot().power() == Some(Power::Off)
+                    && first.snapshot().lighting().unwrap().temperature_kelvin == Some(2700)
+                    && second.snapshot().lighting().unwrap().temperature_kelvin == Some(3200)
             })
             .await;
 
@@ -189,11 +183,7 @@ fn virtual_groups_follow_typed_members_and_new_relations_without_group_reads() {
                     .unwrap()
                     .raw_values
                     .insert(("one".into(), 2, piid), value.clone());
-                peer.send(Packet::Publish(Publish::new(
-                    format!("device/one/up/properties_changed/2/{piid}"),
-                    QoS::AtMostOnce,
-                    json!({"params":{"did":"one","siid":2,"piid":piid,"value":value}}).to_string(),
-                )));
+                peer.property_at("one", 2, piid, value);
             }
             until(|| {
                 first.snapshot().lighting().is_some_and(|light| {
@@ -204,15 +194,14 @@ fn virtual_groups_follow_typed_members_and_new_relations_without_group_reads() {
 
             // Adding an already observed member applies its current state;
             // no new event or duplicate subscription is needed.
-            let subscriptions = peer.count("device/one/up/properties_changed/2/1");
+            let subscription = "device/one/up/properties_changed/2/1";
+            assert_eq!(peer.count(subscription), 1);
             c.cloud.lock().unwrap().catalog_groups[1] =
-                super::super::support::group_record("record-2", "group-2", &["two", "one"], false);
+                group_record("record-2", "group-2", &["three", "four", "one"], false);
             c.context.request_sync();
             until(|| second.snapshot().power() == Some(Power::On)).await;
-            assert_eq!(
-                peer.count("device/one/up/properties_changed/2/1"),
-                subscriptions
-            );
+            assert_eq!(second.snapshot().lighting(), first.snapshot().lighting());
+            assert_eq!(peer.count(subscription), 1);
             c.cloud
                 .lock()
                 .unwrap()
@@ -225,14 +214,35 @@ fn virtual_groups_follow_typed_members_and_new_relations_without_group_reads() {
             })
             .await;
 
-            // Losing a member's actual source invalidates both groups instead
-            // of treating the unavailable member as off.
+            // Neither group can confirm all lights are off. Each still has its
+            // own remaining members to supply color temperature.
             peer.online("one", false);
             until(|| {
                 first.snapshot().power() == Some(Power::Unknown)
                     && second.snapshot().power() == Some(Power::Unknown)
             })
             .await;
+            for (group, temperature) in [(&first, 2700), (&second, 3200)] {
+                let state = group.snapshot().lighting().unwrap();
+                assert_eq!(state.brightness_percent, None);
+                assert_eq!(state.temperature_kelvin, Some(temperature));
+                assert_eq!(state.mode, Some(crate::device::LightMode::Temperature));
+                assert_eq!(state.color, None);
+            }
+            peer.online("two", false);
+            until(|| {
+                first
+                    .snapshot()
+                    .lighting()
+                    .unwrap()
+                    .temperature_kelvin
+                    .is_none()
+            })
+            .await;
+            assert_eq!(
+                second.snapshot().lighting().unwrap().temperature_kelvin,
+                Some(3200)
+            );
             let cleared = first.snapshot().lighting().unwrap();
             assert_eq!(cleared.brightness_percent, None);
             assert_eq!(cleared.temperature_kelvin, None);

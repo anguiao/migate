@@ -344,11 +344,16 @@ fn physical_group_membership_change_preserves_other_pending_history() {
 
 #[test]
 fn changed_group_membership_processes_the_group_without_consuming_old_or_new_members() {
-    let (rig, listener, cloud) = with_cloud_rig(repair_rig(0, true));
+    let rig = color_group_rig(&["member-a", "member-b", "member-c"], 0, true);
+    let (rig, listener, cloud) = with_cloud_rig(rig);
     block_on(rig.run(|c| async move {
         future::or(cloud.run(&listener), async {
             repair_ready(&c).await;
-            until(|| c.context.active_notification("group-1") == Some(PathKind::Cloud)).await;
+            until(|| {
+                c.context.active_notification("group-1") == Some(PathKind::Cloud)
+                    && cloud_active(&c, "member-c")
+            })
+            .await;
             c.clock
                 .automatic
                 .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -370,7 +375,7 @@ fn changed_group_membership_processes_the_group_without_consuming_old_or_new_mem
                 .get_mut("member-b")
                 .unwrap()
                 .cloud_forbidden = false;
-            confirm_group_members(&c, &["member-a"]);
+            confirm_group_members(&c, &["member-a", "member-c"]);
             let plan = c.publication.plan().unwrap().unwrap();
             assert!(
                 plan.operations
@@ -404,7 +409,7 @@ fn changed_group_membership_processes_the_group_without_consuming_old_or_new_mem
                 .as_ref()
                 .map(|history| history.selection);
             pending_offline(&c, "member-b");
-            confirm_group_members(&c, &["member-b"]);
+            confirm_group_members(&c, &["member-a", "member-b"]);
             let plan = c.publication.plan().unwrap().unwrap();
             c.publication.apply(c.publication.prepare(plan)).unwrap();
             assert_eq!(c.context.active_notification("group-1"), None);
