@@ -132,7 +132,7 @@ fn add_light_group(facts: &mut SourceFacts) {
         record_did: "record-group".into(),
         model: group.model().into(),
         instance_type: Some(group.instance_type().into()),
-        is_physical: true,
+        is_physical: false,
         active: true,
         error: None,
         members: vec!["member".into(), "other".into()],

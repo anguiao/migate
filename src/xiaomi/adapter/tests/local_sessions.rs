@@ -683,52 +683,18 @@ fn creating_and_dissolving_a_mesh_group_updates_its_own_local_subscription() {
 #[test]
 fn native_groups_use_own_routes_and_respect_virtual_type() {
     let mut rig = Rig::lights(&[
-        ("one", "xiaomi.light.ceil04"),
-        ("two", "xiaomi.light.ceil04"),
+        ("one", "yeelink.light.ml9"),
+        ("two", "yeelink.light.ml9"),
         ("three", "xiaomi.light.ceil04"),
         ("four", "xiaomi.light.ceil04"),
-    ]);
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
-    let urn = instance["type"].as_str().unwrap().to_owned();
-    for (did, physical) in [("group-p", true), ("group-v", false)] {
-        let record = crate::xiaomi::capability::NativeDescription::new(
-            "mijia.light.group3".into(),
-            urn.clone(),
-            crate::xiaomi::capability::parse_group(
-                DeviceKey::new("xiaomi", did),
-                "mijia.light.group3",
-                &instance,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        rig.data.push(record);
-        let mut cloud = rig.cloud.lock().unwrap();
-        let members = if physical {
-            json!({"one":"1","two":"1"})
-        } else {
-            json!({"three":"1","four":"1"})
-        };
-        cloud.catalog_groups.push(json!({
-            "did": format!("record-{did}"), "name": did,
-            "model": "mijia.light.group3", "spec_type": urn, "isOnline": false,
-            "extra": {"member_list": {
-                "group_did": did, "status": "1", "member_ship": members,
-                "is_physical": physical
-            }}
-        }));
-        for (piid, value) in [(1, json!(false)), (2, json!(50)), (3, json!(3000))] {
-            cloud.raw_values.insert((did.into(), 2, piid), value);
-        }
+    ])
+    .with_group("group-p", "group-p", &["one", "two"], true)
+    .with_group("group-v", "group-v", &["three", "four"], false);
+    for group in &mut rig.cloud.lock().unwrap().catalog_groups {
+        group["isOnline"] = json!(false);
     }
-    rig.cloud
-        .lock()
-        .unwrap()
-        .catalog_instances
-        .insert(urn, instance);
+    rig.add_hub_group("group-p");
+    rig.add_hub_group("group-v");
     block_on(rig.run(|c| async move {
         let peer = Rc::new(Peer::default());
         peer.state.borrow_mut().omit.insert("group-p".into());

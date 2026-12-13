@@ -144,7 +144,7 @@ fn fresh_adapter_restores_added_white_light_and_downgraded_group() {
     block_on(rig.run(|c| async move {
         repair_ready(&c).await;
         until(|| c.context.group_repair("group-1").is_some()).await;
-        confirm_group_members(&c, &["member-c", "member-b", "member-c"]);
+        confirm_group_members(&c, &["member-a", "member-b", "member-c"]);
         c.context.stage();
         let key = DeviceKey::new("xiaomi", "group-1");
         until(|| {

@@ -409,26 +409,36 @@ fn submitted_rgb_receipt_survives_stop_before_or_after_early_success() {
 }
 
 #[test]
-fn repaired_group_writes_the_member_limit_and_rejects_out_of_interval_feedback() {
-    let rig = repair_rig(1, false);
-    rig.cloud.lock().unwrap().catalog_groups[0] =
-        group_record("group-record", "group-1", &["member-a", "member-b"], true);
+fn mesh_group_writes_the_member_limit_and_rejects_out_of_interval_feedback() {
+    let rig = Rig::mesh_pair(true).with_group("group-1", "group-1", &["one", "two"], true);
+    rig.cloud
+        .lock()
+        .unwrap()
+        .raw_values
+        .insert(("group-1".into(), 2, 3), json!(3000));
     block_on(rig.run(|c| async move {
-        repair_ready(&c).await;
+        c.announce();
+        until(|| {
+            c.context
+                .physical(&DeviceKey::new("xiaomi", "group-1"))
+                .is_some()
+        })
+        .await;
         let light = function(&c.context, "group-1", "light:2");
+        until(|| light.snapshot().lighting().unwrap().temperature_kelvin == Some(3000)).await;
         assert_eq!(
             light.description().temperature_interval(),
-            Some(TemperatureInterval::new(2700, 6500).unwrap())
+            Some(TemperatureInterval::new(3000, 6400).unwrap())
         );
         let action = light
             .begin_light_action(
-                LightTarget::temperature(None, 6500.0).expect("valid test target"),
+                LightTarget::temperature(None, 6400.0).expect("valid test target"),
                 true,
             )
             .unwrap();
         action.accepted().await.unwrap();
         wait_for(
-            || group_writes(&c, "group-1", 2, 3).last().cloned() == Some(json!(6500)),
+            || group_writes(&c, "group-1", 2, 3).last().cloned() == Some(json!(6400)),
             "the native command must reach the member limit",
         )
         .await;

@@ -178,42 +178,15 @@ fn logical_only_group_change_reuses_the_native_runtime() {
 /// notifications, and the retired logical instance cannot accept commands.
 #[test]
 fn logical_only_group_change_keeps_subscriptions_and_projects_to_the_new_sink() {
-    let mut rig = mixed_lamp_rig();
-    let instance = group_instance();
-    let urn = instance["type"].as_str().unwrap().to_string();
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_groups[0]["extra"]["member_list"]["is_physical"] = json!(true);
-    }
-    let record = crate::xiaomi::capability::NativeDescription::new(
-        "mijia.light.group3".into(),
-        urn,
-        crate::xiaomi::capability::parse_group(
-            DeviceKey::new("xiaomi", "group-1"),
-            "mijia.light.group3",
-            &instance,
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    rig.data.push(record);
+    let mut rig = Rig::mesh_group_with_spares();
+    rig.add_hub_group("group-1");
     block_on(rig.run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
         for did in ["group-1", "member-a", "member-b", "member-c", "member-d"] {
-            for (siid, piid, value) in [(2, 1, json!(true)), (2, 2, json!(50)), (2, 3, json!(2700))]
-            {
-                peer.value(did, PropertyBinding { siid, piid }, value);
+            for (piid, value) in [(1, json!(true)), (2, json!(50)), (3, json!(3000))] {
+                peer.value(did, PropertyBinding { siid: 2, piid }, value);
             }
-        }
-        peer.value(
-            "member-c",
-            PropertyBinding { siid: 2, piid: 3 },
-            json!(3000),
-        );
-        for did in ["member-a", "member-b"] {
-            peer.value(did, MEMBER_COLOR, json!(0x112233));
-            peer.value(did, MEMBER_MODE, json!(0));
         }
         let control = &c;
         c.peer(peer, |peer| async move {

@@ -44,6 +44,16 @@ impl Rig {
         )
     }
 
+    pub(in super::super) fn mesh_group_with_spares() -> Self {
+        Self::lights(&[
+            ("member-a", "yeelink.light.spot2"),
+            ("member-b", "yeelink.light.spot2"),
+            ("member-c", "yeelink.light.ml9"),
+            ("member-d", "xiaomi.light.ceil04"),
+        ])
+        .with_group("group-record", "group-1", &["member-a", "member-b"], true)
+    }
+
     pub(in super::super) fn add_hub_group(&mut self, did: &str) {
         self.data
             .push(SourceFixture::new(did, "mijia.light.group3", group_instance()).native);

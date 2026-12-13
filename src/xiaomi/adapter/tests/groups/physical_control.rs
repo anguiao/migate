@@ -2,15 +2,21 @@ use super::*;
 
 #[test]
 fn an_offline_group_write_rechecks_its_catalog_record_and_leaves_members_alone() {
-    let rig = repair_rig(0, true);
-    rig.cloud.lock().unwrap().catalog_groups = vec![group_record(
-        "group-record",
-        "group-1",
-        &["member-a", "member-b"],
-        true,
-    )];
+    let rig = physical_group_rig();
+    rig.cloud
+        .lock()
+        .unwrap()
+        .online
+        .extend(["one", "two"].map(String::from));
     block_on(rig.run(|c| async move {
-        repair_ready(&c).await;
+        c.announce();
+        wait_for_group_pair(&c).await;
+        until(|| {
+            ["one", "two"]
+                .iter()
+                .all(|did| c.context.cloud_candidate(did, true).is_ok())
+        })
+        .await;
         {
             let mut state = c.cloud.lock().unwrap();
             state.property_code = -704_042_011;
@@ -26,14 +32,14 @@ fn an_offline_group_write_rechecks_its_catalog_record_and_leaves_members_alone()
             c.cloud.lock().unwrap().last_info_dids,
             json!(["group-record"])
         );
-        for member in ["member-a", "member-b"] {
+        for member in ["one", "two"] {
             assert!(c.context.cloud_candidate(member, true).is_ok());
         }
     }));
 }
 
 fn physical_group_rig() -> Rig {
-    Rig::ceiling_pair(false).with_group("group-record", "group-1", &["one", "two"], true)
+    Rig::mesh_pair(false).with_group("group-record", "group-1", &["one", "two"], true)
 }
 
 #[test]
@@ -132,7 +138,7 @@ fn physical_group_compound_target_requires_every_property_and_readback_owns_stat
     let rig = physical_group_rig();
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        for (piid, value) in [(1, json!(false)), (2, json!(50)), (3, json!(2700))] {
+        for (piid, value) in [(1, json!(false)), (2, json!(50)), (3, json!(3000))] {
             cloud.raw_values.insert(("group-1".into(), 2, piid), value);
         }
     }
@@ -220,7 +226,7 @@ fn failed_membership_keeps_relation_while_offline_own_source_clears_state() {
     let rig = physical_group_rig();
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        for (piid, value) in [(1, json!(true)), (2, json!(50)), (3, json!(2700))] {
+        for (piid, value) in [(1, json!(true)), (2, json!(50)), (3, json!(3000))] {
             cloud.raw_values.insert(("group-1".into(), 2, piid), value);
         }
     }

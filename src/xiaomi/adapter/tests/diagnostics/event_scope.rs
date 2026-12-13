@@ -304,14 +304,22 @@ fn metadata_and_native_installations_only_process_native_routing_changes() {
 
 #[test]
 fn physical_group_membership_change_preserves_other_pending_history() {
-    let rig = mixed_lamp_rig();
-    rig.cloud.lock().unwrap().catalog_groups[0]["extra"]["member_list"]["is_physical"] =
-        json!(true);
+    let rig = Rig::mesh_group_with_spares();
+    let lights = ["member-a", "member-b", "member-c", "member-d"];
+    rig.cloud
+        .lock()
+        .unwrap()
+        .online
+        .extend(lights.map(String::from));
     block_on(rig.run(|c| async move {
-        repair_ready(&c).await;
-        c.clock
-            .automatic
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+        c.announce();
+        cloud_ready(&c, &lights).await;
+        until(|| {
+            c.context
+                .physical(&DeviceKey::new("xiaomi", "group-1"))
+                .is_some()
+        })
+        .await;
         let unrelated = recorded(&c, "member-d");
         let other = recorded(&c, "member-b");
         let work = c.context.directory.borrow().devices["group-1"]
