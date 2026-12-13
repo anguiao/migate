@@ -27,7 +27,6 @@ fn valid_on_wins_and_off_requires_every_confirmed_member() {
         ),
         (members(&[("a", Power::On)]), 2, Power::On),
         (members(&[("a", Power::Off)]), 2, Power::Unknown),
-        (members(&[("a", Power::Off)]), 1, Power::Off),
     ] {
         let (power, _) = aggregate(&description, &members, confirmed);
         assert_eq!(power, expected, "{members:?} with {confirmed} confirmed");

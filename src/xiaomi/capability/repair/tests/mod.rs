@@ -137,6 +137,8 @@ fn repair_requires_every_member_to_have_an_rgb_contract() {
 
 #[test]
 fn native_rgb_is_not_repaired_and_scene_mode_is_not_rgb() {
+    let a = parse_model("member-a", "devcea.light.ls2307", &ls2307());
+    let b = parse_model("member-b", "devcea.light.ls2307", &ls2307());
     // A native instance that already exposes real RGB is used as-is.
     let native = parse_group(
         DeviceKey::new("xiaomi", "group-1"),
@@ -148,14 +150,13 @@ fn native_rgb_is_not_repaired_and_scene_mode_is_not_rgb() {
     )
     .unwrap();
     assert!(
-        matches!(test_plan(&native, [],), Ok(None)),
+        matches!(test_plan(&native, [&a, &b]), Ok(None)),
         "native RGB needs no repair"
     );
     // group3 carries a scene mode property; it is not an RGB binding, so
     // repair planning still applies.
     let group = parse_group3();
-    let ls = parse_model("member-a", "devcea.light.ls2307", &ls2307());
-    assert!(test_plan(&group, [&ls]).unwrap().is_some());
+    assert!(test_plan(&group, [&a, &b]).unwrap().is_some());
 }
 
 #[test]

@@ -88,7 +88,7 @@ fn out_of_range_temperature_becomes_unknown_without_clamping() {
             Some(LightMode::Temperature),
         ),
     )];
-    let (_, state) = aggregate(&extended(), &members, 1);
+    let (_, state) = aggregate(&extended(), &members, 2);
     assert_eq!(state.temperature_kelvin, None);
     assert_eq!(state.color, Rgb::from_packed(0xff0000));
     assert_eq!(state.mode, Some(LightMode::Temperature));
@@ -100,7 +100,7 @@ fn unsupported_color_feedback_becomes_unknown() {
         member("a", Power::On),
         light(None, Some(4000), Some(0xff0000), Some(LightMode::Rgb)),
     );
-    let (_, state) = aggregate(&color_temperature(), std::slice::from_ref(&rgb_member), 1);
+    let (_, state) = aggregate(&color_temperature(), std::slice::from_ref(&rgb_member), 2);
     assert_eq!(state.temperature_kelvin, Some(4000));
     assert_eq!(state.color, None);
     assert_eq!(state.mode, None);
@@ -114,7 +114,7 @@ fn unsupported_color_feedback_becomes_unknown() {
             Some(LightMode::Temperature),
         ),
     );
-    let (_, state) = aggregate(&dimmable(), std::slice::from_ref(&temperature_member), 1);
+    let (_, state) = aggregate(&dimmable(), std::slice::from_ref(&temperature_member), 2);
     assert_eq!(state.temperature_kelvin, None);
     assert_eq!(state.color, None);
     assert_eq!(state.mode, None);

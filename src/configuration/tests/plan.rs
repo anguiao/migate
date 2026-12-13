@@ -7,7 +7,6 @@ use crate::{device::DeviceKey, matter};
 use serde_json::json;
 
 const OUTLET_TYPE: &str = "urn:miot-spec-v2:device:outlet:0000A002:vendor-v1:1";
-const LIGHT_TYPE: &str = "urn:miot-spec-v2:device:light:0000A001:vendor-v1:1";
 
 fn scope() -> Scope {
     Scope {
@@ -44,19 +43,6 @@ fn outlet_native(id: &str, siid: u32) -> SourceFixture {
         }]}),
     )
 }
-fn ct_light_native(id: &str, min: u32, max: u32) -> SourceFixture {
-    SourceFixture::new(
-        id,
-        "vendor.light",
-        json!({"type": LIGHT_TYPE, "services": [{
-            "iid": 2, "type": "urn:miot-spec-v2:service:light:00007802:vendor-v1:1", "properties": [
-                {"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:vendor-v1:1", "format": "bool", "access": ["read", "write", "notify"]},
-                {"iid": 3, "type": "urn:miot-spec-v2:property:brightness:0000000D:vendor-v1:1", "format": "uint8", "unit": "percentage", "value-range": [1, 100, 1], "access": ["read", "write", "notify"]},
-                {"iid": 4, "type": "urn:miot-spec-v2:property:color-temperature:0000000F:vendor-v1:1", "format": "uint16", "unit": "kelvin", "value-range": [min, max, 1], "access": ["read", "write", "notify"]}
-            ]
-        }]}),
-    )
-}
 
 fn committed(
     id: &str,
@@ -64,16 +50,7 @@ fn committed(
     label: &str,
     configuration_version: u32,
 ) -> CommittedDevice {
-    committed_at(id, native, label, configuration_version, 2)
-}
-
-fn committed_at(
-    id: &str,
-    native: SourceFixture,
-    label: &str,
-    configuration_version: u32,
-    endpoint: u16,
-) -> CommittedDevice {
+    let endpoint = 2;
     let functions = native
         .device()
         .functions()
@@ -110,45 +87,96 @@ fn historical(id: &str, endpoint: u16) -> CommittedDevice {
     }
 }
 
-#[derive(Clone)]
-struct TestSource {
-    fixture: SourceFixture,
-    fresh: bool,
-}
-fn source(id: &str, mut fixture: SourceFixture, name: Option<&str>) -> TestSource {
+fn source(id: &str, mut fixture: SourceFixture, name: Option<&str>) -> SourceDevice {
     assert_eq!(fixture.raw.key, key(id));
     fixture.raw.name = name.map(str::to_owned);
-    TestSource {
-        fixture,
+    SourceDevice {
+        description: fixture.into(),
         fresh: true,
     }
 }
-fn facts(scope: Scope, devices: Vec<TestSource>, relations: Vec<GroupRelation>) -> SourceFacts {
+
+fn facts(scope: Scope, devices: Vec<SourceDevice>, relations: Vec<GroupRelation>) -> SourceFacts {
     SourceFacts {
-        relay_modes: Default::default(),
         scope: Some(scope),
-        devices: devices
-            .into_iter()
-            .map(|source| SourceDevice {
-                description: source.fixture.into(),
-                fresh: source.fresh,
-            })
-            .collect(),
+        devices,
         relations,
-        split_devices: Vec::new(),
+        ..Default::default()
     }
+}
+
+fn device_fact<'a>(facts: &'a mut SourceFacts, id: &str) -> &'a mut SourceDevice {
+    facts
+        .devices
+        .iter_mut()
+        .find(|device| device.description.raw.key.id == id)
+        .unwrap()
+}
+
+fn ceiling(did: &str) -> SourceFixture {
+    super::support::fixture(
+        did,
+        "xiaomi.light.ceil04",
+        include_str!("../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"),
+    )
+}
+
+fn add_light_group(facts: &mut SourceFacts) {
+    let group = super::support::fixture(
+        "group",
+        "mijia.light.group3",
+        include_str!("../../../tests/fixtures/miot/mijia-group3-v3.json"),
+    );
+    let relation = GroupRelation {
+        group_did: "group".into(),
+        record_did: "record-group".into(),
+        model: group.model().into(),
+        instance_type: Some(group.instance_type().into()),
+        is_physical: true,
+        active: true,
+        error: None,
+        members: vec!["member".into(), "other".into()],
+    };
+    facts
+        .devices
+        .push(source("group", group, Some("Saved group")));
+    facts.relations.push(relation);
+}
+
+fn grouped_lights(
+    member: SourceFixture,
+    other: SourceFixture,
+) -> (CommittedConfiguration, SourceFacts) {
+    let mut facts = facts(
+        scope(),
+        vec![source("member", member, None), source("other", other, None)],
+        vec![],
+    );
+    add_light_group(&mut facts);
+    let current = plan(
+        CommittedConfiguration::empty(),
+        facts.clone(),
+        BTreeMap::from(["group", "member", "other"].map(|id| (key(id), unique(id)))),
+    )
+    .unwrap()
+    .configuration;
+    (current, facts)
 }
 
 #[test]
 fn grouping_lights_preserves_the_independent_sensor_and_its_battery() {
-    let source_devices = vec![
-        source("member", ct_light_native("member", 2700, 6500), None),
-        source("other", ct_light_native("other", 2700, 6500), None),
-        source("sensor", super::support::sensor("sensor"), None),
-    ];
+    let mut facts = facts(
+        scope(),
+        vec![
+            source("member", ceiling("member"), None),
+            source("other", ceiling("other"), None),
+            source("sensor", super::support::sensor("sensor"), None),
+        ],
+        vec![],
+    );
     let initial = plan(
         CommittedConfiguration::empty(),
-        facts(scope(), source_devices.clone(), vec![]),
+        facts.clone(),
         BTreeMap::from([
             (key("member"), unique("member")),
             (key("other"), unique("other")),
@@ -156,26 +184,10 @@ fn grouping_lights_preserves_the_independent_sensor_and_its_battery() {
         ]),
     )
     .unwrap();
+    add_light_group(&mut facts);
     let grouped = plan(
         initial.configuration.clone(),
-        facts(
-            scope(),
-            {
-                let mut devices = source_devices;
-                devices.push(source("group", ct_light_native("group", 2700, 6500), None));
-                devices
-            },
-            vec![GroupRelation {
-                group_did: "group".into(),
-                record_did: "group".into(),
-                model: "vendor.group".into(),
-                instance_type: Some(LIGHT_TYPE.into()),
-                is_physical: true,
-                active: true,
-                error: None,
-                members: vec!["member".into(), "other".into()],
-            }],
-        ),
+        facts,
         BTreeMap::from([(key("group"), unique("group"))]),
     )
     .unwrap();
@@ -247,7 +259,7 @@ fn native_rgb_stays_native_without_member_description() {
             is_physical: true,
             active: true,
             error: None,
-            members: vec!["missing".into()],
+            members: vec!["missing-a".into(), "missing-b".into()],
         }],
     };
     let derived = configuration.derive();
@@ -343,47 +355,23 @@ fn identical_facts_reuse_without_change() {
 }
 
 #[test]
-fn hidden_member_republishes_with_a_version_bump() {
-    let group_native = ct_light_native("group-1", 2700, 6500);
-    let member_native = ct_light_native("member", 2700, 6500);
-    let current = CommittedConfiguration {
-        max_endpoint: 7,
-        sensor_bindings: Default::default(),
-        relay_channels: Vec::new(),
-        split_devices: Vec::new(),
-        scope: Some(scope()),
-        waiting_for_home: false,
-        root_version: 2,
-        descriptions: vec![group_native.raw.clone(), member_native.raw.clone()],
-        devices: vec![
-            committed("group-1", group_native, "Group", 1),
-            committed_at("member", member_native.clone(), "Member", 1, 6),
-        ],
-        groups: vec![GroupRelation {
-            group_did: "group-1".into(),
-            record_did: "record-1".into(),
-            model: "vendor.group".into(),
-            instance_type: Some(LIGHT_TYPE.into()),
-            is_physical: true,
-            active: true,
-            error: None,
-            members: vec!["member".into()],
-        }],
-    };
-    let facts = facts(
-        scope(),
-        vec![source("member", member_native, None)],
-        Vec::new(),
-    );
+fn hidden_members_republish_with_a_version_bump() {
+    let (current, mut facts) = grouped_lights(ceiling("member"), ceiling("other"));
+    facts
+        .devices
+        .retain(|device| device.description.raw.key.id != "group");
+    facts.relations.clear();
     let plan = plan(current, facts, BTreeMap::new()).unwrap();
     assert!(plan.rebuild);
-    let member = plan.configuration.device(&key("member")).unwrap();
-    assert_eq!(member.configuration_version, 2);
-    assert!(plan.derived.published.contains(&key("member")));
-    let group = plan.configuration.device(&key("group-1")).unwrap();
+    for id in ["member", "other"] {
+        let member = plan.configuration.device(&key(id)).unwrap();
+        assert_eq!(member.configuration_version, 2);
+        assert!(plan.derived.published.contains(&key(id)));
+    }
+    let group = plan.configuration.device(&key("group")).unwrap();
     assert_eq!(group.configuration_version, 2);
     assert_eq!(group.native, None);
-    assert!(!plan.derived.published.contains(&key("group-1")));
+    assert!(!plan.derived.published.contains(&key("group")));
     assert_eq!(plan.configuration.root_version, 3);
 }
 
@@ -534,33 +522,7 @@ fn version_overflow_is_explicit() {
 
 #[test]
 fn a_removed_member_and_its_stale_description_do_not_affect_group_shape() {
-    let group_native = ct_light_native("group", 2700, 6500);
-    let member_native = ct_light_native("member", 3000, 6000);
-    let relation = GroupRelation {
-        group_did: "group".into(),
-        record_did: "record-group".into(),
-        model: "vendor.group".into(),
-        instance_type: Some(LIGHT_TYPE.into()),
-        is_physical: true,
-        active: true,
-        error: None,
-        members: vec!["member".into()],
-    };
-    let current = CommittedConfiguration {
-        max_endpoint: 7,
-        sensor_bindings: Default::default(),
-        relay_channels: Vec::new(),
-        split_devices: Vec::new(),
-        scope: Some(scope()),
-        waiting_for_home: false,
-        root_version: 2,
-        descriptions: vec![group_native.raw.clone(), member_native.raw.clone()],
-        devices: vec![
-            committed("group", group_native.clone(), "Saved group", 1),
-            committed_at("member", member_native.clone(), "Member", 1, 6),
-        ],
-        groups: vec![relation.clone()],
-    };
+    let (current, mut facts) = grouped_lights(ceiling("member"), ceiling("other"));
     let derived = current.derive();
     let withdrawal = withdraw(
         Rc::new(current),
@@ -573,25 +535,14 @@ fn a_removed_member_and_its_stale_description_do_not_affect_group_shape() {
     assert!(withdrawal.rebuild);
     assert_eq!(withdrawal.configuration.root_version, 3);
 
-    let mut stale = source("member", member_native, None);
-    stale.fresh = false;
-    let plan = plan(
-        withdrawal.configuration,
-        facts(
-            scope(),
-            vec![
-                source("group", group_native, Some("Directory group")),
-                stale,
-            ],
-            vec![relation],
-        ),
-        BTreeMap::new(),
-    )
-    .unwrap();
+    device_fact(&mut facts, "group").description.raw.name = Some("Directory group".into());
+    device_fact(&mut facts, "member").fresh = false;
+    let plan = plan(withdrawal.configuration, facts, BTreeMap::new()).unwrap();
     let group = &plan.derived.served[&key("group")].description;
     let interval = group.functions()[0].temperature_interval().unwrap();
-    assert_eq!((interval.min(), interval.max()), (2700, 6500));
+    assert_eq!((interval.min(), interval.max()), (1700, 7000));
     assert_eq!(group.label(), "Saved group");
+    assert!(plan.derived.served.contains_key(&key("other")));
     assert!(!plan.derived.served.contains_key(&key("member")));
     assert!(plan.configuration.device(&key("member")).is_none());
     assert!(!plan.confirmed_admissions.contains(&key("member")));
@@ -609,58 +560,15 @@ fn a_removed_member_and_its_stale_description_do_not_affect_group_shape() {
 
 #[test]
 fn member_reordering_is_canonical_and_does_not_rebuild() {
-    let group_native = ct_light_native("group-1", 2700, 6500);
-    let member_a = ct_light_native("member-a", 2700, 6500);
-    let member_b = ct_light_native("member-b", 2700, 6500);
-    let relation = |members: &[&str]| GroupRelation {
-        group_did: "group-1".into(),
-        record_did: "record-1".into(),
-        model: "vendor.group".into(),
-        instance_type: Some(LIGHT_TYPE.into()),
-        is_physical: true,
-        active: true,
-        error: None,
-        members: members.iter().map(|member| (*member).to_owned()).collect(),
-    };
-    let current = CommittedConfiguration {
-        max_endpoint: 9,
-        sensor_bindings: Default::default(),
-        relay_channels: Vec::new(),
-        split_devices: Vec::new(),
-        scope: Some(scope()),
-        waiting_for_home: false,
-        root_version: 2,
-        descriptions: vec![
-            group_native.raw.clone(),
-            member_a.raw.clone(),
-            member_b.raw.clone(),
-        ],
-        devices: vec![
-            committed("group-1", group_native.clone(), "Group", 1),
-            committed_at("member-a", member_a.clone(), "A", 1, 6),
-            committed_at("member-b", member_b.clone(), "B", 1, 7),
-        ],
-        groups: vec![relation(&["member-a", "member-b"])],
-    };
-    let facts = facts(
-        scope(),
-        vec![
-            source("group-1", group_native, None),
-            source("member-a", member_a, None),
-            source("member-b", member_b, None),
-        ],
-        vec![relation(&["member-b", "member-a"])],
-    );
+    let (current, mut facts) = grouped_lights(ceiling("member"), ceiling("other"));
+    facts.relations[0].members.reverse();
     let plan = plan(current, facts, BTreeMap::new()).unwrap();
     assert!(
         !plan.changed,
         "member order alone is not a configuration change"
     );
     assert!(!plan.rebuild);
-    assert_eq!(
-        plan.configuration.groups[0].members,
-        ["member-a", "member-b"]
-    );
+    assert_eq!(plan.configuration.groups[0].members, ["member", "other"]);
 }
 
 #[test]
@@ -770,41 +678,10 @@ fn scope_change_replaces_the_native_instance_with_the_same_key() {
 
 #[test]
 fn hidden_member_replacement_rebuilds_without_a_version_bump() {
-    let group_native = ct_light_native("group-1", 2700, 6500);
     let [before, after] = SourceFixture::strip6("member");
-    let relation = GroupRelation {
-        group_did: "group-1".into(),
-        record_did: "record-1".into(),
-        model: "vendor.group".into(),
-        instance_type: Some(LIGHT_TYPE.into()),
-        is_physical: true,
-        active: true,
-        error: None,
-        members: vec!["member".into()],
-    };
-    let current = CommittedConfiguration {
-        max_endpoint: 7,
-        sensor_bindings: Default::default(),
-        relay_channels: Vec::new(),
-        split_devices: Vec::new(),
-        scope: Some(scope()),
-        waiting_for_home: false,
-        root_version: 2,
-        descriptions: vec![group_native.raw.clone(), before.raw.clone()],
-        devices: vec![
-            committed("group-1", group_native.clone(), "Group", 1),
-            committed_at("member", before, "Member", 1, 6),
-        ],
-        groups: vec![relation.clone()],
-    };
-    let facts = facts(
-        scope(),
-        vec![
-            source("group-1", group_native, None),
-            source("member", after, None),
-        ],
-        vec![relation],
-    );
+    let [other, _] = SourceFixture::strip6("other");
+    let (current, mut facts) = grouped_lights(before, other);
+    device_fact(&mut facts, "member").description = after.into();
     let plan = plan(current, facts, BTreeMap::new()).unwrap();
     assert!(plan.rebuild);
     assert!(!plan.derived.published.contains(&key("member")));
@@ -827,43 +704,9 @@ fn hidden_member_replacement_rebuilds_without_a_version_bump() {
 
 #[test]
 fn group_directory_metadata_change_does_not_rebuild() {
-    let group_native = ct_light_native("group-1", 2700, 6500);
-    let member_native = ct_light_native("member", 2700, 6500);
-    let relation = GroupRelation {
-        group_did: "group-1".into(),
-        record_did: "record-1".into(),
-        model: "vendor.group".into(),
-        instance_type: Some(LIGHT_TYPE.into()),
-        is_physical: true,
-        active: true,
-        error: None,
-        members: vec!["member".into()],
-    };
-    let mut updated = relation.clone();
-    updated.error = Some("catalog note".into());
-    let current = CommittedConfiguration {
-        max_endpoint: 7,
-        sensor_bindings: Default::default(),
-        relay_channels: Vec::new(),
-        split_devices: Vec::new(),
-        scope: Some(scope()),
-        waiting_for_home: false,
-        root_version: 2,
-        descriptions: vec![group_native.raw.clone(), member_native.raw.clone()],
-        devices: vec![
-            committed("group-1", group_native.clone(), "Group", 1),
-            committed_at("member", member_native.clone(), "Member", 1, 6),
-        ],
-        groups: vec![relation],
-    };
-    let facts = facts(
-        scope(),
-        vec![
-            source("group-1", group_native, None),
-            source("member", member_native, None),
-        ],
-        vec![updated.clone()],
-    );
+    let (current, mut facts) = grouped_lights(ceiling("member"), ceiling("other"));
+    facts.relations[0].error = Some("catalog note".into());
+    let updated = facts.relations[0].clone();
     let plan = plan(current, facts, BTreeMap::new()).unwrap();
     assert!(plan.changed);
     assert!(!plan.rebuild);
