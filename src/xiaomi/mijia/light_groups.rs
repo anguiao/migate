@@ -233,7 +233,7 @@ impl MijiaClient {
                 _ => {}
             }
         }
-        resolve_group_identity_conflicts(&mut devices);
+        resolve_group_records(&mut devices);
         devices.sort_by(|left, right| left.did.cmp(&right.did));
         Ok(CloudDeviceCatalog { devices })
     }
@@ -329,11 +329,8 @@ fn is_object(raw: &RawValue) -> bool {
     raw.get().trim_start().starts_with('{')
 }
 
-/// A group identity is authoritative only when exactly one record claims it.
-/// Duplicate or conflicting claims become read failures for the involved
-/// records so other groups keep their confirmations, while duplicate device
-/// records are rejected by the caller before reaching this point.
-fn resolve_group_identity_conflicts(devices: &mut [CloudCatalogDevice]) {
+/// Resolve group identities and membership across all pages of the catalog.
+fn resolve_group_records(devices: &mut [CloudCatalogDevice]) {
     let record_dids = devices
         .iter()
         .map(|device| device.did.clone())
@@ -346,17 +343,22 @@ fn resolve_group_identity_conflicts(devices: &mut [CloudCatalogDevice]) {
                 .or_insert(0usize) += 1;
         }
     }
-    for device in devices.iter_mut() {
-        let failed = match &device.group {
-            CloudGroupStatus::Confirmed(group) => {
-                group_counts[group.group_did.as_str()] > 1
-                    || (group.group_did != device.did
-                        && record_dids.contains(group.group_did.as_str()))
-            }
-            _ => false,
+    for device in devices {
+        let CloudGroupStatus::Confirmed(group) = &mut device.group else {
+            continue;
         };
-        if failed {
+        if group_counts[&group.group_did] > 1
+            || (group.group_did != device.did && record_dids.contains(&group.group_did))
+        {
             device.group = CloudGroupStatus::Failed;
+        } else if !group.is_physical {
+            // Virtual groups list the Mesh lights alongside an internal group
+            // with no catalog record. Keep separately listed groups for diagnostics.
+            group.members.retain(|did| {
+                !did.starts_with("group.")
+                    || record_dids.contains(did)
+                    || group_counts.contains_key(did)
+            });
         }
     }
 }

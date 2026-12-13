@@ -387,6 +387,32 @@ fn device_catalog_parses_real_native_group_samples_with_physical_and_virtual_fla
 }
 
 #[test]
+fn virtual_group_counts_the_mesh_lights_once_even_after_the_wifi_light_leaves() {
+    for lights in [
+        &["ceiling", "downlight-a", "downlight-b"][..],
+        &["downlight-a", "downlight-b"][..],
+    ] {
+        let mut members = lights.to_vec();
+        members.push("group.mesh");
+        let outer = group("group.main", "group.main", false, &members);
+        let catalog = read_catalog(
+            home([
+                "group.main",
+                "group.mesh",
+                "downlight-a",
+                "downlight-b",
+                "ceiling",
+            ]),
+            vec![response(catalog_page(vec![outer], false, None))],
+        )
+        .unwrap();
+        let membership = confirmed(&catalog, "group.main");
+        assert!(!membership.is_physical);
+        assert_eq!(membership.members, lights);
+    }
+}
+
+#[test]
 fn device_catalog_keeps_confirmed_membership_for_offline_groups() {
     let mut offline = group("group-1", "group-1", true, &["member-1", "member-2"]);
     offline["isOnline"] = json!(false);
