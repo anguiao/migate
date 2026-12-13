@@ -76,7 +76,7 @@ fn restarted_rematch_waits_for_one_owned_home_and_restores_the_original_identity
         .put(subscription, b"old subscription")
         .unwrap();
     restart_after_logout(&mut rig);
-    rig.cloud.lock().unwrap().extra_home = Some(vec!["one".into()]);
+    rig.cloud.lock().unwrap().extra_home = Some(vec!["two".into()]);
 
     block_on(rig.run(|c| async move {
         assert!(c.publication.matter_configuration().entries.is_empty());
