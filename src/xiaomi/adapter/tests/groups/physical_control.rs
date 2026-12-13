@@ -32,33 +32,17 @@ fn an_offline_group_write_rechecks_its_catalog_record_and_leaves_members_alone()
     }));
 }
 
+fn physical_group_rig() -> Rig {
+    Rig::ceiling_pair(false).with_group("group-record", "group-1", &["one", "two"], true)
+}
+
 #[test]
 fn physical_group_write_uses_its_own_did_and_read_owns_state() {
-    let rig = Rig::new(false, &["one"]);
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
-    let instance_type = instance["type"].as_str().unwrap().to_string();
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.members.push("member-a".into());
-        cloud.catalog_groups = vec![group_record("group-record", "group-1", &["member-a"], true)];
-        cloud.catalog_instances.insert(instance_type, instance);
-    }
+    let rig = physical_group_rig();
     let (release_read, read_gate) = flume::bounded::<()>(2);
     block_on(rig.run(|c| async move {
         c.announce();
-        until(|| c.cloud.lock().unwrap().homes > 0).await;
-        until(|| {
-            c.context
-                .directory
-                .borrow()
-                .devices
-                .get("group-1")
-                .is_some_and(|slot| slot.work.is_some())
-        })
-        .await;
+        wait_for_group_pair(&c).await;
         let (id, power) = {
             let live = c.context.directory.borrow();
             let record = live.devices["group-1"].work.as_ref().unwrap();
@@ -145,33 +129,16 @@ fn physical_group_write_uses_its_own_did_and_read_owns_state() {
 
 #[test]
 fn physical_group_compound_target_requires_every_property_and_readback_owns_state() {
-    let rig = Rig::new(false, &["one"]);
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
-    let instance_type = instance["type"].as_str().unwrap().to_string();
+    let rig = physical_group_rig();
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        cloud.members.push("member-a".into());
-        cloud.catalog_groups = vec![group_record("group-record", "group-1", &["member-a"], true)];
-        cloud.catalog_instances.insert(instance_type, instance);
         for (piid, value) in [(1, json!(false)), (2, json!(50)), (3, json!(2700))] {
             cloud.raw_values.insert(("group-1".into(), 2, piid), value);
         }
     }
     block_on(rig.run(|c| async move {
         c.announce();
-        until(|| c.cloud.lock().unwrap().homes > 0).await;
-        until(|| {
-            c.context
-                .directory
-                .borrow()
-                .devices
-                .get("group-1")
-                .is_some_and(|slot| slot.work.is_some())
-        })
-        .await;
+        wait_for_group_pair(&c).await;
         let (id, power, brightness) = {
             let live = c.context.directory.borrow();
             let record = live.devices["group-1"].work.as_ref().unwrap();
@@ -250,33 +217,16 @@ fn physical_group_compound_target_requires_every_property_and_readback_owns_stat
 
 #[test]
 fn failed_membership_keeps_relation_while_offline_own_source_clears_state() {
-    let rig = Rig::new(false, &["one"]);
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
-    let instance_type = instance["type"].as_str().unwrap().to_string();
+    let rig = physical_group_rig();
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        cloud.members.push("member-a".into());
-        cloud.catalog_groups = vec![group_record("group-record", "group-1", &["member-a"], true)];
-        cloud.catalog_instances.insert(instance_type, instance);
         for (piid, value) in [(1, json!(true)), (2, json!(50)), (3, json!(2700))] {
             cloud.raw_values.insert(("group-1".into(), 2, piid), value);
         }
     }
     block_on(rig.run(|c| async move {
         c.announce();
-        until(|| c.cloud.lock().unwrap().homes > 0).await;
-        until(|| {
-            c.context
-                .directory
-                .borrow()
-                .devices
-                .get("group-1")
-                .is_some_and(|slot| slot.work.is_some())
-        })
-        .await;
+        wait_for_group_pair(&c).await;
         let (id, admitted) = {
             let live = c.context.directory.borrow();
             let slot = &live.devices["group-1"];
@@ -326,13 +276,8 @@ fn failed_membership_keeps_relation_while_offline_own_source_clears_state() {
                     .borrow()
                     .confirmed_groups()
                     .iter()
-                    .any(|group| {
-                        group
-                            .membership
-                            .members
-                            .iter()
-                            .any(|member| member == "member-a")
-                    })
+                    .any(|group| group.membership.group_did == "group-1"
+                        && group.membership.members == ["one", "two"])
             );
             assert!(std::rc::Rc::ptr_eq(slot.work.as_ref().unwrap(), &admitted));
         }
@@ -353,15 +298,17 @@ fn failed_membership_keeps_relation_while_offline_own_source_clears_state() {
 
 #[test]
 fn physical_group_retires_subscriptions_on_virtual_transition_and_withdrawal() {
-    let mut rig = Rig::light("xiaomi.light.ceil04");
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
+    let mut rig = Rig::ceiling_pair(true);
+    let instance = group_instance();
     let urn = instance["type"].as_str().unwrap().to_string();
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_groups = vec![group_record("group-record", "group-p", &["one"], true)];
+        cloud.catalog_groups = vec![group_record(
+            "group-record",
+            "group-p",
+            &["one", "two"],
+            true,
+        )];
         cloud
             .catalog_instances
             .insert(urn.clone(), instance.clone());
@@ -385,7 +332,10 @@ fn physical_group_retires_subscriptions_on_virtual_transition_and_withdrawal() {
     block_on(rig.run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
-        peer.state.borrow_mut().omit.insert("one".into());
+        peer.state
+            .borrow_mut()
+            .omit
+            .extend(["one", "two"].map(String::from));
         for (piid, value) in [(1, json!(true)), (2, json!(50)), (3, json!(2700))] {
             peer.value(
                 "group-p",

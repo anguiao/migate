@@ -7,6 +7,20 @@ use std::{
 
 use super::support::group_record;
 
+// Resolving both lights can narrow the group's temperature range and replace
+// its initial function. Capture versions and control handles only after that.
+async fn wait_for_group_pair(c: &Control) {
+    until(|| {
+        c.context
+            .graph
+            .borrow()
+            .rules
+            .get("group-1")
+            .is_some_and(|rule| rule.members.len() == 2)
+    })
+    .await;
+}
+
 fn free_udp_port() -> u16 {
     std::net::UdpSocket::bind(std::net::SocketAddrV6::new(
         std::net::Ipv6Addr::UNSPECIFIED,

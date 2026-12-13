@@ -618,31 +618,14 @@ fn reconnect_keeps_command_consumers_cancels_old_writes_and_rebuilds_only_regist
 
 #[test]
 fn new_physical_group_discovers_own_local_access_after_member_session() {
-    let mut rig = Rig::light("xiaomi.light.ceil04");
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
+    let mut rig = Rig::ceiling_pair(true);
+    let instance = group_instance();
     let urn = instance["type"].as_str().unwrap().to_string();
+    let mut group = group_record("group-record", "group-1", &["one", "two"], true);
+    group["isOnline"] = json!(false);
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        cloud.online.insert("one".into());
-        cloud.catalog_groups = vec![json!({
-            "did": "group-record",
-            "name": "Native group",
-            "model": "mijia.light.group3",
-            "spec_type": urn,
-            "isOnline": false,
-            "extra": {
-                "member_list": {
-                    "group_did": "group-1",
-                    "status": "1",
-                    "display_member_switch": 0,
-                    "member_ship": {"one": "1"},
-                    "is_physical": true
-                }
-            }
-        })];
+        cloud.online.extend(["one", "two"].map(String::from));
         cloud
             .catalog_instances
             .insert(urn.clone(), instance.clone());
@@ -662,13 +645,12 @@ fn new_physical_group_discovers_own_local_access_after_member_session() {
     )
     .unwrap();
     rig.data.push(record);
-    let group = rig.cloud.lock().unwrap().catalog_groups.pop().unwrap();
     block_on(rig.run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
         let control = &c;
         c.peer(peer, |peer| async move {
-            initialized(control, &peer, &["one"]).await;
+            initialized(control, &peer, &["one", "two"]).await;
             assert!(
                 !control
                     .context

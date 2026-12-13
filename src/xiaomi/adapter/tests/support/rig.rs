@@ -189,27 +189,6 @@ impl Rig {
         })
     }
 
-    /// A fresh catalog with one on/off light among ordinary devices.
-    pub(in super::super) fn unrestored_with_member_light(members: &[&str]) -> Self {
-        let rig = Self::build_with(
-            false,
-            members,
-            None,
-            None,
-            &[("one", "example.light", Self::on_off_contract())],
-            &[],
-        );
-        let outlet: Value = serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/miot/cuco-v3-v2.json"
-        ))
-        .unwrap();
-        rig.cloud
-            .lock()
-            .unwrap()
-            .catalog_instances
-            .insert(outlet["type"].as_str().unwrap().into(), outlet);
-        rig
-    }
     pub(in super::super) fn catalog(
         restore: bool,
         members: &[&str],
@@ -231,7 +210,19 @@ impl Rig {
     /// Several fixture-derived lights with their own DIDs; each gets its real
     /// parsed description and the catalog can serve its instance type.
     pub(in super::super) fn lights(models: &[(&str, &str)]) -> Self {
-        let members = models.iter().map(|(did, _)| *did).collect::<Vec<_>>();
+        Self::light_catalog(true, models, &[])
+    }
+
+    pub(in super::super) fn light_catalog(
+        restore: bool,
+        models: &[(&str, &str)],
+        other_members: &[&str],
+    ) -> Self {
+        let members = models
+            .iter()
+            .map(|(did, _)| *did)
+            .chain(other_members.iter().copied())
+            .collect::<Vec<_>>();
         let instances = models
             .iter()
             .map(|(did, model)| {
@@ -242,7 +233,7 @@ impl Rig {
                 )
             })
             .collect::<Vec<_>>();
-        Self::build_with(true, &members, None, None, &instances, &[])
+        Self::build_with(restore, &members, None, None, &instances, &[])
     }
     /// A scenario that needs more real Matter startup time under parallel tests.
     pub(in super::super) fn with_stall_timeout(mut self, timeout: Duration) -> Self {

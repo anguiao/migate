@@ -251,18 +251,11 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
 
 #[test]
 fn pending_first_description_keeps_the_confirmed_home_catalog_name() {
-    let rig = Rig::fresh_light("xiaomi.light.ceil04");
+    let rig = Rig::virtual_ceiling_group(false);
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.names.insert("one".into(), "Living room light".into());
         cloud.detail_status = 503;
-        let instance = group_instance();
-        cloud
-            .catalog_instances
-            .insert(instance["type"].as_str().unwrap().into(), instance);
-        cloud
-            .catalog_groups
-            .push(group_record("record", "group-1", &["one"], false));
         cloud.extra_home = Some(vec!["foreign".into()]);
         cloud.catalog_groups.push(json!({
             "did":"foreign", "name":"Other home's light", "model":"xiaomi.light.ceil04",
@@ -300,7 +293,8 @@ fn pending_first_description_keeps_the_confirmed_home_catalog_name() {
         );
         let status = c.context.diagnostics();
         assert_eq!(pending(&status, "one").name, "Living room light");
-        assert_eq!(status.pending.len(), 1);
+        assert_eq!(pending(&status, "two").name, "name two");
+        assert_eq!(status.pending.len(), 2);
         assert!(!c.context.directory.borrow().devices.contains_key("foreign"));
         let detail = terminal_detail_with_pending(&c, "one").await;
         assert_eq!(detail.lines().count(), 1);

@@ -4,14 +4,7 @@ use diesel::connection::SimpleConnection;
 
 #[test]
 fn failed_group_withdrawal_stops_the_source_and_rolls_back_its_admission() {
-    let rig = Rig::fresh_light("xiaomi.light.ceil04");
-    let instance = group_instance();
-    let urn = instance["type"].as_str().unwrap().to_string();
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_groups = vec![group_record("record-1", "group-1", &["one"], false)];
-        cloud.catalog_instances.insert(urn, instance);
-    }
+    let rig = Rig::virtual_ceiling_group(false);
     let store = rig.store.clone();
     let context = rig.source.context.clone();
     let before = Rc::new(RefCell::new(None));
@@ -19,12 +12,7 @@ fn failed_group_withdrawal_stops_the_source_and_rolls_back_its_admission() {
     let result = block_on(rig.run_result(|c| async move {
         c.announce();
         let group = DeviceKey::new("xiaomi", "group-1");
-        let member = DeviceKey::new("xiaomi", "one");
-        until(|| {
-            let current = c.publication.current();
-            current.published_device(&group).is_some() && current.configuration.admitted(&member)
-        })
-        .await;
+        wait_for_group_pair(&c).await;
         let physical = c.publication.current().published_device(&group).unwrap();
         *before.borrow_mut() = Some(c.store.devices().load_configuration().unwrap());
         let mut db = open_database(c.store.path());
@@ -72,23 +60,12 @@ fn failed_group_withdrawal_stops_the_source_and_rolls_back_its_admission() {
 
 #[test]
 fn confirmed_group_deletion_survives_failed_device_information_and_topology_commit() {
-    let rig = Rig::light("xiaomi.light.ceil04");
-    let instance = group_instance();
-    let urn = instance["type"].as_str().unwrap().to_string();
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_instances.insert(urn, instance);
-        cloud.catalog_groups = vec![group_record("record-1", "group-1", &["one"], false)];
-    }
+    let rig = Rig::virtual_ceiling_group(true);
     block_on(rig.run(|c| async move {
         c.announce();
         let group = DeviceKey::new("xiaomi", "group-1");
         let one = DeviceKey::new("xiaomi", "one");
-        until(|| {
-            c.publication.current().published_device(&group).is_some()
-                && c.context.physical(&one).is_some()
-        })
-        .await;
+        wait_for_group_pair(&c).await;
         let old = c.publication.current().published_device(&group).unwrap();
         let store = c.store.clone();
         let original = store.devices().load_configuration().unwrap();
@@ -173,74 +150,26 @@ fn confirmed_group_deletion_survives_failed_device_information_and_topology_comm
 
 #[test]
 fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
-    let rig = Rig::unrestored_with_member_light(&["one"]);
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
-    let urn = instance["type"].as_str().unwrap().to_string();
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_instances.insert(urn, instance);
-        cloud.catalog_groups = vec![group_record("record-1", "group-1", &["one"], false)];
-    }
+    let rig = Rig::virtual_ceiling_group(false);
     block_on(rig.run(|c| async move {
         c.announce();
         let store = c.store.clone();
         let group = DeviceKey::new("xiaomi", "group-1");
         let one = DeviceKey::new("xiaomi", "one");
-        until(|| {
-            c.store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .device(&group)
-                .cloned()
-                .is_some()
-        })
-        .await;
-        until(|| c.publication.current().published_device(&group).is_some()).await;
-        let group_before = store
-            .devices()
-            .load_configuration()
-            .unwrap()
-            .device(&group)
-            .cloned()
-            .unwrap();
-        // The hidden member keeps a reserved identity as soon as its own
-        // description is admitted (it may lag the group confirmation).
-        until(|| {
-            store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .devices
-                .iter()
-                .any(|record| record.key == one)
-        })
-        .await;
-        let member_before = store
-            .devices()
-            .load_configuration()
-            .unwrap()
-            .devices
-            .into_iter()
-            .find(|record| record.key == one)
-            .expect("hidden member keeps its reserved identity");
-        assert!(member_before.native.is_some());
-        let root_before = store.devices().load_configuration().unwrap().root_version;
-        assert!(c.publication.current().published_device(&one).is_none());
-        assert!(
-            c.publication
-                .current()
-                .derived
-                .groups
-                .values()
-                .any(|relation| {
-                    relation.group_did == "group-1"
-                        && relation.members.iter().any(|member| member == "one")
-                })
+        let two = DeviceKey::new("xiaomi", "two");
+        wait_for_group_pair(&c).await;
+        let before = store.devices().load_configuration().unwrap();
+        let group_before = before.device(&group).unwrap();
+        let root_before = before.root_version;
+        assert!(c.publication.current().published_device(&group).is_some());
+        assert_eq!(
+            c.publication.current().derived.groups["group-1"].members,
+            ["one", "two"]
         );
+        for member in [&one, &two] {
+            assert!(before.device(member).unwrap().native.is_some());
+            assert!(c.publication.current().published_device(member).is_none());
+        }
 
         // Terminal renders the effective hidden member and its membership.
         let status = crate::terminal::AuthStatus::new(
@@ -275,7 +204,7 @@ fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
         );
 
         // Withdraw the confirmed relation (record present, empty membership);
-        // the group is reserved and the member becomes an ordinary device.
+        // the group is reserved and both lights are published independently.
         c.cloud.lock().unwrap().catalog_groups =
             vec![group_record("record-1", "group-1", &[], false)];
         c.context.request_sync();
@@ -340,7 +269,6 @@ fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
         assert!(opened.plan().unwrap().is_none());
         assert_eq!(opened.current().configuration.root_version, root_after);
         assert!(opened.current().published_device(&group).is_none());
-        assert!(opened.current().published_device(&one).is_some());
         let recovered = store.devices().load_configuration().unwrap();
         let reserved = recovered
             .devices
@@ -354,13 +282,13 @@ fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
             reserved.configuration_version,
             group_before.configuration_version + 1
         );
-        let member_record = recovered
-            .devices
-            .iter()
-            .find(|record| record.key == one)
-            .unwrap();
-        assert_eq!(member_record.unique_id, member_before.unique_id);
-        assert_eq!(member_record.endpoint, member_before.endpoint);
+        for member in [&one, &two] {
+            let original = before.device(member).unwrap();
+            let restored = recovered.device(member).unwrap();
+            assert_eq!(restored.unique_id, original.unique_id);
+            assert_eq!(restored.endpoint, original.endpoint);
+            assert!(opened.current().published_device(member).is_some());
+        }
         let status = crate::terminal::AuthStatus::new(
             crate::xiaomi::auth::AuthReport::for_test(
                 crate::xiaomi::auth::AuthenticationState::NotSignedIn,

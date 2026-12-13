@@ -9,20 +9,18 @@ const TEMPERATURE: PropertyBinding = PropertyBinding { siid: 2, piid: 4 };
 
 #[test]
 fn catalog_renames_update_stored_source_names_without_refetching_instances() {
-    let rig = Rig::unrestored_with_member_light(&["one", "two"]);
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        let instance = group_instance();
-        cloud
-            .catalog_instances
-            .insert(instance["type"].as_str().unwrap().into(), instance);
-        cloud
-            .catalog_groups
-            .push(group_record("record", "group", &["one"], false));
-    }
+    let rig = Rig::light_catalog(
+        false,
+        &[
+            ("one", "xiaomi.light.ceil04"),
+            ("other", "xiaomi.light.ceil04"),
+        ],
+        &["two"],
+    )
+    .with_group("record", "group", &["one", "other"], false);
     block_on(rig.run(|c| async move {
         c.announce();
-        until(|| c.publication.current().configuration.devices.len() == 3).await;
+        until(|| c.publication.current().configuration.devices.len() == 4).await;
         let mut expected = c.store.devices().load_configuration().unwrap();
         let instance_reads = {
             let mut cloud = c.cloud.lock().unwrap();

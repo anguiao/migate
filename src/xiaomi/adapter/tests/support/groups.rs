@@ -35,6 +35,43 @@ pub(in super::super) fn group_instance() -> Value {
     .unwrap()
 }
 
+impl Rig {
+    pub(in super::super) fn ceiling_pair(restore: bool) -> Self {
+        Self::light_catalog(
+            restore,
+            &[
+                ("one", "xiaomi.light.ceil04"),
+                ("two", "xiaomi.light.ceil04"),
+            ],
+            &[],
+        )
+    }
+
+    pub(in super::super) fn with_group(
+        self,
+        record_did: &str,
+        group_did: &str,
+        members: &[&str],
+        physical: bool,
+    ) -> Self {
+        let instance = group_instance();
+        {
+            let mut cloud = self.cloud.lock().unwrap();
+            cloud
+                .catalog_groups
+                .push(group_record(record_did, group_did, members, physical));
+            cloud
+                .catalog_instances
+                .insert(instance["type"].as_str().unwrap().into(), instance);
+        }
+        self
+    }
+
+    pub(in super::super) fn virtual_ceiling_group(restore: bool) -> Self {
+        Self::ceiling_pair(restore).with_group("record-1", "group-1", &["one", "two"], false)
+    }
+}
+
 pub(in super::super) fn ls2307_instance() -> Value {
     serde_json::from_str(include_str!(
         "../../../../../tests/fixtures/miot/devcea-ls2307-v1.json"

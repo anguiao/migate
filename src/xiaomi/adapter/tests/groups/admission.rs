@@ -73,17 +73,14 @@ fn readmitted_group_waits_for_its_new_native_description() {
 
 #[test]
 fn native_group_description_restarts_after_its_loading_token_is_retired() {
-    let rig = Rig::light("xiaomi.light.ceil04");
+    let rig = Rig::virtual_ceiling_group(true);
     rig.clock
         .automatic
         .store(false, std::sync::atomic::Ordering::Relaxed);
-    let instance = group_instance();
-    let urn = instance["type"].as_str().unwrap().to_string();
+    let urn = group_instance()["type"].as_str().unwrap().to_string();
     let (release, gate) = flume::bounded(1);
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_groups = vec![group_record("record", "group-1", &["one"], false)];
-        cloud.catalog_instances.insert(urn.clone(), instance);
         cloud.instance_gates.insert(urn.clone(), gate);
     }
     block_on(rig.run(|c| async move {
@@ -177,73 +174,69 @@ fn native_group_cloud_permission_recovers_only_after_fresh_confirmation() {
 
 #[test]
 fn native_group_publication_preserves_complete_configuration_on_storage_failure() {
-    let rig = Rig::unrestored_with_member_light(&["one"]);
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.members.push("member-new".into());
-        cloud
-            .catalog_instances
-            .insert(instance["type"].as_str().unwrap().into(), instance);
-        cloud.catalog_groups = vec![group_record("record-1", "group-1", &["one"], false)];
-    }
+    let rig = Rig::light_catalog(
+        false,
+        &["one", "two", "member-new"].map(|did| (did, "xiaomi.light.ceil04")),
+        &[],
+    )
+    .with_group("record-1", "group-1", &["one", "two"], false);
     block_on(rig.run(|c| async move {
         c.announce();
-        until(|| c.context.physical(&DeviceKey::new("xiaomi", "group-1")).is_some()
-            && c.context.graph.borrow().rules.get("group-1").is_some_and(|rule|
-                rule.members.iter().any(|member| member.device.id == "one"))).await;
-        let key = DeviceKey::new("xiaomi", "group-1");
-        let committed = c.store.devices().load_configuration().unwrap().device(&key).cloned()
-            .expect("native admission must use the complete configuration commit");
-        let _scope = c.context.directory.borrow().scope.clone().unwrap();
+        wait_for_group_pair(&c).await;
+        let added = DeviceKey::new("xiaomi", "member-new");
+        until(|| c.publication.current().published_device(&added).is_some()).await;
         let old = c.store.devices().load_configuration().unwrap();
-        assert!(
-            old.devices
-                .iter()
-                .any(|device| device.key == key && device.native.is_some())
-        );
-        assert_eq!(old.groups[0].members, ["one"]);
-        let member = DeviceKey::new("xiaomi", "one");
-        assert!(!old.derive().published.contains(&member), "a member of a published group must be hidden");
-        assert!(c.publication.current().published_device(&member).is_none());
+        let key = DeviceKey::new("xiaomi", "group-1");
+        assert!(old.device(&key).unwrap().native.is_some());
+        assert_eq!(old.groups[0].members, ["one", "two"]);
+        let derived = old.derive();
+        for id in ["one", "two"] {
+            let member = DeviceKey::new("xiaomi", id);
+            assert!(!derived.published.contains(&member));
+            assert!(c.publication.current().published_device(&member).is_none());
+        }
 
         let mut db = open_database(c.store.path());
-        db.batch_execute("CREATE TRIGGER fail_configuration BEFORE UPDATE OF settings_json ON home_configuration WHEN EXISTS (SELECT 1 FROM json_each(NEW.settings_json, '$.groups') g, json_each(g.value, '$.members') m WHERE m.value = 'member-new') BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
-        // A newly confirmed member changes the candidate relation; the serving
-        // source, identity and repair inputs must remain on the old full view.
-        {
-            let mut cloud = c.cloud.lock().unwrap();
-            cloud.catalog_groups = vec![group_record("record-1", "group-1", &["one", "member-new"], false)];
-        }
+        db.batch_execute(
+            "CREATE TRIGGER fail_configuration BEFORE UPDATE OF settings_json ON home_configuration
+             WHEN EXISTS (SELECT 1 FROM json_each(NEW.settings_json, '$.groups') g,
+                 json_each(g.value, '$.members') m WHERE m.value = 'member-new')
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+        c.cloud.lock().unwrap().catalog_groups[0] =
+            group_record("record-1", "group-1", &["one", "two", "member-new"], false);
         c.context.request_sync();
-        until(|| c.context.directory.borrow().confirmed_groups().iter().any(|group| group.membership.members.iter().any(|member| member == "member-new"))).await;
+        until(|| {
+            c.context
+                .directory
+                .borrow()
+                .group("group-1")
+                .is_some_and(|group| group.membership.members == ["member-new", "one", "two"])
+        })
+        .await;
         until(|| c.publication.failure().is_some()).await;
         let terminal = c.terminal();
         let report = terminal.handle_line("status").await.unwrap().unwrap();
         assert!(report.contains("pending application"));
         assert!(report.contains("Configuration apply failed:"));
-        assert_eq!(
-            c.context.graph.borrow().rules["group-1"]
-                .members
-                .iter()
-                .map(|member| member.device.id.as_str())
-                .collect::<Vec<_>>(),
-            ["one"]
-        );
-        let saved = c.store.devices().load_configuration().unwrap();
-        assert_eq!(saved.root_version, old.root_version);
-        assert_eq!(saved.groups[0].members, old.groups[0].members);
-        assert_eq!(c.store.devices().load_configuration().unwrap().device(&key).cloned().unwrap().unique_id, committed.unique_id);
+        assert_eq!(c.context.graph.borrow().rules, derived.rules);
+        assert!(c.publication.current().published_device(&added).is_some());
+        assert_eq!(c.store.devices().load_configuration().unwrap(), old);
     }));
 }
 
 #[test]
 fn new_group_does_not_wait_for_a_held_member_description() {
-    let rig = Rig::fresh_light("xiaomi.light.ceil04");
-    let instance = super::super::support::group_instance();
+    let rig = Rig::light_catalog(
+        false,
+        &[
+            ("one", "xiaomi.light.ceil04"),
+            ("two", "yeelink.light.light3"),
+        ],
+        &[],
+    )
+    .with_group("group-record", "group-1", &["one", "two"], false);
     let member_type = rig
         .data
         .iter()
@@ -252,14 +245,11 @@ fn new_group_does_not_wait_for_a_held_member_description() {
         .instance_type()
         .to_owned();
     let (release, gate) = flume::bounded::<()>(1);
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_groups = vec![group_record("group-record", "group-1", &["one"], false)];
-        cloud
-            .catalog_instances
-            .insert(instance["type"].as_str().unwrap().into(), instance);
-        cloud.instance_gates.insert(member_type.clone(), gate);
-    }
+    rig.cloud
+        .lock()
+        .unwrap()
+        .instance_gates
+        .insert(member_type.clone(), gate);
     block_on(rig.run(|c| async move {
         c.announce();
         until(|| {
@@ -290,20 +280,18 @@ fn new_group_does_not_wait_for_a_held_member_description() {
 
 #[test]
 fn first_binding_only_admits_and_saves_groups_listed_in_the_selected_home() {
-    let rig = Rig::fresh_light("xiaomi.light.ceil04");
-    let instance = group_instance();
+    let rig = Rig::ceiling_pair(false)
+        .with_group("own-group", "own-group", &["one", "two"], false)
+        .with_group("other-group", "other-group", &["other-a", "other-b"], false);
     let (release, gate) = flume::bounded(1);
     {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.detail_gate = Some(gate);
-        cloud.extra_home = Some(vec!["other-group".into(), "other-light".into()]);
-        cloud.catalog_groups = vec![
-            group_record("own-group", "own-group", &["one"], false),
-            group_record("other-group", "other-group", &["other-light"], false),
-        ];
-        cloud
-            .catalog_instances
-            .insert(instance["type"].as_str().unwrap().into(), instance);
+        cloud.extra_home = Some(vec![
+            "other-group".into(),
+            "other-a".into(),
+            "other-b".into(),
+        ]);
     }
     block_on(rig.run(|c| async move {
         c.announce();
@@ -316,37 +304,27 @@ fn first_binding_only_admits_and_saves_groups_listed_in_the_selected_home() {
         let saved = c.store.devices().load_configuration().unwrap();
         assert_eq!(saved.groups.len(), 1);
         assert_eq!(saved.groups[0].group_did, "own-group");
-        assert_eq!(saved.groups[0].members, ["one"]);
+        assert_eq!(saved.groups[0].members, ["one", "two"]);
         assert!(saved.device(&other).is_none());
         assert!(c.context.directory.borrow().group("other-group").is_none());
     }));
 }
 
-fn group_with_undescribed_member() -> Rig {
-    let rig = Rig::new(false, &["one"]);
-    let instance: Value = serde_json::from_str(include_str!(
-        "../../../../../tests/fixtures/miot/mijia-group3-v3.json"
-    ))
-    .unwrap();
-    let instance_type = instance["type"].as_str().unwrap().to_string();
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        // A home member that never receives its own description record.
-        cloud.members.push("member-a".into());
-        cloud.catalog_groups = vec![group_record(
-            "group-record",
-            "group-1",
-            &["member-a"],
-            false,
-        )];
-        cloud.catalog_instances.insert(instance_type, instance);
-    }
+fn group_with_undescribed_members() -> Rig {
+    let members = ["member-a", "member-b"];
+    let rig = Rig::new(false, &[]).with_group("group-record", "group-1", &members, false);
+    // The home roster includes both lights but their descriptions are missing.
+    rig.cloud
+        .lock()
+        .unwrap()
+        .members
+        .extend(members.map(String::from));
     rig
 }
 
 #[test]
 fn missing_description_member_group_is_controllable_with_unknown_state() {
-    let rig = group_with_undescribed_member();
+    let rig = group_with_undescribed_members();
     block_on(rig.run(|c| async move {
         c.announce();
         until(|| {
@@ -377,8 +355,9 @@ fn missing_description_member_group_is_controllable_with_unknown_state() {
             assert!(light.description().capabilities().iter().any(|capability| {
                 matches!(capability, crate::device::Capability::ColorTemperature(_))
             }));
-            // The member has no description and no source of its own.
-            assert!(live.devices["member-a"].work.is_none());
+            for did in ["member-a", "member-b"] {
+                assert!(live.devices[did].work.is_none());
+            }
             // Native group commands use cloud access; its state needs known members.
             assert!(
                 live.devices["group-1"]
@@ -418,7 +397,7 @@ fn missing_description_member_group_is_controllable_with_unknown_state() {
 
 #[test]
 fn repeated_and_failed_directories_keep_the_admitted_native_group() {
-    let rig = group_with_undescribed_member();
+    let rig = group_with_undescribed_members();
     block_on(rig.run(|c| async move {
         c.announce();
         until(|| {
