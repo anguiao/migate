@@ -617,37 +617,27 @@ fn reconnect_keeps_command_consumers_cancels_old_writes_and_rebuilds_only_regist
 }
 
 #[test]
-fn new_physical_group_discovers_own_local_access_after_member_session() {
-    let mut rig = Rig::ceiling_pair(true);
-    let instance = group_instance();
-    let urn = instance["type"].as_str().unwrap().to_string();
-    let mut group = group_record("group-record", "group-1", &["one", "two"], true);
-    group["isOnline"] = json!(false);
-    {
+fn creating_and_dissolving_a_mesh_group_updates_its_own_local_subscription() {
+    let mut rig = Rig::mesh_pair(true).with_group("group.1", "group.1", &["one", "two"], true);
+    rig.add_hub_group("group.1");
+    let mut group = {
         let mut cloud = rig.cloud.lock().unwrap();
         cloud.online.extend(["one", "two"].map(String::from));
-        cloud
-            .catalog_instances
-            .insert(urn.clone(), instance.clone());
-        for (siid, value) in [(1, json!(false)), (2, json!(50)), (3, json!(2700))] {
-            cloud.raw_values.insert(("group-1".into(), 2, siid), value);
-        }
-    }
-    let record = crate::xiaomi::capability::NativeDescription::new(
-        "mijia.light.group3".into(),
-        urn.clone(),
-        crate::xiaomi::capability::parse_device_for_model(
-            DeviceKey::new("xiaomi", "group-1"),
-            "mijia.light.group3",
-            &instance,
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    rig.data.push(record);
+        cloud.catalog_groups.pop().unwrap()
+    };
+    group["isOnline"] = json!(false);
     block_on(rig.run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
+        for did in ["one", "two", "group.1"] {
+            for (piid, value) in [(2, json!(50)), (3, json!(3000))] {
+                peer.value(
+                    did,
+                    crate::xiaomi::capability::PropertyBinding { siid: 2, piid },
+                    value,
+                );
+            }
+        }
         let control = &c;
         c.peer(peer, |peer| async move {
             initialized(control, &peer, &["one", "two"]).await;
@@ -657,55 +647,34 @@ fn new_physical_group_discovers_own_local_access_after_member_session() {
                     .directory
                     .borrow()
                     .devices
-                    .contains_key("group-1")
+                    .contains_key("group.1")
             );
             let lists = peer.lists();
             control.cloud.lock().unwrap().catalog_groups = vec![group];
             control.context.request_sync();
-            until(|| {
-                control
-                    .context
-                    .directory
-                    .borrow()
-                    .devices
-                    .get("group-1")
-                    .is_some_and(|slot| slot.work.is_some())
-            })
-            .await;
-            until(|| {
-                matches!(
-                    control.context.control_path("group-1"),
-                    Some(super::super::routing::ControlPath::Local(_))
-                )
-            })
-            .await;
+            initialized(control, &peer, &["group.1"]).await;
             assert!(peer.lists() > lists);
-            let id = {
-                let live = control.context.directory.borrow();
-                let record = live.devices["group-1"].work.as_ref().unwrap();
-                let cached = record.native.clone();
-                cached
-                    .device()
-                    .functions()
-                    .iter()
-                    .find(|function| function.lighting().is_some())
-                    .unwrap()
-                    .description()
-                    .id
-                    .clone()
-            };
+            let light = function(&control.context, "group.1", "light:2");
+            light.execute(Command::On).await.unwrap();
+            assert!(peer.count("rpcReq", "group.1", 2) > 0);
+            assert!(peer.count("subscribe", "group.1", 2) > 0);
+
+            control.cloud.lock().unwrap().catalog_groups.clear();
+            control.context.request_sync();
             until(|| {
-                function(&control.context, "group-1", &id)
-                    .snapshot()
-                    .availability
-                    == Availability::Available
+                peer.state
+                    .borrow()
+                    .unsubscribes
+                    .iter()
+                    .any(|filter| filter.contains("group.1"))
             })
             .await;
-            function(&control.context, "group-1", &id)
-                .execute(Command::On)
-                .await
-                .unwrap();
-            assert!(peer.count("rpcReq", "group-1", 2) > 0);
+            assert!(matches!(
+                light.snapshot().availability,
+                Availability::Unavailable(_)
+            ));
+            assert_eq!(light.snapshot().power(), Some(Power::Unknown));
+            assert!(light.execute(Command::Off).await.is_err());
         })
         .await;
     }));

@@ -297,180 +297,112 @@ fn failed_membership_keeps_relation_while_offline_own_source_clears_state() {
 }
 
 #[test]
-fn physical_group_retires_subscriptions_on_virtual_transition_and_withdrawal() {
-    let mut rig = Rig::ceiling_pair(true);
-    let instance = group_instance();
-    let urn = instance["type"].as_str().unwrap().to_string();
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.catalog_groups = vec![group_record(
-            "group-record",
-            "group-p",
-            &["one", "two"],
-            true,
-        )];
-        cloud
-            .catalog_instances
-            .insert(urn.clone(), instance.clone());
-        for (piid, value) in [(1, json!(true)), (2, json!(50)), (3, json!(2700))] {
-            cloud.raw_values.insert(("group-p".into(), 2, piid), value);
-        }
-    }
-    let record = crate::xiaomi::capability::NativeDescription::new(
-        "mijia.light.group3".into(),
-        urn,
-        crate::xiaomi::capability::parse_group(
-            DeviceKey::new("xiaomi", "group-p"),
-            "mijia.light.group3",
-            &instance,
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    rig.data.push(record);
-    let group = rig.cloud.lock().unwrap().catalog_groups[0].clone();
+fn adding_a_wifi_light_retires_the_mesh_subscription_and_the_group_stays_virtual() {
+    use crate::xiaomi::capability::PropertyBinding;
+
+    let mut rig = Rig::lights(&[
+        ("one", "yeelink.light.ml9"),
+        ("two", "yeelink.light.ml9"),
+        ("ceiling", "xiaomi.light.ceil04"),
+    ])
+    .with_group("group.main", "group.main", &["one", "two"], true);
+    rig.add_hub_group("group.main");
     block_on(rig.run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
-        peer.state
-            .borrow_mut()
-            .omit
-            .extend(["one", "two"].map(String::from));
-        for (piid, value) in [(1, json!(true)), (2, json!(50)), (3, json!(2700))] {
-            peer.value(
-                "group-p",
-                crate::xiaomi::capability::PropertyBinding { siid: 2, piid },
-                value,
-            );
+        for did in ["one", "two", "ceiling", "group.main"] {
+            for (piid, value) in [
+                (1, json!(did == "ceiling")),
+                (2, json!(50)),
+                (3, json!(3000)),
+            ] {
+                peer.value(did, PropertyBinding { siid: 2, piid }, value);
+            }
         }
-        let control = &c;
+        let c = &c;
         c.peer(peer, |peer| async move {
+            let key = DeviceKey::new("xiaomi", "group.main");
+            initialized(c, &peer, &["group.main", "one", "two", "ceiling"]).await;
+            let before = c.store.devices().load_configuration().unwrap();
+            let original = before.device(&key).unwrap();
+            let subscriptions = peer.count("subscribe", "group.main", 2);
+            assert!(subscriptions > 0);
+            let light = || function(&c.context, "group.main", "light:2");
+            assert_eq!(light().snapshot().power(), Some(Power::Off));
+
+            // The catalog also lists the Mesh pair's internal DID in the home roster.
+            {
+                let mut cloud = c.cloud.lock().unwrap();
+                cloud.members.push("group.mesh".into());
+                cloud.catalog_groups[0] = group_record(
+                    "group.main",
+                    "group.main",
+                    &["one", "two", "ceiling", "group.mesh"],
+                    false,
+                );
+            }
+            c.context.request_sync();
+            until(|| c.context.is_virtual_group("group.main")).await;
             until(|| {
-                control
-                    .context
-                    .directory
+                peer.state
                     .borrow()
-                    .devices
-                    .get("group-p")
-                    .is_some_and(|slot| slot.work.is_some())
+                    .unsubscribes
+                    .iter()
+                    .any(|filter| filter.contains("group.main"))
             })
             .await;
-            control.cloud.lock().unwrap().catalog_groups = vec![group.clone()];
-            control.context.request_sync();
-            until(|| {
-                matches!(
-                    control.context.control_path("group-p"),
-                    Some(super::super::super::routing::ControlPath::Local(_))
-                )
-            })
-            .await;
-            let id = {
-                let live = control.context.directory.borrow();
-                live.devices["group-p"]
-                    .work
-                    .as_ref()
-                    .unwrap()
-                    .native
-                    .device()
-                    .functions()[0]
-                    .description()
-                    .id
-                    .clone()
-            };
-            let light = function(&control.context, "group-p", &id);
-            until(|| light.snapshot().power() == Some(Power::On)).await;
-            until(|| control.context.active_notification("group-p").is_some()).await;
-            let before = peer.count("subscribe", "group-p", 2);
-            let mut virtual_group = group.clone();
-            virtual_group["extra"]["member_list"]["is_physical"] = json!(false);
-            control.cloud.lock().unwrap().catalog_groups = vec![virtual_group];
-            control.context.request_sync();
-            until(|| control.context.is_virtual_group("group-p")).await;
-            until(|| {
-                control.context.directory.borrow().devices["group-p"]
+            assert!(
+                c.context.directory.borrow().devices["group.main"]
                     .work
                     .as_ref()
                     .unwrap()
                     .observer()
                     .is_none()
-            })
-            .await;
-            until(|| {
-                peer.state
-                    .borrow()
-                    .unsubscribes
-                    .iter()
-                    .any(|filter| filter.contains("group-p"))
-            })
-            .await;
-            assert_eq!(light.snapshot().power(), Some(Power::Unknown));
-            control.cloud.lock().unwrap().catalog_groups = vec![group.clone()];
-            control.context.request_sync();
-            until(|| !control.context.is_virtual_group("group-p")).await;
-            until(|| peer.count("subscribe", "group-p", 2) > before).await;
-            until(|| control.context.active_notification("group-p").is_some()).await;
-            until(|| light.snapshot().power() == Some(Power::On)).await;
-            peer.state.borrow_mut().unsubscribes.clear();
-            // Withdraw the confirmed relation in a complete catalog.
-            control.cloud.lock().unwrap().catalog_groups = vec![];
-            control.context.request_sync();
-            until(|| {
-                control
-                    .context
-                    .physical(&DeviceKey::new("xiaomi", "group-p"))
-                    .is_none()
-            })
-            .await;
-            // The retained view is permanently unavailable and cleared.
-            assert!(matches!(
-                light.snapshot().availability,
-                Availability::Unavailable(_)
-            ));
-            assert_eq!(light.snapshot().power(), Some(Power::Unknown));
-            // The own UNSUBSCRIBE is an actual wire packet: wait for it.
-            until(|| {
-                peer.state
-                    .borrow()
-                    .unsubscribes
-                    .iter()
-                    .any(|filter| filter.contains("group-p"))
-            })
-            .await;
-            assert!(light.execute(Command::On).await.is_err());
-            // The same identity can reappear and become usable again.
-            let before = peer.count("subscribe", "group-p", 2);
-            control.cloud.lock().unwrap().catalog_groups = vec![group.clone()];
-            control.context.request_sync();
-            until(|| {
-                control
-                    .context
-                    .physical(&DeviceKey::new("xiaomi", "group-p"))
-                    .is_some()
-            })
-            .await;
-            // Reappearance produces a fresh view; the old retained handle
-            // stays unavailable and cleared.
-            let refreshed = function(&control.context, "group-p", &id);
-            until(|| peer.count("subscribe", "group-p", 2) > before).await;
-            until(|| {
-                matches!(
-                    control.context.control_path("group-p"),
-                    Some(super::super::super::routing::ControlPath::Local(_))
-                )
-            })
-            .await;
-            peer.notify_value(
-                "group-p",
-                crate::xiaomi::capability::PropertyBinding { siid: 2, piid: 1 },
-                json!(true),
+            );
+            let mixed = light();
+            until(|| mixed.snapshot().power() == Some(Power::On)).await;
+            assert_eq!(
+                c.context.active_notification("group.main"),
+                Some(PathKind::Local)
+            );
+            assert_eq!(
+                c.context.graph.borrow().groups["group.main"].members,
+                ["ceiling", "one", "two"]
+            );
+            peer.notify("ceiling", 2, false);
+            until(|| mixed.snapshot().power() == Some(Power::Off)).await;
+
+            // Removing the Wi-Fi light keeps both the virtual DID and its internal group.
+            c.cloud.lock().unwrap().catalog_groups[0] = group_record(
+                "group.main",
+                "group.main",
+                &["one", "two", "group.mesh"],
                 false,
             );
-            until(|| refreshed.snapshot().power() == Some(Power::On)).await;
-            assert_eq!(light.snapshot().power(), Some(Power::Unknown));
+            c.context.request_sync();
+            until(|| c.context.graph.borrow().groups["group.main"].members == ["one", "two"]).await;
+            assert!(c.context.is_virtual_group("group.main"));
+            let pair = light();
+            until(|| pair.snapshot().power() == Some(Power::Off)).await;
+            let after = c.store.devices().load_configuration().unwrap();
+            let edited = after.device(&key).unwrap();
+            assert_eq!(edited.unique_id, original.unique_id);
+            assert_eq!(edited.endpoint, original.endpoint);
+            assert_eq!(peer.count("subscribe", "group.main", 2), subscriptions);
+
+            {
+                let mut cloud = c.cloud.lock().unwrap();
+                cloud.catalog_groups.clear();
+                cloud.members.retain(|did| did != "group.mesh");
+            }
+            c.context.request_sync();
+            until(|| c.context.physical(&key).is_none()).await;
             assert!(matches!(
-                light.snapshot().availability,
+                pair.snapshot().availability,
                 Availability::Unavailable(_)
             ));
+            assert_eq!(pair.snapshot().power(), Some(Power::Unknown));
+            assert!(pair.execute(Command::On).await.is_err());
         })
         .await;
     }));

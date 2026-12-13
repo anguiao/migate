@@ -3,71 +3,61 @@ use crate::storage::tests::database::open_database;
 use diesel::connection::SimpleConnection;
 
 #[test]
-fn readmitted_group_waits_for_its_new_native_description() {
-    let rig = super::super::support::repair_rig(1, true);
+fn recreated_mesh_group_waits_for_its_own_description_and_gets_a_new_identity() {
+    let rig = Rig::mesh_pair(true).with_group("group.old", "group.old", &["one", "two"], true);
     block_on(rig.run(|c| async move {
-        super::super::support::repair_ready(&c).await;
-        let key = DeviceKey::new("xiaomi", "group-1");
+        c.announce();
+        let old = DeviceKey::new("xiaomi", "group.old");
+        let new = DeviceKey::new("xiaomi", "group.new");
+        until(|| c.context.physical(&old).is_some()).await;
         let before = c.store.devices().load_configuration().unwrap();
-        let mut group = c.cloud.lock().unwrap().catalog_groups.pop().unwrap();
-        c.context.request_sync();
-        until(|| {
-            c.store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .device(&key)
-                .is_none()
-        })
-        .await;
+        let original = before.device(&old).unwrap();
+        let urn = original.native.as_ref().unwrap().instance_type();
 
-        let urn = "urn:miot-spec-v2:device:light:0000A001:mijia-group3:4:0000C802";
-        let mut instance = group_instance();
-        instance["type"] = json!(urn);
-        group["spec_type"] = json!(urn);
+        c.cloud.lock().unwrap().catalog_groups.clear();
+        c.context.request_sync();
+        until(|| c.context.physical(&old).is_none()).await;
+
+        // Recreating the same pair assigns a different DID with the same group3 spec.
         let (release, gate) = flume::bounded(1);
         {
             let mut cloud = c.cloud.lock().unwrap();
-            cloud.catalog_groups.push(group);
-            cloud.catalog_instances.insert(urn.into(), instance);
+            cloud.catalog_groups.push(group_record(
+                "group.new",
+                "group.new",
+                &["one", "two"],
+                true,
+            ));
+            cloud.instance_reads.remove(urn);
             cloud.instance_gates.insert(urn.into(), gate);
         }
         c.context.request_sync();
         until(|| c.cloud.lock().unwrap().instance_reads.contains_key(urn)).await;
         let list = c.terminal().handle_line("list").await.unwrap().unwrap();
         assert!(
-            list.contains("not published (waiting for a usable native description)")
-                && !list.contains("Group group-1 (virtual): published."),
+            list.contains(concat!(
+                "Group group.new (physical): not published ",
+                "(waiting for a usable native description)"
+            )),
             "{list}"
         );
-        assert!(c.context.physical(&key).is_none());
+        assert!(c.context.physical(&new).is_none());
         assert!(
             !c.store
                 .devices()
                 .load_configuration()
                 .unwrap()
-                .admitted(&key)
+                .admitted(&new)
         );
 
         release.send(()).unwrap();
-        until(|| c.context.physical(&key).is_some()).await;
-        let list = c.terminal().handle_line("list").await.unwrap().unwrap();
-        assert!(list.contains("group-1 (Native group)"), "{list}");
-        assert_eq!(
-            c.context.directory.borrow().devices["group-1"]
-                .work
-                .as_ref()
-                .unwrap()
-                .native
-                .instance_type(),
-            urn
-        );
+        until(|| c.context.physical(&new).is_some()).await;
         let after = c.store.devices().load_configuration().unwrap();
-        assert_ne!(
-            after.device(&key).unwrap().unique_id,
-            before.device(&key).unwrap().unique_id
-        );
-        assert!(after.device(&key).unwrap().endpoint > before.max_endpoint);
+        assert!(after.device(&old).is_none());
+        let recreated = after.device(&new).unwrap();
+        assert_eq!(recreated.native.as_ref().unwrap().instance_type(), urn);
+        assert_ne!(recreated.unique_id, original.unique_id);
+        assert!(recreated.endpoint > before.max_endpoint);
     }));
 }
 

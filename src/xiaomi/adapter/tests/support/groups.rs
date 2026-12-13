@@ -36,6 +36,19 @@ pub(in super::super) fn group_instance() -> Value {
 }
 
 impl Rig {
+    pub(in super::super) fn mesh_pair(restore: bool) -> Self {
+        Self::light_catalog(
+            restore,
+            &["one", "two"].map(|did| (did, "yeelink.light.ml9")),
+            &[],
+        )
+    }
+
+    pub(in super::super) fn add_hub_group(&mut self, did: &str) {
+        self.data
+            .push(SourceFixture::new(did, "mijia.light.group3", group_instance()).native);
+    }
+
     pub(in super::super) fn ceiling_pair(restore: bool) -> Self {
         Self::light_catalog(
             restore,
