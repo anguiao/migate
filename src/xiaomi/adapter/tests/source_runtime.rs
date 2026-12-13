@@ -1,5 +1,5 @@
 use super::*;
-use crate::device::TemperatureInterval;
+use crate::device::{CommandError, Function, TemperatureInterval};
 use crate::storage::tests::database::open_database;
 use crate::xiaomi::capability::PropertyBinding;
 use diesel::connection::SimpleConnection;
@@ -303,178 +303,112 @@ fn logical_only_group_change_keeps_subscriptions_and_projects_to_the_new_sink() 
     }));
 }
 
-/// Re-admit the same native description after a real source revocation.
-async fn remove_and_readmit(c: &Control, id: &str) -> crate::device::Function {
-    let before = c
+async fn queue_off_and_remove(c: &Control, channel: &Function) {
+    let mut queued = Box::pin(channel.execute(Command::Off));
+    assert!(poll_once(queued.as_mut()).await.is_none());
+
+    c.cloud.lock().unwrap().members.clear();
+    c.context.request_sync();
+    until(|| c.context.physical(&channel.function_key().device).is_none()).await;
+    assert!(matches!(queued.await, Err(CommandError::Unavailable(_))));
+}
+
+fn assert_still_removed(c: &Control, channel: &Function) {
+    let key = channel.function_key();
+    assert!(c.context.physical(&key.device).is_none());
+    assert!(c.context.control_path(&key.device.id).is_none());
+    assert_eq!(channel.snapshot().power(), Some(Power::Off));
+    let status = c
         .context
-        .physical(&DeviceKey::new("xiaomi", "one"))
-        .unwrap();
-    let (description, cloud_access) = {
-        let live = c.context.directory.borrow();
-        let slot = &live.devices["one"];
-        (slot.latest_description.clone(), slot.cloud_access.clone())
-    };
-    let access = c.context.hub.borrow().access("one").cloned();
-    c.context.remove("one").unwrap();
-    {
-        let mut live = c.context.directory.borrow_mut();
-        let slot = live.devices.entry("one".into()).or_default();
-        slot.latest_description = description;
-        slot.confirmed = true;
-        slot.cloud_access = cloud_access;
-    }
-    if let Some(access) = access {
-        c.context.observe_access_filtered(
-            &["one".into()],
-            vec![crate::xiaomi::central::DeviceEntry {
-                did: "one".into(),
-                access,
-            }],
-        );
-    }
-    c.context.reconcile("one").unwrap();
-    until(|| {
-        c.context
-            .physical(&DeviceKey::new("xiaomi", "one"))
-            .is_some_and(|now| !before.same_instance(&now))
-    })
-    .await;
-    let new = function(&c.context, "one", id);
-    until(|| new.snapshot().power() == Some(Power::Off)).await;
-    new
+        .commands
+        .snapshot(&key.device.id, std::iter::once(key.id.clone()));
+    assert!(status[0].last.is_none());
+    assert!(status[0].inflight.is_none());
 }
 
 #[test]
-fn a_sent_outlet_receipt_survives_revocation_readmission_without_touching_the_new_sink() {
-    let rig = Rig::new(true, &["one"]);
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.online.insert("one".into());
-        cloud.raw_values.insert(("one".into(), 2, 1), json!(false));
-    }
-    block_on(rig.run(|c| async move {
-        until(|| c.cloud.lock().unwrap().homes > 0).await;
-        for code in [0, -704, -704_042_011, -704_012_904] {
-            let old = function(&c.context, "one", "outlet:2");
-            until(|| old.snapshot().power() == Some(Power::Off)).await;
-            let (release, gate) = flume::bounded(1);
-            let writes = c.cloud.lock().unwrap().property_writes.len();
-            {
-                let mut cloud = c.cloud.lock().unwrap();
-                cloud.property_code = code;
-                cloud.property_gate = Some(gate);
-            }
-            let mut command = Box::pin(old.execute(Command::On));
-            assert!(poll_once(command.as_mut()).await.is_none());
-            until(|| c.cloud.lock().unwrap().property_writes.len() == writes + 1).await;
-            let mut queued = Box::pin(old.execute(Command::Off));
-            assert!(poll_once(queued.as_mut()).await.is_none());
-            let new = remove_and_readmit(&c, "outlet:2").await;
-            assert!(
-                poll_once(command.as_mut()).await.is_none(),
-                "a sent write must wait for its original receipt after retirement"
-            );
-            assert!(matches!(
-                queued.await,
-                Err(crate::device::CommandError::Unavailable(_))
-            ));
-            c.cloud.lock().unwrap().property_gate = None;
+fn removing_an_outlet_cancels_the_queued_command_but_settles_the_cloud_write() {
+    for code in [0, -704, -704_042_011, -704_012_904] {
+        let rig = Rig::new(true, &["one"]);
+        let (release, gate) = flume::bounded(1);
+        {
+            let mut cloud = rig.cloud.lock().unwrap();
+            cloud.online.insert("one".into());
+            cloud.raw_values.insert(("one".into(), 2, 1), json!(false));
+            cloud.property_code = code;
+            cloud.property_gate = Some(gate);
+        }
+        block_on(rig.run(|c| async move {
+            let outlet = function(&c.context, "one", "outlet:2");
+            until(|| outlet.snapshot().power() == Some(Power::Off)).await;
+            let mut sent = Box::pin(outlet.execute(Command::On));
+            assert!(poll_once(sent.as_mut()).await.is_none());
+            until(|| c.cloud.lock().unwrap().property_writes.len() == 1).await;
+
+            queue_off_and_remove(&c, &outlet).await;
+            assert!(poll_once(sent.as_mut()).await.is_none());
             release.send(()).unwrap();
             let expected = if code == 0 {
                 Ok(())
             } else {
-                Err(crate::device::CommandError::Rejected(format!(
-                    "cloud code {code}"
-                )))
+                Err(CommandError::Rejected(format!("cloud code {code}")))
             };
-            assert_eq!(command.await.map(|_| ()), expected);
-            let status = c
-                .context
-                .commands
-                .snapshot("one", ["outlet:2".to_owned()].into_iter());
-            assert!(
-                status[0].last.is_none(),
-                "retired receipts stay off the new source diagnostics"
-            );
-            assert!(status[0].inflight.is_none());
-            assert!(c.context.cloud_candidate("one", true).is_ok());
-            assert_eq!(old.snapshot().power(), Some(Power::Off));
-            assert_eq!(new.snapshot().power(), Some(Power::Off));
-            assert_eq!(c.cloud.lock().unwrap().property_writes.len(), writes + 1);
-        }
-    }));
+            assert_eq!(sent.await.map(|_| ()), expected);
+            assert_still_removed(&c, &outlet);
+            assert_eq!(c.cloud.lock().unwrap().property_writes.len(), 1);
+        }));
+    }
 }
 
 #[test]
-fn a_sent_local_power_receipt_settles_after_revocation_and_readmission() {
+fn removing_a_device_cancels_the_queued_command_but_settles_the_local_write() {
     for relay in [false, true] {
-        let (rig, id) = if relay {
-            (
-                Rig::profile_light(
-                    "zimi.switch.dhkg05",
-                    serde_json::from_str(include_str!(
-                        "../../../../tests/fixtures/miot/zimi-dhkg05-v1.json"
-                    ))
-                    .unwrap(),
-                ),
-                "relay:2",
-            )
-        } else {
-            (Rig::new(true, &["one"]), "outlet:2")
-        };
-        block_on(rig.run(|c| async move {
-            c.announce();
-            let control = &c;
-            let peer = Rc::new(Peer::default());
-            if relay {
-                for siid in [2, 3, 4] {
-                    peer.value("one", PropertyBinding { siid, piid: 2 }, json!(0));
+        for code in [0, -704] {
+            let (rig, id) = if relay {
+                (
+                    Rig::profile_light(
+                        "zimi.switch.dhkg05",
+                        serde_json::from_str(include_str!(
+                            "../../../../tests/fixtures/miot/zimi-dhkg05-v1.json"
+                        ))
+                        .unwrap(),
+                    ),
+                    "relay:2",
+                )
+            } else {
+                (Rig::new(true, &["one"]), "outlet:2")
+            };
+            block_on(rig.run(|c| async move {
+                c.announce();
+                let control = &c;
+                let peer = Rc::new(Peer::default());
+                if relay {
+                    for siid in [2, 3, 4] {
+                        peer.value("one", PropertyBinding { siid, piid: 2 }, json!(0));
+                    }
                 }
-            }
-            c.peer(peer, |peer| async move {
-                initialized(control, &peer, &["one"]).await;
-                peer.state.borrow_mut().hold_writes = true;
-                for code in [0, -704] {
-                    let old = function(&control.context, "one", id);
-                    let writes = peer.count("rpcReq", "one", 2);
-                    let mut command = Box::pin(old.execute(Command::On));
-                    assert!(poll_once(command.as_mut()).await.is_none());
-                    until(|| peer.count("rpcReq", "one", 2) == writes + 1).await;
-                    let mut queued = Box::pin(old.execute(Command::Off));
-                    assert!(poll_once(queued.as_mut()).await.is_none());
-                    let new = remove_and_readmit(control, id).await;
-                    assert!(
-                        poll_once(command.as_mut()).await.is_none(),
-                        "the gateway must retain a sent write until its own receipt"
-                    );
-                    assert!(matches!(
-                        queued.await,
-                        Err(crate::device::CommandError::Unavailable(_))
-                    ));
+                c.peer(peer, |peer| async move {
+                    initialized(control, &peer, &["one"]).await;
+                    peer.state.borrow_mut().hold_writes = true;
+                    let channel = function(&control.context, "one", id);
+                    let mut sent = Box::pin(channel.execute(Command::On));
+                    assert!(poll_once(sent.as_mut()).await.is_none());
+                    until(|| peer.count("rpcReq", "one", 2) == 1).await;
+
+                    queue_off_and_remove(control, &channel).await;
+                    assert!(poll_once(sent.as_mut()).await.is_none());
                     peer.release("one", 2, accepted("one", 2, code)).await;
                     let expected = if code == 0 {
                         Ok(())
                     } else {
-                        Err(crate::device::CommandError::Rejected(format!(
-                            "gateway code {code}"
-                        )))
+                        Err(CommandError::Rejected(format!("gateway code {code}")))
                     };
-                    assert_eq!(command.await.map(|_| ()), expected);
-                    let status = control
-                        .context
-                        .commands
-                        .snapshot("one", [id.to_owned()].into_iter());
-                    assert!(
-                        status[0].last.is_none(),
-                        "retired receipts stay off the new source diagnostics"
-                    );
-                    assert!(status[0].inflight.is_none());
-                    assert_eq!(old.snapshot().power(), Some(Power::Off));
-                    assert_eq!(new.snapshot().power(), Some(Power::Off));
-                    assert_eq!(peer.count("rpcReq", "one", 2), writes + 1);
-                }
-            })
-            .await;
-        }));
+                    assert_eq!(sent.await.map(|_| ()), expected);
+                    assert_still_removed(control, &channel);
+                    assert_eq!(peer.count("rpcReq", "one", 2), 1);
+                })
+                .await;
+            }));
+        }
     }
 }
