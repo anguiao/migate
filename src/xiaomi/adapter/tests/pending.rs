@@ -1,8 +1,9 @@
 use super::*;
 use crate::xiaomi::capability::PropertyBinding;
 
+const POWER: PropertyBinding = PropertyBinding { siid: 2, piid: 1 };
 const BRIGHTNESS: PropertyBinding = PropertyBinding { siid: 2, piid: 2 };
-const TEMPERATURE: PropertyBinding = PropertyBinding { siid: 2, piid: 3 };
+const TEMPERATURE: PropertyBinding = PropertyBinding { siid: 2, piid: 4 };
 
 fn pending<'a>(status: &'a AdapterStatus, did: &str) -> &'a PendingDevice {
     let entries = status
@@ -66,7 +67,7 @@ fn version_exhausted_rig() -> Rig {
 
 #[test]
 fn pending_description_subscriptions_and_reads_recover_independently() {
-    let rig = Rig::light("xiaomi.light.ceil04");
+    let rig = Rig::light("yeelink.light.strip6");
     let statuses = Rc::new(RefCell::new(Vec::<AdapterStatus>::new()));
     let reported = statuses.clone();
     block_on(rig.run_with_status(
@@ -74,11 +75,11 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
         |c| async move {
             c.announce();
             let peer = Rc::new(Peer::default());
+            peer.value("one", POWER, json!(true));
             peer.value("one", BRIGHTNESS, json!(50));
-            peer.value("one", TEMPERATURE, json!(4000));
             {
                 let mut state = peer.state.borrow_mut();
-                for binding in [BRIGHTNESS, TEMPERATURE] {
+                for binding in [POWER, BRIGHTNESS] {
                     state
                         .sub_reject
                         .insert(("one".into(), binding.siid, binding.piid));
@@ -89,23 +90,30 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
             }
             let control = &c;
             c.peer(peer, |peer| async move {
-                let work = control.context.directory.borrow().devices["one"]
-                    .work
-                    .clone()
-                    .unwrap();
-                for binding in [BRIGHTNESS, TEMPERATURE] {
+                let current_work = || {
+                    control.context.directory.borrow().devices["one"]
+                        .work
+                        .clone()
+                        .unwrap()
+                };
+                let work = current_work();
+                for binding in [POWER, BRIGHTNESS] {
                     exhaust_read_retries(&control.clock, &work, "light:2", binding).await;
                 }
                 until(|| work.local_exhausted()).await;
-                assert!(peer.count("subscribe", "one", 2) >= 9);
-                assert!(peer.count("get", "one", 2) >= 9);
-                let urn = "urn:miot-spec-v2:device:light:0000A001:xiaomi-ceil04:2:0000C802";
-                {
-                    let mut cloud = control.cloud.lock().unwrap();
-                    cloud.instance_types.insert("one".into(), urn.into());
-                    cloud.instance_status.insert(urn.into(), 503);
-                }
-                control.context.request_sync();
+                assert!(peer.count("subscribe", "one", 2) >= 8);
+                assert!(peer.count("get", "one", 2) >= 8);
+
+                // The strip now supports color temperature, but its v2 spec is unavailable.
+                let urn = "urn:miot-spec-v2:device:light:0000A001:yeelink-strip6:2";
+                peer.value("one", TEMPERATURE, json!(4000));
+                control
+                    .cloud
+                    .lock()
+                    .unwrap()
+                    .instance_status
+                    .insert(urn.into(), 503);
+                control.upgrade_strip6();
                 until(|| {
                     control.context.directory.borrow().devices["one"]
                         .description_problem()
@@ -118,10 +126,10 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                     "one",
                     &[
                         "503",
+                        "one subscribe property 2.1",
                         "one subscribe property 2.2",
-                        "one subscribe property 2.3",
+                        "one read 2.1",
                         "one read 2.2",
-                        "one read 2.3",
                     ],
                 );
                 let status_changed = control.context.status_changed.listen();
@@ -136,113 +144,100 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                         status.pending.iter().any(|entry| {
                             entry.did == "one"
                                 && entry.reason.contains("503")
-                                && entry.reason.contains("one read 2.3")
+                                && entry.reason.contains("one read 2.2")
                         })
                     })
                 })
                 .await;
 
                 let detail = terminal_detail_with_pending(control, "one").await;
-                assert!(detail.contains("503") && detail.contains("one read 2.3"));
+                assert!(detail.contains("503") && detail.contains("one read 2.2"));
                 assert!(detail.contains("light:2"));
+                let check_recovery = async |cleared: &str, remaining: &[&str]| {
+                    until(|| {
+                        statuses.borrow().last().is_some_and(|status| {
+                            status
+                                .pending
+                                .iter()
+                                .any(|entry| entry.did == "one" && !entry.reason.contains(cleared))
+                        })
+                    })
+                    .await;
+                    assert_reasons(statuses.borrow().last().unwrap(), "one", remaining);
+                };
+
                 peer.state
                     .borrow_mut()
                     .sub_reject
-                    .remove(&("one".into(), 2, 2));
+                    .remove(&("one".into(), 2, 1));
                 peer.list_changed(&["one"]);
-                until(|| {
-                    statuses.borrow().last().is_some_and(|status| {
-                        status.pending.iter().any(|entry| {
-                            entry.did == "one"
-                                && !entry.reason.contains("subscribe property 2.2")
-                                && entry.reason.contains("subscribe property 2.3")
-                        })
-                    })
-                })
-                .await;
-                assert_reasons(
-                    statuses.borrow().last().unwrap(),
-                    "one",
+                check_recovery(
+                    "subscribe property 2.1",
                     &[
                         "503",
-                        "one subscribe property 2.3",
+                        "one subscribe property 2.2",
+                        "one read 2.1",
                         "one read 2.2",
-                        "one read 2.3",
                     ],
-                );
+                )
+                .await;
+
+                peer.state
+                    .borrow_mut()
+                    .read_fail
+                    .remove(&("one".into(), 2, 1));
+                work.refresh_property("light:2", POWER);
+                check_recovery(
+                    "one read 2.1",
+                    &["503", "one subscribe property 2.2", "one read 2.2"],
+                )
+                .await;
 
                 peer.state
                     .borrow_mut()
                     .read_fail
                     .remove(&("one".into(), 2, 2));
                 work.refresh_property("light:2", BRIGHTNESS);
-                until(|| {
-                    statuses.borrow().last().is_some_and(|status| {
-                        status.pending.iter().any(|entry| {
-                            entry.did == "one" && !entry.reason.contains("one read 2.2")
-                        })
-                    })
-                })
-                .await;
-                assert_reasons(
-                    statuses.borrow().last().unwrap(),
-                    "one",
-                    &["503", "one subscribe property 2.3", "one read 2.3"],
-                );
-
-                peer.state
-                    .borrow_mut()
-                    .read_fail
-                    .remove(&("one".into(), 2, 3));
-                work.refresh_property("light:2", TEMPERATURE);
-                until(|| {
-                    statuses.borrow().last().is_some_and(|status| {
-                        status.pending.iter().any(|entry| {
-                            entry.did == "one" && !entry.reason.contains("one read 2.3")
-                        })
-                    })
-                })
-                .await;
-                assert_reasons(
-                    statuses.borrow().last().unwrap(),
-                    "one",
-                    &["503", "one subscribe property 2.3"],
-                );
+                check_recovery("one read 2.2", &["503", "one subscribe property 2.2"]).await;
 
                 peer.state.borrow_mut().sub_reject.clear();
                 peer.list_changed(&["one"]);
+                check_recovery("subscribe", &["503"]).await;
+
+                let reads = || control.cloud.lock().unwrap().instance_reads[urn];
+                let attempts = reads();
+                control.context.request_sync();
                 until(|| {
-                    statuses.borrow().last().is_some_and(|status| {
-                        status
-                            .pending
-                            .iter()
-                            .any(|entry| entry.did == "one" && !entry.reason.contains("subscribe"))
-                    })
+                    reads() > attempts
+                        && control.context.directory.borrow().devices["one"]
+                            .loading
+                            .is_none()
                 })
                 .await;
-                assert_reasons(statuses.borrow().last().unwrap(), "one", &["503"]);
-
-                let catalogs = control.cloud.lock().unwrap().catalogs;
-                control.context.request_sync();
-                until(|| control.cloud.lock().unwrap().catalogs > catalogs).await;
                 assert_reasons(&control.context.diagnostics(), "one", &["503"]);
+                assert!(Rc::ptr_eq(&work, &current_work()));
+                let light = function(&control.context, "one", "light:2");
+                peer.value("one", BRIGHTNESS, json!(65));
+                peer.notify_value("one", BRIGHTNESS, json!(65), false);
+                until(|| light.snapshot().lighting().unwrap().brightness_percent == Some(65.0))
+                    .await;
+                assert_eq!(light.snapshot().power(), Some(Power::On));
 
-                control.cloud.lock().unwrap().instance_types.remove("one");
+                // Retry the same v2 URN once the description service recovers.
+                let attempts = reads();
+                control.cloud.lock().unwrap().instance_status.remove(urn);
                 control.context.request_sync();
                 until(|| {
-                    statuses
-                        .borrow()
-                        .last()
-                        .is_some_and(|status| status.pending.iter().all(|entry| entry.did != "one"))
+                    work.life.is_closed()
+                        && statuses.borrow().last().is_some_and(|status| {
+                            status.pending.iter().all(|entry| entry.did != "one")
+                        })
                 })
                 .await;
-                assert!(Rc::ptr_eq(
-                    &work,
-                    control.context.directory.borrow().devices["one"]
-                        .work
-                        .as_ref()
-                        .unwrap()
-                ));
+                assert!(reads() > attempts);
+                let upgraded = function(&control.context, "one", "light:2");
+                until(|| upgraded.snapshot().lighting().unwrap().temperature_kelvin == Some(4000))
+                    .await;
             })
             .await;
         },
