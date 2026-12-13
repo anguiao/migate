@@ -9,12 +9,12 @@ fn generic_rgb() -> Value {
     .unwrap()
 }
 
-fn group_rig(lights: &[(&str, &str, Value)], physical: bool) -> Rig {
+fn group_rig(lights: &[(&str, &str, Value)]) -> Rig {
     let rig = Rig::custom_lights(lights).with_group(
         "group-record",
         "group-1",
         &["member-a", "member-b"],
-        physical,
+        false,
     );
     let mut cloud = rig.cloud.lock().unwrap();
     for did in lights.iter().map(|(did, _, _)| *did).chain(["group-1"]) {
@@ -29,13 +29,10 @@ fn group_rig(lights: &[(&str, &str, Value)], physical: bool) -> Rig {
 
 #[test]
 fn group_install_uses_the_latest_confirmed_name_after_a_held_description_load() {
-    let rig = group_rig(
-        &[
-            ("member-a", "oeco.light.rgbcw", generic_rgb()),
-            ("member-b", "oeco.light.rgbcw", generic_rgb()),
-        ],
-        false,
-    );
+    let rig = group_rig(&[
+        ("member-a", "oeco.light.rgbcw", generic_rgb()),
+        ("member-b", "oeco.light.rgbcw", generic_rgb()),
+    ]);
     let (release, held) = flume::unbounded();
     {
         let mut cloud = rig.cloud.lock().unwrap();
@@ -90,19 +87,16 @@ fn group_install_uses_the_latest_confirmed_name_after_a_held_description_load() 
 #[test]
 fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
     let [before_upgrade, after_upgrade] = SourceFixture::strip6("member-c");
-    let rig = group_rig(
-        &[
-            ("member-a", "oeco.light.rgbcw", generic_rgb()),
-            ("member-b", "oeco.light.rgbcw", generic_rgb()),
-            (
-                "member-c",
-                "yeelink.light.strip6",
-                before_upgrade.raw.instance,
-            ),
-            ("member-d", "oeco.light.rgbcw", generic_rgb()),
-        ],
-        false,
-    );
+    let rig = group_rig(&[
+        ("member-a", "oeco.light.rgbcw", generic_rgb()),
+        ("member-b", "oeco.light.rgbcw", generic_rgb()),
+        (
+            "member-c",
+            "yeelink.light.strip6",
+            before_upgrade.raw.instance,
+        ),
+        ("member-d", "oeco.light.rgbcw", generic_rgb()),
+    ]);
     block_on(rig.run(|c| async move {
         c.announce();
         until(|| c.context.group_repair("group-1").is_some()).await;
@@ -273,13 +267,10 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
 
 #[test]
 fn mixed_group_dispatches_standard_and_model_specific_color_bindings() {
-    let rig = group_rig(
-        &[
-            ("member-a", "devcea.light.ls2307", ls2307_instance()),
-            ("member-b", "oeco.light.rgbcw", generic_rgb()),
-        ],
-        true,
-    );
+    let rig = group_rig(&[
+        ("member-a", "devcea.light.ls2307", ls2307_instance()),
+        ("member-b", "oeco.light.rgbcw", generic_rgb()),
+    ]);
     {
         let mut cloud = rig.cloud.lock().unwrap();
         for (did, siid, piid, value) in [
@@ -382,13 +373,13 @@ fn mixed_group_dispatches_standard_and_model_specific_color_bindings() {
 
 #[test]
 fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
-    let rig = Rig::light_catalog(
+    let rig = Rig::catalog(
         false,
+        &["one", "two"],
         &[
-            ("one", "devcea.light.ls2307"),
-            ("two", "yeelink.light.strip6"),
+            ("one", "devcea.light.ls2307", ls2307_instance()),
+            ("two", "oeco.light.rgbcw", generic_rgb()),
         ],
-        &[],
     );
     let missing_urn = rig
         .data
@@ -403,7 +394,7 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
     .unwrap();
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        let mut group = group_record("record", "group-1", &["one", "two"], true);
+        let mut group = group_record("record", "group-1", &["one", "two"], false);
         group["model"] = json!("mijia.light.group4");
         group["spec_type"] = native["type"].clone();
         cloud.catalog_groups = vec![group];
@@ -411,16 +402,14 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
             .catalog_instances
             .insert(native["type"].as_str().unwrap().into(), native);
         cloud.instance_status.insert(missing_urn, 500);
-        cloud.online.insert("group-1".into());
+        cloud.online.insert("two".into());
         for (siid, piid, value) in [
             (2, 1, json!(true)),
             (2, 2, json!(50)),
             (2, 3, json!(3000)),
             (2, 4, json!(0x112233)),
         ] {
-            cloud
-                .raw_values
-                .insert(("group-1".into(), siid, piid), value);
+            cloud.raw_values.insert(("two".into(), siid, piid), value);
         }
     }
     block_on(rig.run(|c| async move {

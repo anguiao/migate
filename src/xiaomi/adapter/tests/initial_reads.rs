@@ -336,62 +336,58 @@ fn shared_battery_is_required_once_alongside_published_sensor_functions() {
 }
 
 #[test]
-fn group_waits_for_its_actual_member_sources_without_unrelated_hidden_brightness() {
-    for physical in [false, true] {
-        let rig = repair_rig(1, true);
-        rig.cloud.lock().unwrap().catalog_groups[0]["extra"]["member_list"]["is_physical"] =
-            json!(physical);
-        block_on(rig.run(|c| async move {
-            until(|| {
-                c.context
-                    .graph
-                    .borrow()
-                    .rules
-                    .get("group-1")
-                    .is_some_and(|rule| rule.is_physical == physical && rule.members.len() == 2)
-            })
-            .await;
-            let configuration = c.store.devices().load_configuration().unwrap();
-            let (restored, _) = c.reopen_adapter();
-            let source = restored.source_handle();
+fn mesh_group_waits_for_its_own_readings_without_waiting_for_hidden_lights() {
+    let rig = Rig::mesh_pair(true).with_group("group-1", "group-1", &["one", "two"], true);
+    block_on(rig.run(|c| async move {
+        until(|| {
+            c.context
+                .graph
+                .borrow()
+                .rules
+                .get("group-1")
+                .is_some_and(|rule| rule.members.len() == 2)
+        })
+        .await;
+        let configuration = c.store.devices().load_configuration().unwrap();
+        let (restored, _) = c.reopen_adapter();
+        let source = restored.source_handle();
+        let group = work(&restored.context, "group-1");
+        for (piid, value) in [(1, json!(true)), (2, json!(50)), (3, json!(3000))] {
             assert!(!source.initial_reads_ready(&configuration));
-            if physical {
-                let group = work(&restored.context, "group-1");
-                for (binding, value) in [
-                    (POWER, json!(true)),
-                    (PropertyBinding { siid: 2, piid: 2 }, json!(50)),
-                    (PropertyBinding { siid: 2, piid: 3 }, json!(2700)),
-                ] {
-                    group.notify_value_at(binding, &value, None, false, false, 1);
-                }
-            }
-            assert!(!source.initial_reads_ready(&configuration));
-            for did in ["member-a", "member-b"] {
+            group.notify_value_at(
+                PropertyBinding { siid: 2, piid },
+                &value,
+                None,
+                false,
+                false,
+                1,
+            );
+        }
+        assert!(source.initial_reads_ready(&configuration));
+    }));
+}
+
+#[test]
+fn virtual_color_group_waits_for_both_lights_including_brightness() {
+    let rig = repair_rig(1, true);
+    block_on(rig.run(|c| async move {
+        repair_ready(&c).await;
+        let configuration = c.store.devices().load_configuration().unwrap();
+        let (restored, _) = c.reopen_adapter();
+        let source = restored.source_handle();
+        for did in ["member-a", "member-b"] {
+            let member = work(&restored.context, did);
+            for (binding, value) in [
+                (POWER, json!(true)),
+                (PropertyBinding { siid: 2, piid: 3 }, json!(2700)),
+                (MEMBER_COLOR, json!(0x112233)),
+                (MEMBER_MODE, json!(1)),
+                (PropertyBinding { siid: 2, piid: 2 }, json!(50)),
+            ] {
                 assert!(!source.initial_reads_ready(&configuration));
-                let member = work(&restored.context, did);
-                for (binding, value) in [
-                    (POWER, json!(true)),
-                    (PropertyBinding { siid: 2, piid: 3 }, json!(2700)),
-                    (MEMBER_COLOR, json!(0x112233)),
-                    (MEMBER_MODE, json!(1)),
-                ] {
-                    member.notify_value_at(binding, &value, None, false, false, 1);
-                }
+                member.notify_value_at(binding, &value, None, false, false, 1);
             }
-            if !physical {
-                assert!(!source.initial_reads_ready(&configuration));
-                for did in ["member-a", "member-b"] {
-                    work(&restored.context, did).notify_value_at(
-                        PropertyBinding { siid: 2, piid: 2 },
-                        &json!(50),
-                        None,
-                        false,
-                        false,
-                        1,
-                    );
-                }
-            }
-            assert!(source.initial_reads_ready(&configuration));
-        }));
-    }
+        }
+        assert!(source.initial_reads_ready(&configuration));
+    }));
 }

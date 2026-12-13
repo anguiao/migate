@@ -186,6 +186,32 @@ fn reports_for_absent_capabilities_are_unsupported() {
 }
 
 #[test]
+fn replacing_color_and_mode_preserves_native_power_brightness_and_temperature() {
+    let (device, _) = new_device(light(true));
+    let function = &device.functions()[0];
+    function
+        .observe_light(LightPatch {
+            power: Some(false),
+            brightness_percent: Some(13.0),
+            temperature_kelvin: Some(4000),
+            ..Default::default()
+        })
+        .unwrap();
+    for (color, mode) in [
+        (Rgb::from_packed(0x00ff00), Some(LightMode::Rgb)),
+        (None, None),
+    ] {
+        function.replace_light_color(color, mode);
+        let snapshot = function.snapshot();
+        let state = snapshot.lighting().unwrap();
+        assert_eq!((state.color, state.mode), (color, mode));
+        assert_eq!(snapshot.power(), Some(crate::device::Power::Off));
+        assert_eq!(state.brightness_percent, Some(13.0));
+        assert_eq!(state.temperature_kelvin, Some(4000));
+    }
+}
+
+#[test]
 fn one_light_report_updates_power_and_values_with_one_revision_and_keeps_mode_explicit() {
     let (device, _) = new_device(light(true));
     let function = &device.functions()[0];
