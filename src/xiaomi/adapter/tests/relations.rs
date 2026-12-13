@@ -4,6 +4,8 @@ use crate::xiaomi::mijia::{
     CloudCatalogDevice, CloudDeviceCatalog, CloudGroupMembership, CloudGroupStatus,
 };
 
+const LIGHTS: [&str; 2] = ["member-1", "member-2"];
+
 fn scope() -> Scope {
     Scope {
         uid: "account".into(),
@@ -44,7 +46,7 @@ fn present_record_with_missing_membership_keeps_the_last_relation() {
         relations.apply(
             &catalog(vec![device(
                 "outer-1",
-                CloudGroupStatus::Confirmed(membership("group-1", &["member-2"], true)),
+                CloudGroupStatus::Confirmed(membership("group-1", &LIGHTS, true)),
             )]),
             &scope(),
         );
@@ -63,7 +65,7 @@ fn confirmed_empty_withdraws_while_the_record_remains_reserved() {
     relations.apply(
         &catalog(vec![device(
             "group-1",
-            CloudGroupStatus::Confirmed(membership("group-1", &["member-2"], false)),
+            CloudGroupStatus::Confirmed(membership("group-1", &LIGHTS, false)),
         )]),
         &scope(),
     );
@@ -102,20 +104,23 @@ fn a_listed_group_keeps_its_members_until_its_record_leaves_the_home() {
     relations.apply(
         &catalog(vec![device(
             "record",
-            CloudGroupStatus::Confirmed(membership("group", &["light"], true)),
+            CloudGroupStatus::Confirmed(membership("group", &LIGHTS, true)),
         )]),
         &scope(),
     );
     assert!(
         relations
-            .remove_departed(&scope(), &["record".into(), "light".into()].into())
+            .remove_departed(
+                &scope(),
+                &["record".into(), "member-1".into(), "member-2".into()].into()
+            )
             .is_empty()
     );
     let missing = relations.apply(&catalog(vec![]), &scope());
-    assert_eq!(missing.active[0].membership.members, ["light"]);
+    assert_eq!(missing.active[0].membership.members, LIGHTS);
     assert_eq!(missing.errors.len(), 1);
     assert_eq!(
-        relations.remove_departed(&scope(), &["light".into()].into()),
+        relations.remove_departed(&scope(), &LIGHTS.map(String::from).into()),
         ["group"]
     );
     assert!(relations.get("group").is_none());
@@ -152,7 +157,7 @@ fn nested_group_members_produce_a_diagnostic_without_hiding() {
     );
     // A failed read must still identify the retained relation as a group.
     for inner in [
-        CloudGroupStatus::Confirmed(membership("inner", &["member-2"], false)),
+        CloudGroupStatus::Confirmed(membership("inner", &LIGHTS, false)),
         CloudGroupStatus::Failed,
     ] {
         let update = relations.apply(
@@ -183,7 +188,7 @@ fn home_switch_scopes_successful_confirmation_and_drops_old_home_retention() {
     relations.apply(
         &catalog(vec![device(
             "record-1",
-            CloudGroupStatus::Confirmed(membership("group-1", &["member-2"], false)),
+            CloudGroupStatus::Confirmed(membership("group-1", &LIGHTS, false)),
         )]),
         &scope(),
     );
@@ -204,7 +209,7 @@ fn home_switch_scopes_successful_confirmation_and_drops_old_home_retention() {
     let update = relations.apply(
         &catalog(vec![device(
             "record-1",
-            CloudGroupStatus::Confirmed(membership("group-1", &["member-2"], false)),
+            CloudGroupStatus::Confirmed(membership("group-1", &LIGHTS, false)),
         )]),
         &other,
     );

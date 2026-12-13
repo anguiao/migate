@@ -7,7 +7,7 @@ use super::{
         assert_corruption_preserved, native_document, set_native_document,
         set_native_with_matching_metadata,
     },
-    fixtures::{native, planned, save},
+    fixtures::{native, planned, relation, save},
 };
 use crate::storage::Store;
 use serde_json::{Value, json};
@@ -243,20 +243,13 @@ fn identity_keys_unique_ids_and_endpoints_are_enforced() {
 fn duplicate_members_and_missing_member_lists_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    outlet_and_light(&store);
-    let mut configuration = store.devices().load_configuration().unwrap();
+    let lights = ["light", "other"];
+    let ceiling: Value = serde_json::from_str(CEILING).unwrap();
+    let natives = lights.map(|did| native(did, "xiaomi.light.ceil04", ceiling.clone()));
+    let mut configuration = planned(&store, natives.into());
     configuration
         .groups
-        .push(crate::configuration::GroupRelation {
-            group_did: "group-1".into(),
-            record_did: "record-1".into(),
-            model: "vendor.group".into(),
-            instance_type: None,
-            is_physical: true,
-            active: false,
-            error: None,
-            members: vec!["light".into()],
-        });
+        .push(relation("group-1", &lights, true, false));
     save(&store, &configuration);
     for expression in [
         "json_insert(settings_json, '$.groups[0].members[#]', 'light')",

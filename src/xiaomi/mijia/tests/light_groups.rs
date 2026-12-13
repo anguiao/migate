@@ -237,7 +237,12 @@ fn device_catalog_only_reads_and_classifies_the_selected_home_on_every_page() {
         response(catalog_page(
             vec![
                 ordinary("plain-1"),
-                group("foreign-group", "foreign-group", false, &["outside"]),
+                group(
+                    "foreign-group",
+                    "foreign-group",
+                    false,
+                    &["outside", "outside-2"],
+                ),
                 json!({"did":"outside","model":null,"isOnline":"invalid"}),
                 group("group-1", "group-1", true, &["member-1", "member-2"]),
             ],
@@ -423,7 +428,7 @@ fn device_catalog_keeps_identity_and_membership_without_miot_description() {
         no_description_group,
         null_description,
         empty_description,
-        group("group-2", "group-2", false, &["member-2"]),
+        group("group-2", "group-2", false, &["member-2", "member-3"]),
     ])
     .unwrap();
 
@@ -465,7 +470,7 @@ fn device_catalog_keeps_identity_and_membership_without_miot_description() {
     );
     assert_eq!(
         confirmed(&catalog, "group-2").members,
-        ["member-2"].map(String::from).to_vec()
+        ["member-2", "member-3"].map(String::from).to_vec()
     );
 }
 
@@ -556,7 +561,7 @@ fn device_catalog_marks_malformed_group_membership_as_failed() {
         "group_did": "group-x",
         "status": "1",
         "display_member_switch": 16,
-        "member_ship": {"member-1": "1"},
+        "member_ship": {"member-1": "1", "member-2": "1"},
         "is_physical": true,
         "unknown-field": ["kept", "ignored"],
     });
@@ -689,7 +694,7 @@ fn device_catalog_marks_malformed_group_membership_as_failed() {
         CloudGroupMembership {
             group_did: "group-x".into(),
             is_physical: true,
-            members: vec!["member-1".into()]
+            members: vec!["member-1".into(), "member-2".into()]
         }
     );
     assert_eq!(requests.try_iter().count(), count + 1);
@@ -732,14 +737,19 @@ fn device_catalog_marks_duplicate_member_keys_and_non_object_extra_as_failed() {
 
 #[test]
 fn device_catalog_isolates_group_read_failures_per_record() {
-    let mut malformed = group("group-bad", "group-bad", true, &["member-2"]);
+    let mut malformed = group("group-bad", "group-bad", true, &["member-1", "member-3"]);
     malformed["extra"]["member_list"]["status"] = json!("0");
     let catalog = read_records(vec![
-        group("group-good", "group-good", true, &["member-1"]),
+        group("group-good", "group-good", true, &["member-1", "member-2"]),
         malformed,
         ordinary("plain"),
         {
-            let mut named = group("group-good-2", "group-good-2", false, &["member-2"]);
+            let mut named = group(
+                "group-good-2",
+                "group-good-2",
+                false,
+                &["member-2", "member-3"],
+            );
             named["name"] = json!("  ");
             named
         },
@@ -748,7 +758,7 @@ fn device_catalog_isolates_group_read_failures_per_record() {
 
     assert_eq!(
         confirmed(&catalog, "group-good").members,
-        ["member-1"].map(String::from).to_vec()
+        ["member-1", "member-2"].map(String::from).to_vec()
     );
     assert_eq!(
         group_status(&catalog, "group-bad"),
@@ -757,7 +767,7 @@ fn device_catalog_isolates_group_read_failures_per_record() {
     assert_eq!(group_status(&catalog, "plain"), CloudGroupStatus::NotGroup);
     assert_eq!(
         confirmed(&catalog, "group-good-2").members,
-        ["member-2"].map(String::from).to_vec()
+        ["member-2", "member-3"].map(String::from).to_vec()
     );
     assert_eq!(
         catalog
@@ -793,11 +803,11 @@ fn device_catalog_rejects_duplicate_records_and_invalidates_duplicate_group_iden
     assert_eq!(requests.try_iter().count(), 2);
 
     let catalog = read_records(vec![
-        group("group-1", "group-1", true, &["member-1"]),
-        group("group-2", "group-1", true, &["member-2"]),
-        group("group-3", "group-3", true, &["member-3"]),
+        group("group-1", "group-1", true, &["member-1", "member-2"]),
+        group("group-2", "group-1", true, &["member-2", "member-3"]),
+        group("group-3", "group-3", true, &["member-3", "member-4"]),
         ordinary("group-9"),
-        group("group-8", "group-9", true, &["member-4"]),
+        group("group-8", "group-9", true, &["member-4", "member-5"]),
     ])
     .unwrap();
     assert_eq!(group_status(&catalog, "group-1"), CloudGroupStatus::Failed);
