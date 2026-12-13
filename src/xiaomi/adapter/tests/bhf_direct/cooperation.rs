@@ -27,13 +27,7 @@ fn hub_standard_properties_coexist_with_direct_shared_feedback_and_low_speed() {
                 .await;
                 control.cloud.lock().unwrap().home_status = 200;
                 control.context.request_sync();
-                eventually(|| {
-                    control
-                        .context
-                        .cloud_observation_candidate(DID, true)
-                        .is_ok()
-                })
-                .await;
+                eventually(|| control.context.cloud_candidate(DID, true).is_ok()).await;
 
                 heater
                     .begin_heater(crate::device::HeaterCommand::Power(true))

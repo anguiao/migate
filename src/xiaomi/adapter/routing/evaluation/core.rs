@@ -70,15 +70,12 @@ impl AuthenticationFailure {
 
 pub(super) struct Access {
     pub(super) read_only: bool,
-    pub(super) has_sensors: bool,
     pub(super) virtual_group: bool,
     pub(super) hub: Result<SessionHandle, Unavailable>,
     pub(super) hub_push: Result<SessionHandle, Unavailable>,
     pub(super) direct: Result<Client, Unavailable>,
     pub(super) cloud_http: Result<CloudPath, Unavailable>,
-    pub(super) cloud_sensor_http: Result<CloudPath, Unavailable>,
     pub(super) cloud_push: Result<(), Unavailable>,
-    pub(super) cloud_sensor_push: Result<(), Unavailable>,
 }
 
 impl Access {
@@ -97,11 +94,6 @@ impl Access {
         }
     }
     fn selected(&self, priority: PathPriority, control: bool) -> Option<PathKind> {
-        let cloud = if !control && self.has_sensors {
-            &self.cloud_sensor_http
-        } else {
-            &self.cloud_http
-        };
         select_kind(
             priority,
             if control {
@@ -111,7 +103,7 @@ impl Access {
             },
             self.hub.is_ok(),
             self.direct.is_ok(),
-            cloud.is_ok(),
+            self.cloud_http.is_ok(),
         )
     }
 }
@@ -289,9 +281,10 @@ impl<'a> Core<'a> {
 
     fn cloud_device(
         &self,
+        did: &str,
         slot: Option<&DeviceSlot>,
         retired: bool,
-    ) -> Result<Option<bool>, Unavailable> {
+    ) -> Result<(), Unavailable> {
         if !self.identity_matches {
             return Err(Unavailable::Fact("account/home identity mismatch"));
         }
@@ -305,7 +298,14 @@ impl<'a> Core<'a> {
         if slot.cloud_forbidden {
             return Err(Unavailable::Fact("device access forbidden"));
         }
-        Ok(slot.cloud_access.as_ref().map(|access| access.online))
+        match &slot.cloud_access {
+            Some(access) if !access.online && !unreliable_online(did) => {
+                Err(Unavailable::Fact("device offline"))
+            }
+            // HA notifications can serve restored devices while Mijia HTTP is unavailable.
+            None if self.mijia_usable => Err(Unavailable::Fact("device information not available")),
+            _ => Ok(()),
+        }
     }
 
     pub(super) fn access(&self, did: &str, relaxed: Deadlines) -> Rc<Access> {
@@ -320,13 +320,6 @@ impl<'a> Core<'a> {
                 .and_then(|source| source.native.as_ref())
         });
         let read_only = native.is_some_and(|native| native.device().is_read_only());
-        let has_sensors = work.is_some_and(|work| {
-            work.native
-                .device()
-                .functions()
-                .iter()
-                .any(|function| function.kind().is_read_only())
-        });
         let virtual_group = self
             .graph
             .rules
@@ -349,52 +342,23 @@ impl<'a> Core<'a> {
             }
         });
         let direct = self.direct(slot, retired);
-        let cloud_device = self.cloud_device(slot, retired);
-        let http_access = cloud_device
-            .and_then(|online| online.ok_or(Unavailable::Fact("device information not available")));
-        let push_access = cloud_device.and_then(|online| match online {
-            Some(online) => Ok(online),
-            None if !self.mijia_usable => Ok(true),
-            None => Err(Unavailable::Fact("device information not available")),
-        });
-        let online = |access: Result<bool, Unavailable>| {
-            access.and_then(|online| {
-                if online {
-                    Ok(())
-                } else {
-                    Err(Unavailable::Fact("device offline"))
-                }
-            })
-        };
+        let cloud_device = self.cloud_device(did, slot, retired);
         let cloud_http = self
             .http
             .clone()
-            .and_then(|path| online(http_access).map(|()| path));
+            .and_then(|path| cloud_device.map(|()| path));
         let cloud_push = self
             .authentication(relaxed)
             .map_err(Unavailable::Authentication)
-            .and_then(|()| online(push_access));
-        let (cloud_sensor_http, cloud_sensor_push) = if unreliable_cloud_online(did) {
-            (
-                self.http.clone().and_then(|path| http_access.map(|_| path)),
-                self.authentication(relaxed)
-                    .map_err(Unavailable::Authentication)
-                    .and_then(|()| push_access.map(|_| ())),
-            )
-        } else {
-            (cloud_http.clone(), cloud_push)
-        };
+            .and(cloud_device);
         let access = Rc::new(Access {
             read_only,
-            has_sensors,
             virtual_group,
             hub,
             hub_push,
             direct,
             cloud_http,
-            cloud_sensor_http,
             cloud_push,
-            cloud_sensor_push,
         });
         self.accesses.borrow_mut().insert(key, access.clone());
         access
@@ -416,15 +380,6 @@ impl<'a> Core<'a> {
             .devices
             .get(did)
             .and_then(|slot| slot.work.as_ref());
-        let sensor = work.is_some_and(|work| {
-            work.native
-                .device()
-                .functions()
-                .iter()
-                .find(|function| function.id() == id)
-                .is_some_and(|function| function.kind().is_read_only())
-                || id == "battery" && work.native.device().battery().is_some()
-        });
         let facts = NotificationFacts::new(
             work,
             access.hub_push.as_ref().ok(),
@@ -432,14 +387,7 @@ impl<'a> Core<'a> {
             access.virtual_group,
             self.priority,
         );
-        let bindings = Rc::new(facts.bindings(
-            id,
-            if sensor {
-                access.cloud_sensor_push.is_ok()
-            } else {
-                access.cloud_push.is_ok()
-            },
-        ));
+        let bindings = Rc::new(facts.bindings(id, access.cloud_push.is_ok()));
         self.bindings.borrow_mut().insert(key, bindings.clone());
         bindings
     }

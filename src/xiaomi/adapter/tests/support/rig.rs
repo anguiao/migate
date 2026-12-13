@@ -177,22 +177,25 @@ impl Rig {
         self.store.xiaomi().fixture_replace(&record).unwrap();
         self.source.context.adopt_credentials(record);
     }
-    /// A fresh catalog containing one real on/off light among ordinary devices.
-    pub(in super::super) fn unrestored_with_member_light(members: &[&str]) -> Self {
-        let instance = json!({
+    pub(in super::super) fn on_off_contract() -> Value {
+        json!({
             "type": "urn:miot-spec-v2:device:light:0000A001:example:1",
             "services": [{
                 "iid": 2, "type": "urn:miot-spec-v2:service:light:00007802:example:1",
                 "properties": [{"iid": 1, "type": "urn:miot-spec-v2:property:on:00000006:example:1",
                     "format": "bool", "access": ["read", "write", "notify"]}]
             }]
-        });
+        })
+    }
+
+    /// A fresh catalog with one on/off light among ordinary devices.
+    pub(in super::super) fn unrestored_with_member_light(members: &[&str]) -> Self {
         let rig = Self::build_with(
             false,
             members,
             None,
             None,
-            &[("one", "example.light", instance)],
+            &[("one", "example.light", Self::on_off_contract())],
             &[],
         );
         let outlet: Value = serde_json::from_str(include_str!(

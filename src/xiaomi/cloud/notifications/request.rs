@@ -205,7 +205,7 @@ impl NotificationHandle {
     ) -> impl Future<Output = Result<(), NotificationError>> + use<> {
         let completion = if !valid_identifier(did) {
             Err(NotificationError::InvalidInput)
-        } else if did.starts_with("blt.") || did.starts_with("proxy.") {
+        } else if crate::xiaomi::cloud::unreliable_online(did) {
             self.immediate(Ok(()))
         } else {
             self.subscribe(

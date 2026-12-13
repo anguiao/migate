@@ -23,7 +23,11 @@ impl Context {
         http: bool,
     ) -> Result<(), String> {
         let routes = self.device_routes(did);
-        routes.cloud_candidate(http, routes.read_only)
+        if http {
+            routes.read.candidates.cloud.map(|_| ())
+        } else {
+            routes.cloud_push
+        }
     }
     pub(in crate::xiaomi::adapter::tests) fn control_path(&self, did: &str) -> Option<ControlPath> {
         self.device_routes(did).control.selected.clone()

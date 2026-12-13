@@ -17,6 +17,33 @@ async fn cloud_ready(c: &Control, dids: &[&str]) {
 }
 
 #[test]
+fn ble_and_proxy_cloud_routes_ignore_the_online_flag_for_writable_properties() {
+    // Exercise the routing contract without assigning a BLE or proxy DID to a specific model.
+    let dids = ["blt.device", "proxy.device"];
+    let devices = dids.map(|did| (did, "example.light", Rig::on_off_contract()));
+    let (rig, listener, cloud) = with_cloud_rig(Rig::catalog(true, &dids, &devices));
+    rig.cloud.lock().unwrap().online.clear();
+    block_on(rig.run(|c| async move {
+        future::or(cloud.run(&listener), async {
+            for did in dids {
+                let light = function(&c.context, did, "light:2");
+                until(|| cloud_active(&c, did) && light.snapshot().power() == Some(Power::Off))
+                    .await;
+                let routes = c.context.device_routes(did);
+                assert_eq!(routes.physical_online, None);
+                assert_eq!(routes.control.selected_kind(), Some(PathKind::Cloud));
+                assert_eq!(routes.read.selected_kind(), Some(PathKind::Cloud));
+                assert_eq!(routes.notification_source, Some(PathKind::Cloud));
+                assert_eq!(cloud.count(&format!("device/{did}/state/#")), 0);
+                light.execute(Command::On).await.unwrap();
+            }
+            assert_eq!(c.cloud.lock().unwrap().numeric_writes.len(), dids.len());
+        })
+        .await;
+    }));
+}
+
+#[test]
 fn successful_write_from_replaced_identical_session_does_not_change_new_generation_state() {
     let rig = Rig::new(true, &["one"]);
     rig.enable_recovery();

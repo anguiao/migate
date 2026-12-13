@@ -11,12 +11,6 @@ mod hub;
 pub(super) use evaluation::{DeviceRoutes, Selection, Summaries};
 pub(super) use history::{DeviceHistory, PriorityHistory};
 
-/// Official Xiaomi source omits state subscriptions for BLE and proxy-child
-/// identities; their cloud online flag is not a sensor eligibility signal.
-pub(super) fn unreliable_cloud_online(did: &str) -> bool {
-    did.starts_with("blt.") || did.starts_with("proxy.")
-}
-
 #[derive(Clone)]
 pub(super) enum ControlPath {
     Local(SessionHandle),
@@ -98,13 +92,6 @@ impl Context {
     pub(super) fn is_group(&self, did: &str) -> bool {
         self.directory.borrow().devices.contains_key(did)
             && self.graph.borrow().rules.contains_key(did)
-    }
-    pub(super) fn cloud_observation_candidate(&self, did: &str, http: bool) -> Result<(), String> {
-        let routes = self.device_routes(did);
-        routes.cloud_candidate(
-            http,
-            routes.functions.values().any(|function| function.read_only),
-        )
     }
     pub(super) fn control_path_for(&self, did: &str, id: &str) -> Option<ControlPath> {
         self.device_routes(did)

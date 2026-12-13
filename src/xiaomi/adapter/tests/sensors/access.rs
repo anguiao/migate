@@ -1,197 +1,109 @@
 //! Measurement eligibility across mixed controls, cloud access and online signals.
 
 use super::*;
-
-fn mixed_proxy_rig() -> Rig {
-    Rig::custom_lights(&[(
-        "proxy.sensor",
-        "dmaker.fan.p28",
-        serde_json::from_str(include_str!(
-            "../../../../../tests/fixtures/miot/dmaker-p28-v1.json"
-        ))
-        .unwrap(),
-    )])
-}
+use crate::xiaomi::cloud::{CloudError, CloudErrorKind};
 
 #[test]
-fn mixed_proxy_read_only_functions_do_not_require_an_eligible_control_path() {
-    let rig = mixed_proxy_rig();
+fn cloud_access_applies_to_both_fan_controls_and_read_only_measurements() {
+    const DID: &str = "100000001";
+    let instance = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/miot/dmaker-p28-v1.json"
+    ))
+    .unwrap();
+    let (rig, listener, cloud) = with_cloud_rig(Rig::catalog(
+        true,
+        &[DID],
+        &[(DID, "dmaker.fan.p28", instance)],
+    ));
     {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud.online.clear();
-        cloud
-            .raw_values
-            .insert(("proxy.sensor".into(), 9, 1), json!(21.0));
-        cloud
-            .raw_values
-            .insert(("proxy.sensor".into(), 9, 2), json!(45.0));
+        let mut state = rig.cloud.lock().unwrap();
+        state.raw_values.insert((DID.into(), 9, 1), json!(21.0));
+        state.raw_values.insert((DID.into(), 9, 2), json!(45.0));
     }
-    block_on(rig.run(|c| async move {
-        until(|| {
-            measurement(&c.context, "proxy.sensor", "temperature:9:1").value == Some(21.0)
-                && measurement(&c.context, "proxy.sensor", "humidity:9:2").value == Some(45.0)
-        })
-        .await;
-        let status = battery_status(&c.context, "proxy.sensor");
-        assert_eq!(status.selected_control, None);
-        assert_eq!(status.unavailable_reason, None);
-        assert_eq!(status.physical_online, None);
-        assert!(
-            status
-                .functions
-                .iter()
-                .find(|function| function.function == "fan:2")
-                .unwrap()
-                .selected_read
-                .is_none()
-        );
-        assert!(
-            status
-                .functions
-                .iter()
-                .filter(|function| function.function != "fan:2")
-                .all(|function| function.selected_read == Some(PathKind::Cloud))
-        );
-        assert_eq!(
-            work(&c.context, "proxy.sensor").physical().availability(),
-            Availability::Available
-        );
-    }));
-}
-
-#[test]
-fn mixed_proxy_cloud_notifications_cannot_borrow_another_functions_access() {
-    let (rig, listener, cloud) = with_cloud_rig(mixed_proxy_rig());
     block_on(rig.run(|c| async move {
         future::or(cloud.run(&listener), async {
             until(|| {
-                battery_status(&c.context, "proxy.sensor")
-                    .functions
-                    .iter()
-                    .all(|function| function.notification_source == Some(PathKind::Cloud))
+                measurement(&c.context, DID, "temperature:9:1").value == Some(21.0)
+                    && measurement(&c.context, DID, "humidity:9:2").value == Some(45.0)
+                    && battery_status(&c.context, DID)
+                        .functions
+                        .iter()
+                        .all(|function| function.notification_source == Some(PathKind::Cloud))
             })
             .await;
-            let current = work(&c.context, "proxy.sensor");
-            let source = current.function_observer("fan:2").unwrap();
-            let power = current
-                .native
-                .device()
-                .functions()
-                .iter()
-                .find(|function| function.id() == "fan:2")
-                .unwrap()
-                .power()
-                .unwrap();
-            let main = current.physical().function("fan:2").unwrap();
-            main.observe_fan(crate::device::FanValue::Power(false), None, 0);
-            assert_eq!(main.snapshot().power(), Some(Power::Off));
-
-            // Revoke the actual control eligibility and deliver queued values
-            // synchronously, before asynchronous source selection can run.
-            c.context
-                .directory
-                .borrow_mut()
-                .devices
-                .get_mut("proxy.sensor")
-                .unwrap()
-                .cloud_access
-                .as_mut()
-                .unwrap()
-                .online = false;
-            assert!(current.function_observer("fan:2").is_some());
-            c.context.property_value_event(
-                &source,
-                "proxy.sensor",
-                PropertyBinding { siid: 9, piid: 1 },
-                &json!(22.0),
-                Some(1),
-                false,
-            );
-            c.context.property_value_event(
-                &source,
-                "proxy.sensor",
-                power,
-                &json!(true),
-                Some(1),
-                false,
-            );
+            let routes = c.context.device_routes(DID);
             assert_eq!(
-                measurement(&c.context, "proxy.sensor", "temperature:9:1").value,
-                Some(22.0)
+                routes.functions["fan:2"].control.selected_kind(),
+                Some(PathKind::Cloud)
             );
-            assert_eq!(main.snapshot().power(), Some(Power::Off));
+            for id in ["temperature:9:1", "humidity:9:2"] {
+                assert!(routes.functions[id].control.selected.is_none());
+                assert_eq!(
+                    routes.functions[id].read.selected_kind(),
+                    Some(PathKind::Cloud)
+                );
+            }
+
+            cloud.online(DID, false);
+            until(|| battery_status(&c.context, DID).physical_online == Some(false)).await;
+            let status = battery_status(&c.context, DID);
+            assert_eq!(status.selected_control, None);
+            assert!(status.functions.iter().all(|function| {
+                function.selected_read.is_none() && function.notification_source.is_none()
+            }));
+            assert_eq!(
+                measurement(&c.context, DID, "temperature:9:1").value,
+                Some(21.0)
+            );
         })
         .await;
     }));
 }
 
 #[test]
-fn unreliable_ble_and_proxy_cloud_offline_does_not_block_reads() {
-    let dids = ["blt.sensor", "proxy.sensor"];
-    let rig = Rig::sensors(&dids);
+fn ble_measurements_ignore_the_cloud_online_flag_but_require_permission() {
+    const DID: &str = "blt.sensor";
+    let rig = Rig::sensors(&[DID]);
     {
         let mut cloud = rig.cloud.lock().unwrap();
-        for did in dids {
-            cloud.raw_values.insert((did.into(), 3, 1001), json!(18.0));
-            cloud.raw_values.insert((did.into(), 3, 1008), json!(38.0));
-        }
+        cloud.raw_values.insert((DID.into(), 3, 1001), json!(18.0));
+        cloud.raw_values.insert((DID.into(), 3, 1008), json!(38.0));
         cloud
             .update_times
-            .insert(("blt.sensor".into(), 3, 1001), 1_700_000_500);
-        cloud.online.clear();
+            .insert((DID.into(), 3, 1001), 1_700_000_500);
     }
     block_on(rig.run(|c| async move {
-        for did in dids {
-            wait_cloud_values(&c, did).await;
-            let physical = c.context.physical(&DeviceKey::new("xiaomi", did)).unwrap();
-            assert_eq!(physical.availability(), Availability::Available);
-            let status = c
-                .context
-                .diagnostics()
-                .devices
-                .iter()
-                .find(|device| device.did == did)
-                .cloned()
-                .unwrap();
-            assert_eq!(status.selected_control, None);
-            assert_eq!(status.selected_read, Some(PathKind::Cloud));
-            assert_eq!(status.physical_online, None);
-            assert_eq!(
-                measurement(&c.context, did, "temperature:3:1001").value,
-                Some(18.0)
-            );
-            assert_eq!(
-                measurement(&c.context, did, "humidity:3:1008").value,
-                Some(38.0)
-            );
-        }
+        wait_cloud_values(&c, DID).await;
+        let current = work(&c.context, DID);
+        assert_eq!(current.physical().availability(), Availability::Available);
+        let status = battery_status(&c.context, DID);
+        assert_eq!(status.selected_control, None);
+        assert_eq!(status.selected_read, Some(PathKind::Cloud));
+        assert_eq!(status.physical_online, None);
         assert_eq!(
-            measurement(&c.context, "blt.sensor", "temperature:3:1001").source_time,
+            measurement(&c.context, DID, "temperature:3:1001").source_time,
             Some(1_700_000_500)
         );
-        // The skipped online flag never bypasses an explicit authorization
-        // failure. Readings survive the path loss.
-        c.context
-            .directory
-            .borrow_mut()
-            .devices
-            .get_mut("blt.sensor")
-            .unwrap()
-            .cloud_forbidden = true;
-        c.context.update_all_availability();
+        assert!(c.context.control_path_for(DID, "battery").is_none());
+
+        c.context.cloud_property_read_error(
+            &c.context.mijia_path().unwrap(),
+            &current,
+            &CloudError::new(
+                "get properties",
+                CloudErrorKind::PropertyRejected(-704_010_000),
+            ),
+        );
         assert_eq!(
-            c.context
-                .physical(&DeviceKey::new("xiaomi", "blt.sensor"))
-                .unwrap()
-                .availability(),
+            current.physical().availability(),
             Availability::Unavailable("no usable read or notification path".into())
         );
         assert_eq!(
-            measurement(&c.context, "blt.sensor", "temperature:3:1001").value,
+            measurement(&c.context, DID, "temperature:3:1001").value,
             Some(18.0)
         );
         assert_eq!(
-            measurement(&c.context, "blt.sensor", "humidity:3:1008").value,
+            measurement(&c.context, DID, "humidity:3:1008").value,
             Some(38.0)
         );
     }));
@@ -199,106 +111,30 @@ fn unreliable_ble_and_proxy_cloud_offline_does_not_block_reads() {
 
 #[test]
 fn a_reliable_offline_sensor_does_not_read_or_become_available() {
-    let rig = Rig::sensors(&["sensor"]);
-    {
-        let mut cloud = rig.cloud.lock().unwrap();
-        cloud
-            .raw_values
-            .insert(("sensor".into(), 3, 1001), json!(18.0));
-        cloud
-            .raw_values
-            .insert(("sensor".into(), 3, 1008), json!(38.0));
-        cloud.online.clear();
-    }
+    const DID: &str = "100000002";
+    let instance = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/miot/linp-hb01-v3.json"
+    ))
+    .unwrap();
+    let rig = Rig::catalog(true, &[DID], &[(DID, "linp.sensor_occupy.hb01", instance)]);
     block_on(rig.run(|c| async move {
-        c.announce();
-        until(|| {
-            c.context.directory.borrow().devices["sensor"]
-                .cloud_access
-                .is_some()
-        })
-        .await;
+        until(|| battery_status(&c.context, DID).physical_online == Some(false)).await;
         assert!(c.cloud.lock().unwrap().property_reads.is_empty());
-        let physical = c
-            .context
-            .physical(&DeviceKey::new("xiaomi", "sensor"))
-            .unwrap();
         assert_eq!(
-            physical.availability(),
+            work(&c.context, DID).physical().availability(),
             Availability::Unavailable("no usable read or notification path".into())
         );
-        let status = c
-            .context
-            .diagnostics()
-            .devices
-            .iter()
-            .find(|device| device.did == "sensor")
-            .cloned()
-            .unwrap();
+        let status = battery_status(&c.context, DID);
         assert_eq!(status.selected_control, None);
         assert_eq!(status.selected_read, None);
-        assert_eq!(status.physical_online, Some(false));
+        assert_eq!(measurement(&c.context, DID, "illuminance:2:5").value, None);
         assert_eq!(
-            measurement(&c.context, "sensor", "temperature:3:1001").value,
+            function(&c.context, DID, "occupancy:2:1")
+                .snapshot()
+                .state_sensor()
+                .unwrap()
+                .active,
             None
         );
-        assert_eq!(
-            measurement(&c.context, "sensor", "humidity:3:1008").value,
-            None
-        );
-    }));
-}
-
-#[test]
-fn prefixed_control_devices_keep_offline_blocking() {
-    let dids = ["blt.outlet", "proxy.light"];
-    let rig = Rig::new(true, &dids);
-    block_on(rig.run(|c| async move {
-        until(|| {
-            dids.iter().all(|did| {
-                c.context
-                    .directory
-                    .borrow()
-                    .devices
-                    .get(*did)
-                    .is_some_and(|slot| slot.cloud_access.is_some())
-                    && c.context
-                        .diagnostics()
-                        .devices
-                        .iter()
-                        .any(|d| d.did == *did)
-            })
-        })
-        .await;
-        c.context.update_routing("prefixed control offline probe");
-        for did in dids {
-            assert_eq!(
-                c.context.cloud_candidate(did, true),
-                Err("device offline".into()),
-                "{did}"
-            );
-            assert_eq!(
-                c.context.cloud_candidate(did, false),
-                Err("device offline".into()),
-                "{did}"
-            );
-            let physical = c.context.physical(&DeviceKey::new("xiaomi", did)).unwrap();
-            assert_eq!(
-                physical.availability(),
-                Availability::Unavailable("no usable read or notification path".into()),
-                "{did}"
-            );
-            let status = c
-                .context
-                .diagnostics()
-                .devices
-                .iter()
-                .find(|device| device.did == did)
-                .cloned()
-                .unwrap();
-            assert_eq!(status.selected_control, None, "{did}");
-            assert_eq!(status.selected_read, None, "{did}");
-            assert_eq!(status.physical_online, Some(false), "{did}");
-        }
     }));
 }

@@ -10,7 +10,7 @@ use crate::{
             model::PathKind,
             notifications::{NotificationSource, connection_matches},
         },
-        cloud::NotificationHandle,
+        cloud::{NotificationHandle, unreliable_online},
     },
 };
 use std::{
@@ -48,10 +48,7 @@ pub(in crate::xiaomi::adapter) struct DeviceRoutes {
     pub(in crate::xiaomi::adapter) available: bool,
     pub(in crate::xiaomi::adapter) unavailable_reason: Option<String>,
     pub(in crate::xiaomi::adapter) hub_push: Result<SessionHandle, String>,
-    pub(in crate::xiaomi::adapter) cloud_http: Result<CloudPath, String>,
-    pub(in crate::xiaomi::adapter) cloud_sensor_http: Result<CloudPath, String>,
     pub(in crate::xiaomi::adapter) cloud_push: Result<(), String>,
-    pub(in crate::xiaomi::adapter) cloud_sensor_push: Result<(), String>,
 }
 
 pub(in crate::xiaomi::adapter) struct RoutingEvaluation {
@@ -60,60 +57,33 @@ pub(in crate::xiaomi::adapter) struct RoutingEvaluation {
     pub(in crate::xiaomi::adapter) summaries: Summaries,
 }
 
-impl DeviceRoutes {
-    pub(in crate::xiaomi::adapter) fn cloud_candidate(
-        &self,
-        http: bool,
-        sensor: bool,
-    ) -> Result<(), String> {
-        match (http, sensor) {
-            (true, true) => self
-                .cloud_sensor_http
-                .as_ref()
-                .map(|_| ())
-                .map_err(Clone::clone),
-            (true, false) => self.cloud_http.as_ref().map(|_| ()).map_err(Clone::clone),
-            (false, true) => self.cloud_sensor_push.clone(),
-            (false, false) => self.cloud_push.clone(),
-        }
-    }
-}
-
 impl Core<'_> {
     fn device(&self, did: &str) -> DeviceRoutes {
         let slot = self.directory.devices.get(did);
         let work = slot.and_then(|slot| slot.work.as_ref());
         let access = self.access(did, Deadlines::default());
         let read_only = access.read_only;
-        let has_sensors = access.has_sensors;
         let virtual_group = access.virtual_group;
         let hub = self.describe(did, &access.hub);
         let hub_push = self.describe(did, &access.hub_push);
         let direct = self.describe(did, &access.direct);
         let cloud_http = self.describe(did, &access.cloud_http);
-        let cloud_sensor_http = self.describe(did, &access.cloud_sensor_http);
         let cloud_push = self.describe(did, &access.cloud_push);
-        let cloud_sensor_push = self.describe(did, &access.cloud_sensor_push);
-        let candidates = |direct, sensor| Candidates {
+        let candidates = |direct| Candidates {
             hub: hub.clone(),
             direct,
-            cloud: if sensor {
-                cloud_sensor_http.clone()
-            } else {
-                cloud_http.clone()
-            },
+            cloud: cloud_http.clone(),
         };
         let selection = self.selection(did, Deadlines::default());
         let control = RouteChoice::from_selection(
             if read_only {
                 Candidates::unavailable("device has no control function")
             } else {
-                candidates(direct.clone(), false)
+                candidates(direct.clone())
             },
             selection.control,
         );
-        let read =
-            RouteChoice::from_selection(candidates(direct.clone(), has_sensors), selection.read);
+        let read = RouteChoice::from_selection(candidates(direct.clone()), selection.read);
         let notifications = NotificationFacts::new(
             work,
             hub_push.as_ref().ok(),
@@ -142,13 +112,13 @@ impl Core<'_> {
                     if sensor || read_only {
                         Candidates::unavailable("function is read-only")
                     } else {
-                        candidates(function_direct.clone(), false)
+                        candidates(function_direct.clone())
                     },
                     self.priority,
                     Operation::Control,
                 );
                 let read = RouteChoice::new(
-                    candidates(function_direct, sensor),
+                    candidates(function_direct),
                     self.priority,
                     access.read_operation(),
                 );
@@ -170,14 +140,9 @@ impl Core<'_> {
                             Operation::Control,
                         )
                     });
-                let cloud_eligibility = if sensor {
-                    &cloud_sensor_push
-                } else {
-                    &cloud_push
-                };
                 let notification = notifications.function(
                     &id,
-                    cloud_eligibility,
+                    &cloud_push,
                     &self.bindings(did, &id, Deadlines::default()),
                     hub_push.as_ref().err().map(String::as_str),
                 );
@@ -215,16 +180,9 @@ impl Core<'_> {
             });
         let unavailable_reason = (!available).then(|| read.candidates.unavailable_reason());
         let sync_limited_reason = notification_source.is_none().then(|| {
-            notifications.reason(
-                if has_sensors {
-                    &cloud_sensor_push
-                } else {
-                    &cloud_push
-                },
-                hub_push.as_ref().err().map(String::as_str),
-            )
+            notifications.reason(&cloud_push, hub_push.as_ref().err().map(String::as_str))
         });
-        let physical_online = if has_sensors && unreliable_cloud_online(did) {
+        let physical_online = if unreliable_online(did) {
             None
         } else {
             slot.and_then(|slot| slot.cloud_access.as_ref())
@@ -249,10 +207,7 @@ impl Core<'_> {
             available,
             unavailable_reason,
             hub_push,
-            cloud_http,
-            cloud_sensor_http,
             cloud_push,
-            cloud_sensor_push,
         }
     }
 }

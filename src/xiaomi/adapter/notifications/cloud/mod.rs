@@ -193,7 +193,7 @@ pub(super) async fn prepare_properties(
     let current = || {
         work.preparation_current(&source, preparation)
             && context.current_notifications(&handle)
-            && context.cloud_observation_candidate(&did, false).is_ok()
+            && context.device_routes(&did).cloud_push.is_ok()
     };
     let Some(mut pending) = work.pending_subscriptions(&source, preparation) else {
         work.abandon_preparation(&source, preparation);

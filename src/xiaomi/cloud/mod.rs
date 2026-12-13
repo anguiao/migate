@@ -18,5 +18,10 @@ pub use oauth::{AUTHORIZATION_URL, AuthorizationAttempt, validate_saved_redirect
 pub const REGION: &str = "cn";
 pub const CLIENT_ID: u64 = 2_882_303_761_520_251_711;
 
+/// Xiaomi omits cloud state subscriptions for BLE and proxy child devices.
+pub(super) fn unreliable_online(did: &str) -> bool {
+    did.starts_with("blt.") || did.starts_with("proxy.")
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

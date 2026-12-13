@@ -155,43 +155,37 @@ fn measurement_notification_sources_switch_and_recover_independently() {
 
 #[test]
 fn a_read_only_device_is_available_without_notifications_and_recovers_them() {
-    let rig = Rig::sensors(&["sensor"]);
+    const DID: &str = "blt.sensor";
+    let rig = Rig::sensors(&[DID]);
     let (release, gate) = flume::bounded(1);
     rig.cloud.lock().unwrap().home_gate = Some(gate);
     block_on(rig.run(|c| async move {
         c.announce();
-        let peer = sensor_peer(19.0, 39.0);
-        peer.state.borrow_mut().pushless.insert("sensor".into());
+        let peer = Rc::new(Peer::default());
+        peer.value(DID, TEMPERATURE, json!(19.0));
+        peer.value(DID, HUMIDITY, json!(39.0));
+        peer.state.borrow_mut().pushless.insert(DID.into());
         let control = &c;
         c.peer(peer, |peer| async move {
-            until(|| {
-                measurement(&control.context, "sensor", "temperature:3:1001").value == Some(19.0)
-            })
-            .await;
+            until(|| measurement(&control.context, DID, "temperature:3:1001").value == Some(19.0))
+                .await;
             control.cloud.lock().unwrap().home_gate = None;
             release.send(()).unwrap();
             // Local reads are usable before the authoritative cloud snapshot arrives.
             until(|| {
                 let directory = control.context.directory.borrow();
-                directory.scope_valid() && directory.devices["sensor"].cloud_access.is_some()
+                directory.scope_valid() && directory.devices[DID].cloud_access.is_some()
             })
             .await;
-            let status = control
-                .context
-                .diagnostics()
-                .devices
-                .iter()
-                .find(|device| device.did == "sensor")
-                .cloned()
-                .unwrap();
+            let status = battery_status(&control.context, DID);
             assert_eq!(status.selected_control, None);
             assert_eq!(status.selected_read, Some(PathKind::Local));
             assert!(status.sync_limited_reason.is_some());
-            assert_eq!(status.physical_online, Some(false));
+            assert_eq!(status.physical_online, None);
             assert_eq!(
                 control
                     .context
-                    .physical(&DeviceKey::new("xiaomi", "sensor"))
+                    .physical(&DeviceKey::new("xiaomi", DID))
                     .unwrap()
                     .availability(),
                 Availability::Available
@@ -204,22 +198,14 @@ fn a_read_only_device_is_available_without_notifications_and_recovers_them() {
             );
 
             peer.state.borrow_mut().pushless.clear();
-            peer.list_changed(&["sensor"]);
+            peer.list_changed(&[DID]);
             until(|| {
-                control
-                    .context
-                    .diagnostics()
-                    .devices
-                    .iter()
-                    .find(|device| device.did == "sensor")
-                    .is_some_and(|device| device.notification_source == Some(PathKind::Local))
+                battery_status(&control.context, DID).notification_source == Some(PathKind::Local)
             })
             .await;
-            peer.notify_value_at("sensor", TEMPERATURE, json!(19.5), Some(9), false);
-            until(|| {
-                measurement(&control.context, "sensor", "temperature:3:1001").value == Some(19.5)
-            })
-            .await;
+            peer.notify_value_at(DID, TEMPERATURE, json!(19.5), Some(9), false);
+            until(|| measurement(&control.context, DID, "temperature:3:1001").value == Some(19.5))
+                .await;
         })
         .await;
     }));
