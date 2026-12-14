@@ -236,6 +236,7 @@ impl Catalog {
                     reason: issue.reason().into(),
                 });
             }
+            let diagnostic = diagnostics.device(&d.did);
             for f in physical.functions() {
                 let description = f.description();
                 let snapshot = f.snapshot();
@@ -280,8 +281,9 @@ impl Catalog {
                 if let Some(reason) = mapping_issue {
                     d.issue(Issue::Mapping(reason.into()));
                 }
-                let (kind, state) =
-                    state::capture(description, &snapshot, d.status == Status::Unavailable);
+                let retained =
+                    diagnostic.is_some_and(|status| status.retained_sensors.contains(&key.id));
+                let (kind, state) = state::capture(description, &snapshot, retained);
                 if retain_observations {
                     observations.insert(
                         key.clone(),

@@ -35,6 +35,12 @@ pub(in crate::xiaomi::adapter) struct FunctionRoutes {
     pub(in crate::xiaomi::adapter) read_only: bool,
 }
 
+impl FunctionRoutes {
+    pub(in crate::xiaomi::adapter) fn has_source(&self) -> bool {
+        self.read.selected.is_some() || self.notification.active.is_some()
+    }
+}
+
 pub(in crate::xiaomi::adapter) struct DeviceRoutes {
     pub(in crate::xiaomi::adapter) read_only: bool,
     pub(in crate::xiaomi::adapter) virtual_group: bool,
@@ -174,9 +180,7 @@ impl Core<'_> {
         let notification_source = selection.notification;
         let available = control.selected.is_some()
             || functions.iter().any(|(id, function)| {
-                id != "battery"
-                    && function.read_only
-                    && (function.read.selected.is_some() || function.notification.active.is_some())
+                id != "battery" && function.read_only && function.has_source()
             });
         let unavailable_reason = (!available).then(|| read.candidates.unavailable_reason());
         let sync_limited_reason = notification_source.is_none().then(|| {

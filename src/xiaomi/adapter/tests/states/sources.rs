@@ -91,6 +91,19 @@ fn native_state_read_path_switches_refresh_without_rebuilding_valid_notification
 
 #[test]
 fn native_state_disconnect_retains_observation_and_reconnect_reads_without_changing_identity() {
+    let retained = async |c: &Control| {
+        let details = c.show("one").await;
+        let contact = details
+            .device
+            .functions
+            .iter()
+            .find(|f| f.id == "contact:2:2")
+            .unwrap();
+        let crate::app::catalog::State::Active { last_known, .. } = contact.state else {
+            panic!("expected a contact sensor")
+        };
+        last_known
+    };
     block_on(contact_rig().run(|c| async move {
         c.announce();
         let saved = Rc::new(RefCell::new(None));
@@ -105,6 +118,7 @@ fn native_state_disconnect_retains_observation_and_reconnect_reads_without_chang
         c.peer(peer, |_peer| async move {
             until(|| state(control, "contact:2:2").source_time == Some(401)).await;
             settled(control, "contact:2:2", CONTACT).await;
+            assert!(!retained(control).await);
             *collected.borrow_mut() = Some(state(control, "contact:2:2"));
             control
                 .clock
@@ -126,6 +140,7 @@ fn native_state_disconnect_retains_observation_and_reconnect_reads_without_chang
             .store(true, std::sync::atomic::Ordering::Relaxed);
         let observed = saved.borrow().clone().unwrap();
         assert_eq!(state(&c, "contact:2:2"), observed);
+        assert!(retained(&c).await);
         assert_eq!(
             work(&c).observation_source("contact:2:2"),
             Some(PathKind::Local)
@@ -141,6 +156,7 @@ fn native_state_disconnect_retains_observation_and_reconnect_reads_without_chang
         let control = &c;
         c.peer(peer, |_peer| async move {
             until(|| state(control, "contact:2:2").source_time == Some(402)).await;
+            assert!(!retained(control).await);
             assert_eq!(state(control, "contact:2:2").active, Some(true));
             assert_eq!(
                 work(control).physical().availability(),

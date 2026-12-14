@@ -142,6 +142,57 @@ fn routing_evaluation_uses_the_supplied_deadline_and_keeps_owned_decisions_read_
 }
 
 #[test]
+fn retained_measurements_follow_each_source_through_partial_recovery() {
+    use crate::app::catalog::{State, Status};
+    const HUMIDITY_ID: &str = "humidity:3:1008";
+    block_on(Rig::sensors(&["sensor"]).run(|c| async move {
+        c.announce();
+        let control = &c;
+        c.peer(sensor_peer(21.0, 45.0), |_peer| async move {
+            let current = work(&control.context, "sensor");
+            until(|| {
+                measurement(&control.context, "sensor", HUMIDITY_ID).value == Some(45.0)
+                    && measurement(&control.context, "sensor", ID).value == Some(21.0)
+                    && current.function_observer(ID).is_some()
+                    && current.function_observer(HUMIDITY_ID).is_some()
+            })
+            .await;
+            let observer = current.function_observer(HUMIDITY_ID).unwrap();
+            let check = async |humidity: f64, stale: bool| {
+                let device = control.show("sensor").await.device;
+                assert_eq!(device.status, Status::Available);
+                for (id, expected, retained) in [(ID, 21.0, false), (HUMIDITY_ID, humidity, stale)]
+                {
+                    let f = device.functions.iter().find(|f| f.id == id).unwrap();
+                    assert!(
+                        matches!(f.state, State::Measurement { value: Some(value), last_known, .. }
+                        if value == expected && last_known == retained),
+                        "{f:?}"
+                    );
+                }
+            };
+            control.context.hub.borrow_mut().degrade();
+            current.revoke_observer(HUMIDITY_ID);
+            control.context.update_device_availability("sensor");
+            check(45.0, true).await;
+            current.install_observer(HUMIDITY_ID, observer.clone());
+            control.context.update_device_availability("sensor");
+            check(45.0, true).await;
+            control.context.property_value_event(
+                &observer,
+                "sensor",
+                HUMIDITY,
+                &json!(46.0),
+                Some(101),
+                false,
+            );
+            check(46.0, false).await;
+        })
+        .await;
+    }));
+}
+
+#[test]
 fn temperature_sources_lose_reachability_and_wait_for_a_new_recovered_notification() {
     block_on(Rig::sensors(&["sensor"]).run(|c| async move {
         c.announce();

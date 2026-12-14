@@ -7,7 +7,7 @@ use super::{
     list::{UNSUPPORTED, availability, hidden, reading, reason, stale_suffix},
 };
 use crate::{
-    app::catalog::{FunctionInfo, Issue, Status},
+    app::catalog::{FunctionInfo, Issue},
     device::{AmbientTemperature, FunctionState, MeasurementSnapshot, RelayMode},
     management::device::{Capabilities, Details, FunctionDetails, GroupSource, Identity},
 };
@@ -186,7 +186,7 @@ impl Terminal {
         if let Some(b) = d.battery {
             let value = b.value.map_or_else(
                 || "Unknown".into(),
-                |v| format!("{v}%{}", stale_suffix(dev.status == Status::Unavailable)),
+                |v| format!("{v}%{}", stale_suffix(d.battery_last_known)),
             );
             r.field(
                 "Shared battery",

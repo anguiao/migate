@@ -59,6 +59,11 @@ impl Context {
             return;
         };
         let physical = work.physical();
+        for (id, function) in &routes.functions {
+            if function.read_only && !function.has_source() {
+                work.observations.lose_sensor_source(id);
+            }
+        }
         for function in physical.functions().iter().filter(|function| {
             matches!(
                 function.description().kind,
@@ -68,7 +73,7 @@ impl Context {
             let id = &function.function_key().id;
             let function_routes = &routes.functions[id];
             let read_available = function_routes.read.selected.is_some();
-            let source_available = read_available || function_routes.notification.active.is_some();
+            let source_available = function_routes.has_source();
             let had_source = function
                 .snapshot()
                 .temperature_source()

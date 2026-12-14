@@ -47,7 +47,7 @@ pub enum State {
 pub(super) fn capture(
     description: &FunctionDescription,
     snapshot: &FunctionSnapshot,
-    unavailable: bool,
+    retained: bool,
 ) -> (&'static str, State) {
     use FunctionState::*;
     let temperature_stale = !matches!(
@@ -57,11 +57,11 @@ pub(super) fn capture(
     let reading = |value: Option<f64>, unit: &str, stale: bool| State::Measurement {
         value,
         unit: unit.to_owned(),
-        last_known: value.is_some() && (unavailable || stale),
+        last_known: value.is_some() && (retained || stale),
     };
     let active = |value: Option<bool>| State::Active {
         value,
-        last_known: value.is_some() && unavailable,
+        last_known: value.is_some() && retained,
     };
     match &snapshot.state {
         Outlet { power } => (kind::OUTLET, State::Power(power.value())),

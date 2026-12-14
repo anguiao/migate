@@ -63,6 +63,7 @@ fn unsupported_device_stays_visible_without_an_error_color() {
         identity: None,
         recognition: None,
         battery: None,
+        battery_last_known: false,
         battery_binding: None,
         battery_service_missing: false,
         refresh_trigger: None,
@@ -151,7 +152,7 @@ fn absent_optional_battery_service_is_only_reported_in_verbose_details() {
 }
 
 #[test]
-fn retained_contact_and_battery_values_are_marked_only_after_disconnect() {
+fn contact_and_battery_without_sources_stay_marked_on_an_available_device() {
     use crate::device::{Availability, StateInput};
 
     let (_directory, _source, app) = contact_app();
@@ -187,7 +188,7 @@ fn retained_contact_and_battery_values_are_marked_only_after_disconnect() {
         )
         .unwrap();
     physical.observe_battery(72.0, Some(501), 502).unwrap();
-    check("Open", "72%", false);
+    check("Open (last known)", "72% (last known)", true);
     physical.set_availability(Availability::Unavailable("disconnected".into()));
     check("Open (last known)", "72% (last known)", true);
 }

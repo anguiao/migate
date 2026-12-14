@@ -153,6 +153,14 @@ impl Context {
             }
             devices.push(DeviceStatus {
                 did,
+                retained_sensors: routes
+                    .functions
+                    .iter()
+                    .filter(|(id, f)| {
+                        f.read_only && (!f.has_source() || work.observations.retained(id))
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect(),
                 communication: CommunicationStatus {
                     lan: work.lan.borrow().status.clone(),
                     read_only: routes.read_only,

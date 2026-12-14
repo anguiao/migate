@@ -32,7 +32,9 @@ struct Counts {
     observed: u64,
     notified: u64,
     refresh: u64,
+    // A real observation permanently blocks cache replay, even after source loss.
     fresh: bool,
+    retained: bool,
     // A completed write can make the displayed feedback too old for deduplication.
     unconfirmed_write: bool,
 }
@@ -56,6 +58,22 @@ pub(super) struct WriteStamp {
 }
 
 impl Observations {
+    /// Restoring a route cannot refresh a reading. Only new input can do that.
+    pub(super) fn lose_sensor_source(&self, id: &str) {
+        for ((channel, _), counts) in self.channels.borrow_mut().iter_mut() {
+            if channel == id {
+                counts.retained = true;
+            }
+        }
+    }
+
+    pub(super) fn retained(&self, id: &str) -> bool {
+        self.channels
+            .borrow()
+            .iter()
+            .any(|((channel, _), counts)| channel == id && counts.retained)
+    }
+
     pub(super) fn record_function_source(&self, id: &str, source: PathKind) {
         self.function_sources
             .borrow_mut()
@@ -276,6 +294,7 @@ impl Observations {
         counts.observed += 1;
         counts.notified += u64::from(matches!(origin, Origin::Notification));
         counts.fresh = true;
+        counts.retained = false;
         counts.unconfirmed_write = false;
     }
 }

@@ -431,6 +431,7 @@ pub(crate) struct SharedFeedbackStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DeviceStatus {
     pub(crate) did: String,
+    pub(crate) retained_sensors: Vec<String>,
     pub(crate) communication: CommunicationStatus,
     pub(crate) commands: Vec<ChannelCommands>,
 }
@@ -475,7 +476,11 @@ pub struct AdapterStatus {
 
 impl AdapterStatus {
     pub(crate) fn device(&self, did: &str) -> Option<&DeviceStatus> {
-        self.devices.iter().find(|device| device.did == did)
+        // Diagnostics follow the DID order of the routing evaluation's BTreeMap.
+        self.devices
+            .binary_search_by(|device| device.did.as_str().cmp(did))
+            .ok()
+            .map(|i| &self.devices[i])
     }
 }
 

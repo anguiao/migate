@@ -23,6 +23,7 @@ pub(crate) struct Details {
     pub identity: Option<Identity>,
     pub recognition: Option<RecognitionMetadata>,
     pub battery: Option<BatterySnapshot>,
+    pub battery_last_known: bool,
     pub battery_binding: Option<PropertyBinding>,
     pub battery_service_missing: bool,
     pub refresh_trigger: Option<PropertyBinding>,
@@ -182,6 +183,7 @@ impl Details {
         let did = &device.did;
         let key = DeviceKey::new("xiaomi", did);
         let visible = catalog.access.descriptions.contains(&key);
+        let diagnostic = catalog.diagnostics.device(did).filter(|_| visible);
         let raw = config.descriptions.iter().find(|r| visible && r.key == key);
         let entry = current
             .entries
@@ -264,6 +266,7 @@ impl Details {
                 member_issues: derived.member_issues.get(did).cloned().unwrap_or_default(),
             }
         });
+        let battery = entry.and_then(|e| e.physical.battery_snapshot());
         Self {
             device: device.clone(),
             model: raw
@@ -275,16 +278,14 @@ impl Details {
             root_version: config.root_version,
             identity,
             recognition,
-            battery: entry.and_then(|e| e.physical.battery_snapshot()),
+            battery,
+            battery_last_known: battery.is_some_and(|b| b.value.is_some())
+                && diagnostic.is_some_and(|d| d.retained_sensors.iter().any(|id| id == "battery")),
             battery_binding: native.and_then(|n| n.battery()).map(|b| b.property()),
             battery_service_missing: native.is_some_and(|n| n.battery_service_missing()),
             refresh_trigger: native.and_then(|n| n.refresh_trigger()),
             functions,
-            communication: catalog
-                .diagnostics
-                .device(did)
-                .filter(|_| visible)
-                .map(CommunicationDetails::from),
+            communication: diagnostic.map(CommunicationDetails::from),
             group,
             memberships,
             configurable: catalog.access.configurable_devices.contains(&key),

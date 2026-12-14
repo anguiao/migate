@@ -334,6 +334,28 @@ fn a_working_battery_subscription_cannot_make_measurement_notifications_ready() 
                 battery(&control.context, "sensor").and_then(|b| b.value),
                 Some(55.0)
             );
+            let current = work(&control.context, "sensor");
+            let observer = current.function_observer("battery").unwrap();
+            control.context.hub.borrow_mut().degrade();
+            control.context.update_device_availability("sensor");
+            control.context.property_value_event(
+                &observer,
+                "sensor",
+                BATTERY,
+                &json!(56),
+                Some(101),
+                false,
+            );
+            let details = control.show("sensor").await;
+            assert_eq!(
+                details.device.status,
+                crate::app::catalog::Status::Unavailable
+            );
+            assert_eq!(details.battery.unwrap().value, Some(56.0));
+            assert!(!details.battery_last_known);
+            current.revoke_observer("battery");
+            control.context.update_device_availability("sensor");
+            assert!(control.show("sensor").await.battery_last_known);
         })
         .await;
     }));
