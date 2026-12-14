@@ -11,6 +11,54 @@ use futures_lite::future::{self, block_on};
 use std::{cell::Cell, pin::pin};
 
 #[test]
+fn overview_prioritizes_unavailable_then_pending_devices_in_catalog_order() {
+    let device = |did: &str, status, issues| Device {
+        did: did.into(),
+        name: did.into(),
+        status,
+        unsupported: false,
+        published: status != DeviceStatus::Pending,
+        issues,
+        functions: vec![],
+    };
+    let issues = summarize_issues(vec![
+        device(
+            "a",
+            DeviceStatus::Available,
+            vec![Issue::Read("timeout".into())],
+        ),
+        device("b", DeviceStatus::Available, vec![]),
+        device(
+            "c",
+            DeviceStatus::Pending,
+            vec![Issue::Pending("description".into())],
+        ),
+        device(
+            "d",
+            DeviceStatus::Unavailable,
+            vec![Issue::Unavailable("offline".into())],
+        ),
+        device(
+            "e",
+            DeviceStatus::Available,
+            vec![Issue::Pending("new description".into())],
+        ),
+        device(
+            "f",
+            DeviceStatus::Unavailable,
+            vec![Issue::Unavailable("offline".into())],
+        ),
+    ]);
+    assert_eq!(
+        issues
+            .iter()
+            .map(|issue| issue.did.as_str())
+            .collect::<Vec<_>>(),
+        ["d", "f", "c", "a", "e"]
+    );
+}
+
+#[test]
 fn overview_uses_the_visible_catalog_and_revokes_access_on_logout() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();

@@ -10,7 +10,7 @@ pub use report::*;
 use crate::{
     app::{
         App,
-        catalog::{Catalog, Counts, Issue},
+        catalog::{Catalog, Counts, Device, Issue, Status as DeviceStatus},
     },
     matter::PairingControl,
     xiaomi::{
@@ -60,6 +60,24 @@ pub struct DeviceIssues {
     pub did: String,
     pub name: String,
     pub reasons: Vec<Issue>,
+}
+
+fn summarize_issues(mut devices: Vec<Device>) -> Vec<DeviceIssues> {
+    devices.retain(|device| !device.issues.is_empty());
+    // The terminal can show only a prefix. Preserve catalog order within each tier.
+    devices.sort_by_key(|device| match device.status {
+        DeviceStatus::Unavailable => 0,
+        DeviceStatus::Pending => 1,
+        _ => 2,
+    });
+    devices
+        .into_iter()
+        .map(|device| DeviceIssues {
+            did: device.did,
+            name: device.name,
+            reasons: device.issues,
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -239,16 +257,7 @@ impl Management {
             });
             let list = catalog.list(None, None, false);
             status.counts = Some(list.counts);
-            status.issues = list
-                .devices
-                .into_iter()
-                .filter(|d| !d.issues.is_empty())
-                .map(|d| DeviceIssues {
-                    did: d.did,
-                    name: d.name,
-                    reasons: d.issues,
-                })
-                .collect();
+            status.issues = summarize_issues(list.devices);
         } else {
             if let BridgeAuth::Report(report) = &*self.report.borrow() {
                 status.auth = Some(AccountStatus::at(report, report::now()));
