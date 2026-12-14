@@ -2,6 +2,7 @@
 mod definition;
 pub mod editor;
 mod parse;
+pub(crate) mod render;
 mod words;
 
 pub use definition::command;
