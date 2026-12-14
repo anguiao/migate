@@ -73,6 +73,10 @@ pub(super) fn power(v: Option<bool>) -> &'static str {
         None => "Unknown",
     }
 }
+pub(super) fn stale_suffix(last_known: bool) -> &'static str {
+    if last_known { " (last known)" } else { "" }
+}
+
 pub(super) fn reading(f: &FunctionInfo) -> String {
     let mut parts = Vec::new();
     match &f.state {
@@ -143,18 +147,19 @@ pub(super) fn reading(f: &FunctionInfo) -> String {
         } => {
             if let Some(v) = value {
                 let space = if unit == "%" { "" } else { " " };
-                let suffix = if *last_known { " (last known)" } else { "" };
+                let suffix = stale_suffix(*last_known);
                 parts.push(format!("{v}{space}{unit}{suffix}"));
             }
         }
-        State::Active(active) => {
-            if let Some(v) = active {
+        State::Active { value, last_known } => {
+            if let Some(v) = value {
                 let (yes, no) = match f.kind.as_str() {
                     "contact" => ("Open", "Closed"),
                     "motion" => ("Motion detected", "No motion"),
                     _ => ("Occupied", "Unoccupied"),
                 };
-                parts.push(if *v { yes } else { no }.into());
+                let label = if *v { yes } else { no };
+                parts.push(format!("{label}{}", stale_suffix(*last_known)));
             }
         }
     }

@@ -4,10 +4,10 @@ use super::{
     commands::{binding, intent, mode, speed},
     communication::times,
     key,
-    list::{UNSUPPORTED, availability, hidden, reading, reason},
+    list::{UNSUPPORTED, availability, hidden, reading, reason, stale_suffix},
 };
 use crate::{
-    app::catalog::{FunctionInfo, Issue},
+    app::catalog::{FunctionInfo, Issue, Status},
     device::{AmbientTemperature, FunctionState, MeasurementSnapshot, RelayMode},
     management::device::{Capabilities, Details, FunctionDetails, GroupSource, Identity},
 };
@@ -184,9 +184,10 @@ impl Terminal {
             r.observations(f, verbose);
         }
         if let Some(b) = d.battery {
-            let value = b
-                .value
-                .map_or_else(|| "Unknown".into(), |v| format!("{v}%"));
+            let value = b.value.map_or_else(
+                || "Unknown".into(),
+                |v| format!("{v}%{}", stale_suffix(dev.status == Status::Unavailable)),
+            );
             r.field(
                 "Shared battery",
                 if verbose {

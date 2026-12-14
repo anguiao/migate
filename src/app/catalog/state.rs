@@ -36,7 +36,10 @@ pub enum State {
         unit: String,
         last_known: bool,
     },
-    Active(Option<bool>),
+    Active {
+        value: Option<bool>,
+        last_known: bool,
+    },
 }
 
 pub(super) fn capture(function: &Function, unavailable: bool) -> (&'static str, State) {
@@ -51,6 +54,10 @@ pub(super) fn capture(function: &Function, unavailable: bool) -> (&'static str, 
         value,
         unit: unit.to_owned(),
         last_known: value.is_some() && (unavailable || stale),
+    };
+    let active = |value: Option<bool>| State::Active {
+        value,
+        last_known: value.is_some() && unavailable,
     };
     match snapshot.state {
         Outlet { power } => ("outlet", State::Power(power.value())),
@@ -119,8 +126,8 @@ pub(super) fn capture(function: &Function, unavailable: bool) -> (&'static str, 
         Humidity { measurement } => ("humidity", reading(measurement.value, "%", false)),
         CarbonDioxide { measurement } => ("co2", reading(measurement.value, "ppm", false)),
         Illuminance { measurement } => ("illuminance", reading(measurement.value, "lux", false)),
-        Contact { state } => ("contact", State::Active(state.active)),
-        Motion { state } => ("motion", State::Active(state.active)),
-        Occupancy { state } => ("occupancy", State::Active(state.active)),
+        Contact { state } => ("contact", active(state.active)),
+        Motion { state } => ("motion", active(state.active)),
+        Occupancy { state } => ("occupancy", active(state.active)),
     }
 }

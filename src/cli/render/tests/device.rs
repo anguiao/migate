@@ -101,8 +101,7 @@ fn relay_publication_distinguishes_parent_and_channel_endpoints() {
     }
 }
 
-#[test]
-fn recognition_issues_identify_the_affected_function_once_in_each_view() {
+fn contact_app() -> (tempfile::TempDir, AppSource, App) {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     fixtures::planned(
@@ -119,6 +118,58 @@ fn recognition_issues_identify_the_affected_function_once_in_each_view() {
     let source = AppSource::new(&store, None);
     source.confirm_all();
     let app = App::open(source.handle.clone(), store);
+    (directory, source, app)
+}
+
+#[test]
+fn retained_contact_and_battery_values_are_marked_only_after_disconnect() {
+    use crate::device::{Availability, StateInput};
+
+    let (_directory, _source, app) = contact_app();
+    let current = app.current();
+    let physical = &current.entries[0].physical;
+    let contact = physical.function("contact:2:2").unwrap();
+    let t = Terminal {
+        color: false,
+        ..terminal()
+    };
+    let check = |expected: &str, battery: &str, stale: bool| {
+        let list = Catalog::new(&app).list(None, None, false);
+        let expanded = t.list(&list, true);
+        assert!(expanded.contains(expected), "{expanded}");
+        assert_eq!(expanded.contains("(last known)"), stale, "{expanded}");
+        for verbose in [false, true] {
+            let request = Request::Show {
+                device: "sensor".into(),
+                verbose,
+            };
+            let data = block_on(execute(&app, &request)).unwrap();
+            let text = t.device(&request, &data);
+            assert!(text.contains(expected), "{text}");
+            assert!(text.contains(battery), "{text}");
+            assert_eq!(text.contains("(last known)"), stale, "{text}");
+        }
+    };
+    physical.set_availability(Availability::Unavailable("disconnected".into()));
+    check("Unknown", "Unknown", false);
+    physical.set_availability(Availability::Available);
+    contact
+        .observe_state(
+            Some(true),
+            StateInput::Property(serde_json::json!(false)),
+            Some(501),
+            502,
+        )
+        .unwrap();
+    physical.observe_battery(72.0, Some(501), 502).unwrap();
+    check("Open", "72%", false);
+    physical.set_availability(Availability::Unavailable("disconnected".into()));
+    check("Open (last known)", "72% (last known)", true);
+}
+
+#[test]
+fn recognition_issues_identify_the_affected_function_once_in_each_view() {
+    let (_directory, _source, app) = contact_app();
     let request = Request::Show {
         device: "sensor".into(),
         verbose: false,
