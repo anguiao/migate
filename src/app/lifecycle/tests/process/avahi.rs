@@ -150,11 +150,11 @@ fn stage_rebuilds(
             &format!("Fake source staged configuration {change}"),
         );
     }
-    let responses = process.output().0.matches("Available commands:").count();
-    process.send("help\n");
-    process.wait_for_output_matching(Stream::Stdout, "help output", TIMEOUT, |output| {
-        output.matches("Available commands:").count() > responses
-    });
+    assert!(matches!(
+        super::Session::connect(directory)
+            .request(crate::management::Request::Status { verbose: false }),
+        crate::management::Response::Status(_)
+    ));
     let (_, stderr) = process.output();
     assert_eq!(
         stderr.matches(MATTER_LISTENING).count(),

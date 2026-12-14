@@ -1,59 +1,28 @@
 mod support;
 
+use migate::management::{Request, Target};
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{Shutdown, TcpListener},
+    net::Shutdown,
     os::fd::OwnedFd,
     os::unix::{
         fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink},
         net::{SocketAddr, UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::Stdio,
     thread,
+    time::Instant,
 };
-use support::process::{Stream, TIMEOUT, TestProcess};
+use support::{
+    cli::{cli, execute, preparing_bridge, start},
+    process::{POLL_INTERVAL, Stream, TIMEOUT, TestProcess},
+};
 
 const SOCKET: &str = "migate.sock";
-const WAITING: &str = "Waiting for Xiaomi home confirmation.";
-const SIGNED_OUT: &str = "Waiting for Xiaomi sign-in.";
-
-fn cli(directory: &Path, args: &[&str]) -> Command {
-    let mut process = Command::new(env!("CARGO_BIN_EXE_migate"));
-    process
-        .env("RUST_LOG", "info")
-        .arg("--data-dir")
-        .arg(directory);
-    process.args(args);
-    process
-}
-
-fn bridge(directory: &Path) -> (TestProcess, TcpListener) {
-    bridge_with_cli(directory, cli(directory, &[]))
-}
-
-fn bridge_with_cli(directory: &Path, mut command: Command) -> (TestProcess, TcpListener) {
-    let store = migate::storage::Store::open(directory).unwrap();
-    if store.xiaomi().load().unwrap().is_none() {
-        support::xiaomi_fixture::seed(&store.xiaomi(), &support::xiaomi_fixture::record());
-    }
-    drop(store);
-    // Leave the home lookup pending without contacting Xiaomi or starting Matter.
-    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", proxy.local_addr().unwrap());
-    let mut process = TestProcess::spawn(
-        command
-            .env("https_proxy", &address)
-            .env("HTTPS_PROXY", &address)
-            .env("all_proxy", &address)
-            .env("ALL_PROXY", &address)
-            .env("no_proxy", "")
-            .env("NO_PROXY", ""),
-    );
-    process.wait_for_output(Stream::Stderr, "Gateway: discovering hub.");
-    (process, proxy)
-}
+const WAITING: &str = "Waiting for home confirmation";
+const SIGNED_OUT: &str = "Waiting for login";
 
 fn long_directory(root: &Path) -> PathBuf {
     let path = root.join(format!("data directory {}", "long".repeat(32)));
@@ -62,199 +31,122 @@ fn long_directory(root: &Path) -> PathBuf {
 }
 
 #[test]
-fn a_long_data_directory_supports_the_bridge_attach_and_single_commands() {
+fn long_relative_directory_supports_single_and_piped_commands_and_duplicate_run() {
     let root = tempfile::tempdir().unwrap();
     let directory = long_directory(root.path());
     let relative = directory.strip_prefix(root.path()).unwrap();
-    let mut command = cli(relative, &[]);
-    command.current_dir(root.path());
-    let (bridge, _proxy) = bridge_with_cli(&directory, command);
-
+    let bridge = start(&directory, cli(relative, &["run"]).current_dir(root.path()));
     let socket = directory.join(SOCKET);
     let metadata = fs::symlink_metadata(&socket).unwrap();
     assert!(metadata.file_type().is_socket());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-
-    let second = cli(&directory, &[]).output().unwrap();
-    assert!(!second.status.success());
+    assert_eq!(
+        directory.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let mut client = TestProcess::spawn(cli(relative, &[]).current_dir(root.path()));
+    client.send("status\n");
+    client.wait_for_output(Stream::Stdout, SIGNED_OUT);
+    let (status, _, error) = execute(&mut cli(&directory, &["run"]), "");
     assert!(
-        String::from_utf8(second.stderr)
-            .unwrap()
-            .contains(" attach")
+        !status.success() && error.contains("Another MiGate process"),
+        "{error}"
     );
     assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), metadata.ino());
-
-    let result = cli(&directory, &["status"]).output().unwrap();
+    let (status, out, err) = execute(&mut cli(&directory, &["status"]), "");
+    assert!(status.success() && out.contains(SIGNED_OUT), "{out}{err}");
+    client.send("status\n");
+    client.close_input();
+    let (status, out, err) = client.wait_for_exit(TIMEOUT);
     assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+        status.success() && out.matches(SIGNED_OUT).count() == 2,
+        "{out}{err}"
     );
-    assert!(String::from_utf8(result.stdout).unwrap().contains(WAITING));
-
-    let mut attach = TestProcess::spawn(cli(relative, &["attach"]).current_dir(root.path()));
-    attach.send("status\nhelp\n");
-    attach.close_input();
-    let (exit, output, error) = attach.wait_for_exit(TIMEOUT);
-    assert!(exit.success(), "{error}");
-    assert!(output.find(WAITING).unwrap() < output.find("Available commands:").unwrap());
-
     bridge.stop("-TERM");
     assert!(!socket.exists());
 }
 
 #[test]
-fn offline_long_paths_preserve_stale_sockets_and_allow_standalone_auth() {
+fn offline_clients_never_create_storage_or_replace_stale_sockets() {
     let root = tempfile::tempdir().unwrap();
-    let directory = long_directory(root.path());
-    let command = |args: &[&str]| cli(&directory, args).output().unwrap();
-    let assert_offline = |args| {
-        let result = command(args);
-        assert!(!result.status.success());
-        assert!(result.stdout.is_empty());
-        let error = String::from_utf8(result.stderr).unwrap();
-        assert!(error.contains("No MiGate bridge is running"), "{error}");
-    };
-    assert_offline(&["attach"]);
-    assert!(!directory.exists());
-
-    fs::create_dir(&directory).unwrap();
-    assert_offline(&["status"]);
-    assert!(fs::read_dir(&directory).unwrap().next().is_none());
-
-    // Construct an ordinary Unix socket at the long path without using MiGate.
-    let alias = tempfile::tempdir_in("/tmp").unwrap();
-    let short = alias.path().join("data");
-    symlink(&directory, &short).unwrap();
-    drop(UnixListener::bind(short.join(SOCKET)).unwrap());
-    drop(alias);
-    let socket = directory.join(SOCKET);
-    let original = fs::symlink_metadata(&socket).unwrap();
-    assert!(original.file_type().is_socket());
-
-    assert_offline(&["status"]);
-    assert_offline(&["attach"]);
-    assert!(!directory.join("state.db").exists());
-    assert!(!directory.join("instance.lock").exists());
-
-    let result = command(&["auth", "logout"]);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(result.stdout, b"Xiaomi credentials removed.\n");
-    assert!(directory.join("state.db").is_file());
-    assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), original.ino());
-}
-
-#[test]
-fn offline_commands_do_not_create_a_directory() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("not running");
-    for args in [["attach"], ["status"]] {
-        let result = cli(&directory, &args).output().unwrap();
-        assert!(!result.status.success());
-        assert!(result.stdout.is_empty());
-        let error = String::from_utf8(result.stderr).unwrap();
-        assert!(error.contains("No MiGate bridge is running"), "{error}");
-        assert!(error.contains(directory.to_str().unwrap()), "{error}");
-        assert!(error.contains("--data-dir"), "{error}");
+    for directory in [root.path().join("no server"), long_directory(root.path())] {
+        let offline = || {
+            for args in [
+                &["status"][..],
+                &[],
+                &["auth", "login"],
+                &["auth", "check"],
+                &["auth", "logout"],
+            ] {
+                let (status, out, err) = execute(
+                    &mut cli(&directory, args),
+                    if args.is_empty() { "status\n" } else { "" },
+                );
+                assert!(!status.success() && out.is_empty(), "{args:?} {out}");
+                assert!(
+                    err.contains("Bridge not running")
+                        && err.contains(directory.to_str().unwrap())
+                        && err.contains("migate run"),
+                    "{args:?} {err}"
+                );
+            }
+        };
+        offline();
         assert!(!directory.exists());
+        fs::create_dir(&directory).unwrap();
+        let alias = tempfile::tempdir_in("/tmp").unwrap();
+        symlink(&directory, alias.path().join("data")).unwrap();
+        drop(UnixListener::bind(alias.path().join("data").join(SOCKET)).unwrap());
+        let socket = directory.join(SOCKET);
+        let original = fs::symlink_metadata(&socket).unwrap();
+        offline();
+        assert_eq!(directory.read_dir().unwrap().count(), 1);
+        assert_eq!(fs::symlink_metadata(&socket).unwrap().ino(), original.ino());
     }
 }
 
 #[test]
-fn two_cli_clients_share_the_preparing_bridge_and_keep_sessions_independent() {
+fn concurrent_sessions_remain_available_during_preparation_and_after_logout() {
     let directory = tempfile::tempdir().unwrap();
-    let (mut bridge, _proxy) = bridge(directory.path());
-    let mut first = TestProcess::spawn(&mut cli(directory.path(), &["attach"]));
-    let mut second = TestProcess::spawn(&mut cli(directory.path(), &["attach"]));
-
-    first.send("this-is-invalid\nstatus\n");
-    first.wait_for_output(Stream::Stdout, "Invalid command usage.");
-    first.wait_for_output(Stream::Stdout, WAITING);
-    second.send("help\n");
-    second.wait_for_output(Stream::Stdout, "Available commands:");
-    let (out, _) = second.output();
-    assert!(!out.contains("Invalid command usage."), "{out}");
-
-    first.interrupt();
-    let (status, out, err) =
-        TestProcess::spawn(&mut cli(directory.path(), &["auth", "logout"])).wait_for_exit(TIMEOUT);
-    assert!(status.success(), "{out}{err}");
-    assert_eq!(out, "Xiaomi credentials removed.\n");
-    second.send("status\n");
-    second.wait_for_output(Stream::Stdout, SIGNED_OUT);
-    second.close_input();
-    assert!(second.wait_for_exit(TIMEOUT).0.success());
-    bridge.send("status\n");
-    bridge.wait_for_output(Stream::Stdout, SIGNED_OUT);
+    let dir = directory.path();
+    let (bridge, _proxy) = preparing_bridge(dir);
+    let mut first = TestProcess::spawn(&mut cli(dir, &[]));
+    let mut second = TestProcess::spawn(&mut cli(dir, &[]));
+    for session in [&mut first, &mut second] {
+        session.send("status\n");
+        session.wait_for_output(Stream::Stdout, WAITING);
+    }
+    first.send("auth logout\n");
+    first.wait_for_output(Stream::Stdout, "Signed out");
+    for mut session in [first, second] {
+        session.send("status\n");
+        session.close_input();
+        let (exit, out, err) = session.wait_for_exit(TIMEOUT);
+        assert!(
+            exit.success() && err.is_empty() && out.contains(SIGNED_OUT),
+            "{out}{err}"
+        );
+        assert!(!out.contains("migate>") && !out.contains('\x1b'), "{out}");
+    }
+    assert!(!dir.join("history").exists());
     bridge.stop("-TERM");
-    assert!(!directory.path().join(SOCKET).exists());
-}
-
-#[test]
-fn foreground_attach_and_single_commands_check_the_same_unsigned_bridge() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut owner = TestProcess::spawn(&mut cli(directory.path(), &[]));
-    owner.wait_for_output(Stream::Stderr, "Xiaomi account: not signed in");
-
-    let args = "auth check\nstatus\n";
-    owner.send(args);
-    let foreground =
-        owner.wait_for_output_matching(Stream::Stdout, SIGNED_OUT, TIMEOUT, |output| {
-            output.lines().any(|line| line == SIGNED_OUT)
-        });
-    let mut attach = TestProcess::spawn(&mut cli(directory.path(), &["attach"]));
-    attach.send(args);
-    attach.close_input();
-    let (status, attached, error) = attach.wait_for_exit(TIMEOUT);
-    assert!(status.success(), "{error}");
-    let (status, single, error) =
-        TestProcess::spawn(&mut cli(directory.path(), &["auth", "check"])).wait_for_exit(TIMEOUT);
-    assert!(!status.success() && error.is_empty(), "{single}{error}");
-
-    let expected = format!("{single}{SIGNED_OUT}\n");
-    assert!(
-        single.ends_with("Xiaomi authentication check failed\n")
-            && foreground.starts_with(&expected)
-            && attached.starts_with(&expected),
-        "foreground:\n{foreground}\nattach:\n{attached}\none-shot:\n{single}"
-    );
-    let (_out, error) = owner.stop("-TERM");
-    assert!(error.contains("Received SIGTERM"), "{error}");
 }
 
 #[test]
 fn the_next_lock_owner_recovers_a_socket_left_by_a_crash() {
     let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join(SOCKET);
-    let (mut owner, _proxy) = bridge(directory.path());
-    let metadata = fs::symlink_metadata(&socket).unwrap();
-    assert!(metadata.file_type().is_socket());
-    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    let dir = directory.path();
+    let socket = dir.join(SOCKET);
+    let mut owner = start(dir, &mut cli(dir, &["run"]));
     owner.child.kill().unwrap();
     assert!(!owner.wait_for_exit(TIMEOUT).0.success());
-    assert!(socket.exists());
-
-    let result = cli(directory.path(), &["status"]).output().unwrap();
-    assert!(!result.status.success());
+    let (status, _, err) = execute(&mut cli(dir, &["status"]), "");
     assert!(
-        String::from_utf8(result.stderr)
-            .unwrap()
-            .contains("No MiGate bridge is running")
+        !status.success() && err.contains("Bridge not running"),
+        "{err}"
     );
     assert!(socket.exists());
-
-    let (owner, _proxy) = bridge(directory.path());
-    assert!(
-        cli(directory.path(), &["status"])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    let owner = start(dir, &mut cli(dir, &["run"]));
     owner.interrupt();
     assert!(!socket.exists());
 }
@@ -267,13 +159,11 @@ fn a_conflicting_socket_path_is_reported_and_preserved() {
     for directory in [root.path(), &long] {
         let socket = directory.join(SOCKET);
         fs::write(&socket, b"belongs to the user").unwrap();
-        for args in [&[][..], &["status"][..], &["auth", "logout"][..]] {
-            let result = cli(directory, args).output().unwrap();
-            assert!(!result.status.success());
+        for args in [&["run"][..], &["status"], &["auth", "logout"]] {
+            let (status, _, error) = execute(&mut cli(directory, args), "");
             assert!(
-                String::from_utf8(result.stderr)
-                    .unwrap()
-                    .contains("Management socket path conflict")
+                !status.success() && error.contains("Management socket path conflict"),
+                "{error}"
             );
             assert_eq!(fs::read(&socket).unwrap(), b"belongs to the user");
         }
@@ -282,7 +172,7 @@ fn a_conflicting_socket_path_is_reported_and_preserved() {
 
 #[test]
 fn inaccessible_socket_paths_report_permissions_errors() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
     let path = directory.path().join(SOCKET);
     let _socket = UnixListener::bind(&path).unwrap();
     let permissions = fs::metadata(directory.path()).unwrap().permissions();
@@ -291,283 +181,319 @@ fn inaccessible_socket_paths_report_permissions_errors() {
         fs::set_permissions(directory.path(), permissions).unwrap();
         return;
     }
-    let results =
-        [&["status"][..], &["auth", "logout"]].map(|args| cli(directory.path(), args).output());
+    let results = [&["status"][..], &["auth", "logout"]]
+        .map(|args| execute(&mut cli(directory.path(), args), ""));
     fs::set_permissions(directory.path(), permissions).unwrap();
-    for result in results {
-        let result = result.unwrap();
-        assert!(!result.status.success());
-        let error = String::from_utf8(result.stderr).unwrap();
+    for (status, _, error) in results {
         assert!(
-            error.contains("Failed to connect to the management socket")
+            !status.success()
+                && error.contains("Cannot access management socket")
                 && error.contains("Permission denied"),
             "{error}"
         );
     }
-    assert!(!directory.path().join("instance.lock").exists());
-    assert!(!directory.path().join("state.db").exists());
+    assert_eq!(directory.path().read_dir().unwrap().count(), 1);
 }
 
-#[test]
-fn loss_of_the_connection_after_submission_reports_an_unknown_result() {
-    let directory = tempfile::tempdir().unwrap();
-    let listener = UnixListener::bind(directory.path().join(SOCKET)).unwrap();
-    let peer = thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        socket.write_all(b"migate/1\n").unwrap();
-        socket.set_read_timeout(Some(TIMEOUT)).unwrap();
-        let mut request = String::new();
-        BufReader::new(socket).read_line(&mut request).unwrap();
-        assert_eq!(request.trim_end(), r#"["on","outlet","outlet:2"]"#);
-    });
-    let process = TestProcess::spawn(&mut cli(directory.path(), &["on", "outlet", "outlet:2"]));
-    let (status, output, error) = process.wait_for_exit(TIMEOUT);
-    assert!(!status.success());
-    assert!(output.is_empty(), "{output}");
-    assert!(error.contains("command result is unknown"), "{error}");
-    assert!(error.contains("status DID"), "{error}");
-    peer.join().unwrap();
-    assert!(!directory.path().join("instance.lock").exists());
+struct Peer {
+    directory: tempfile::TempDir,
+    listener: UnixListener,
 }
-
-fn read_auth_request(listener: &UnixListener, command: &str) -> UnixStream {
-    let (mut socket, _) = listener.accept().unwrap();
-    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
-    socket.write_all(b"migate/1\n").unwrap();
-    let mut request = String::new();
-    BufReader::new(&mut socket).read_line(&mut request).unwrap();
-    assert_eq!(request.trim_end(), format!(r#"["auth","{command}"]"#));
-    socket
-}
-
-#[test]
-fn auth_commands_return_the_online_result_while_the_directory_is_locked() {
-    let directory = tempfile::tempdir().unwrap();
-    let _lock = migate::storage::InstanceLock::acquire(directory.path()).unwrap();
-    let listener = UnixListener::bind(directory.path().join(SOCKET)).unwrap();
-    let commands = [("login", true), ("check", false), ("logout", true)];
-    let peer = thread::spawn(move || {
-        for (command, success) in commands {
-            let mut socket = read_auth_request(&listener, command);
-            writeln!(socket, r#"{{"output":"online {command}\n"}}"#).unwrap();
-            writeln!(socket, r#"{{"done":{success}}}"#).unwrap();
-        }
-    });
-    for (command, success) in commands {
-        let process = TestProcess::spawn(&mut cli(directory.path(), &["auth", command]));
-        let (status, output, error) = process.wait_for_exit(TIMEOUT);
-        assert_eq!(output, format!("online {command}\n"), "{error}");
-        assert_eq!(status.success(), success, "{output}{error}");
-        assert!(error.is_empty(), "{error}");
-    }
-    peer.join().unwrap();
-    assert!(!directory.path().join("state.db").exists());
-}
-
-#[test]
-fn online_login_streams_output_and_interrupt_closes_the_socket() {
-    let directory = tempfile::tempdir().unwrap();
-    let _lock = migate::storage::InstanceLock::acquire(directory.path()).unwrap();
-    let listener = UnixListener::bind(directory.path().join(SOCKET)).unwrap();
-    let peer = thread::spawn(move || {
-        let mut socket = read_auth_request(&listener, "login");
-        socket
-            .write_all(b"{\"output\":\"QR output\\n\"}\n{\"output\":\"Waiting for scan confirmation...\\n\"}\n")
-            .unwrap();
-        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+impl Peer {
+    fn new() -> Self {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let listener = UnixListener::bind(directory.path().join(SOCKET)).unwrap();
         listener.set_nonblocking(true).unwrap();
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-    });
-    let mut process = TestProcess::spawn(&mut cli(directory.path(), &["auth", "login"]));
-    process.wait_for_output(Stream::Stdout, "Waiting for scan confirmation...");
-    let (output, error) = process.interrupt_failure();
-    assert_eq!(output, "QR output\nWaiting for scan confirmation...\n");
-    assert!(error.contains("Ctrl-C"), "{error}");
-    peer.join().unwrap();
-    assert!(!directory.path().join("state.db").exists());
-}
-
-fn login_waiting_for_scan<R: Read>(
-    directory: &Path,
-    args: &[&str],
-    reader: R,
-    writer: impl Into<Stdio>,
-) -> (Child, BufReader<R>, UnixStream) {
-    let listener = UnixListener::bind(directory.join(SOCKET)).unwrap();
-    let mut child = cli(directory, args)
-        .stdin(Stdio::piped())
-        .stdout(writer)
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    if args == ["attach"] {
-        writeln!(input, "auth login").unwrap();
+        Self {
+            directory,
+            listener,
+        }
     }
-    drop(input);
-
-    let mut socket = read_auth_request(&listener, "login");
-    writeln!(socket, r#"{{"output":"Scan the QR code.\n"}}"#).unwrap();
-    let mut output = BufReader::new(reader);
-    let mut line = String::new();
-    output.read_line(&mut line).unwrap();
-    assert_eq!(line, "Scan the QR code.\n");
-    (child, output, socket)
-}
-
-fn assert_losing_output_disconnects_login(
-    args: &[&str],
-    reader: impl Read,
-    writer: impl Into<Stdio>,
-) {
-    let directory = tempfile::tempdir().unwrap();
-    let (child, output, mut socket) =
-        login_waiting_for_scan(directory.path(), args, reader, writer);
-    drop(output);
-    let disconnected = socket.read(&mut [0]);
-    drop(socket);
-    let result = child.wait_with_output().unwrap();
-    assert_eq!(
-        disconnected.expect("client kept the management socket open"),
-        0
-    );
-    assert!(!result.status.success());
-    let error = String::from_utf8(result.stderr).unwrap();
-    assert!(
-        error.contains("command result is unknown"),
-        "{args:?}: {error}"
-    );
-    assert!(error.contains("auth check"), "{args:?}: {error}");
-}
-
-#[test]
-fn lost_stdout_after_control_submission_reports_an_unknown_result_on_stderr() {
-    let directory = tempfile::tempdir().unwrap();
-    let listener = UnixListener::bind(directory.path().join(SOCKET)).unwrap();
-    let mut child = cli(directory.path(), &["on", "outlet", "outlet:2"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let (socket, _) = listener.accept().unwrap();
-    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
-    let mut peer = BufReader::new(socket);
-    peer.get_mut().write_all(b"migate/1\n").unwrap();
-    let mut request = String::new();
-    peer.read_line(&mut request).unwrap();
-    assert_eq!(request.trim_end(), r#"["on","outlet","outlet:2"]"#);
-    drop(child.stdout.take());
-    let disconnected = peer.read(&mut [0]);
-    drop(peer);
-    let result = child.wait_with_output().unwrap();
-    assert_eq!(disconnected.unwrap(), 0);
-    assert!(!result.status.success());
-    let error = String::from_utf8(result.stderr).unwrap();
-    assert!(error.contains("command result is unknown"), "{error}");
-    assert!(error.contains("status DID"), "{error}");
-}
-
-#[test]
-fn losing_piped_output_disconnects_both_login_entry_points() {
-    for args in [&["auth", "login"][..], &["attach"]] {
-        let (reader, writer) = io::pipe().unwrap();
-        assert_losing_output_disconnects_login(args, reader, writer);
+    fn client(&self, args: &[&str], input: &str) -> TestProcess {
+        let mut process = TestProcess::spawn(&mut cli(self.directory.path(), args));
+        if !input.is_empty() {
+            process.send(input)
+        }
+        process.close_input();
+        process
     }
-}
-
-#[test]
-fn piped_logins_deliver_the_final_result_after_input_ends() {
-    for args in [&["auth", "login"][..], &["attach"]] {
-        let directory = tempfile::tempdir().unwrap();
-        let (reader, writer) = io::pipe().unwrap();
-        let (child, mut output, mut socket) =
-            login_waiting_for_scan(directory.path(), args, reader, writer);
+    fn greet(&self, greeting: &str) -> BufReader<UnixStream> {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut socket = loop {
+            match self.listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    thread::sleep(POLL_INTERVAL)
+                }
+                Err(e) => panic!("waiting for client: {e}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+        writeln!(socket, "{greeting}").unwrap();
+        BufReader::new(socket)
+    }
+    fn receive(&self, expected: Request) -> BufReader<UnixStream> {
+        let mut socket = self.greet("migate/2");
+        expect_request(&mut socket, expected);
         socket
-            .write_all(b"{\"output\":\"Signed in.\\n\"}\n{\"done\":true}\n")
-            .unwrap();
-        let mut rest = String::new();
-        output.read_to_string(&mut rest).unwrap();
-        let result = child.wait_with_output().unwrap();
-        assert!(result.status.success(), "{:?}", result.stderr);
-        assert_eq!(rest, "Signed in.\n");
+    }
+    fn assert_no_retry(&self) {
+        assert_eq!(
+            self.listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(self.directory.path().read_dir().unwrap().count(), 1);
+    }
+}
+fn expect_request(socket: &mut BufReader<UnixStream>, expected: Request) {
+    let mut line = String::new();
+    socket.read_line(&mut line).unwrap();
+    assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), expected);
+}
+fn power() -> Request {
+    Request::SetPower {
+        on: true,
+        target: Target {
+            device: "outlet".into(),
+            function: Some("outlet:2".into()),
+        },
+    }
+}
+const CHALLENGE: &str =
+    r#"{"challenge":{"url":"https://example.invalid/login","remaining_seconds":60}}"#;
+const LOGGED_OUT: &str = r#"{"success":{"Auth":"LoggedOut"}}"#;
+
+#[test]
+fn incompatible_greetings_close_without_submitting_a_request() {
+    for args in [&["status"][..], &["auth", "logout"]] {
+        let peer = Peer::new();
+        let client = peer.client(args, "");
+        let mut socket = peer.greet("migate/1");
+        assert!(socket.fill_buf().unwrap().is_empty());
+        let (exit, out, err) = client.wait_for_exit(TIMEOUT);
+        assert!(
+            !exit.success()
+                && out.is_empty()
+                && err.contains("Protocol mismatch")
+                && err.contains("versions"),
+            "{out}{err}"
+        );
+        peer.assert_no_retry();
+    }
+}
+
+#[test]
+fn submitted_commands_with_lost_replies_report_how_to_verify_without_retry() {
+    for (args, expected, check) in [
+        (
+            &["on", "outlet", "outlet:2"][..],
+            power(),
+            "migate show outlet",
+        ),
+        (&["auth", "logout"], Request::Logout, "migate auth check"),
+        (&["pairing", "open"], Request::OpenPairing, "migate pairing"),
+    ] {
+        let peer = Peer::new();
+        let client = peer.client(args, "");
+        drop(peer.receive(expected));
+        let (exit, out, err) = client.wait_for_exit(TIMEOUT);
+        assert!(
+            !exit.success()
+                && out.is_empty()
+                && err.contains("Result unknown")
+                && err.contains(check),
+            "{out}{err}"
+        );
+        peer.assert_no_retry();
+    }
+}
+
+#[test]
+fn pipe_stops_at_syntax_service_or_protocol_error_and_reports_the_input_line() {
+    for (line, reason) in [
+        ("on", "Usage:"),
+        ("auth check", "migate auth login"),
+        ("pairing open", "Result unknown"),
+    ] {
+        let peer = Peer::new();
+        let client = peer.client(&[], &format!("auth logout\n\n{line}\nstatus\n"));
+        let mut socket = peer.receive(Request::Logout);
+        writeln!(socket.get_mut(), "{LOGGED_OUT}").unwrap();
+        match line {
+            "auth check" => {
+                expect_request(&mut socket, Request::Check);
+                let failure = r#"{"failure":{"Waiting":"WaitingForLogin"}}"#;
+                writeln!(socket.get_mut(), "{failure}").unwrap();
+            }
+            "pairing open" => {
+                expect_request(&mut socket, Request::OpenPairing);
+                writeln!(socket.get_mut(), "invalid frame").unwrap();
+            }
+            _ => {}
+        }
+        assert!(socket.fill_buf().unwrap().is_empty());
+        let (exit, out, err) = client.wait_for_exit(TIMEOUT);
+        assert!(
+            !exit.success()
+                && out.contains("Signed out")
+                && err.contains("line 3:")
+                && err.contains(reason),
+            "{out}{err}"
+        );
+        assert!(!out.contains('\x1b') && !err.contains('\x1b'));
+        peer.assert_no_retry();
+    }
+}
+
+#[test]
+fn pipe_waits_for_the_last_reply_even_without_a_trailing_newline() {
+    let peer = Peer::new();
+    let mut client = peer.client(&[], "auth logout\nauth logout");
+    let mut socket = peer.receive(Request::Logout);
+    writeln!(socket.get_mut(), "{LOGGED_OUT}").unwrap();
+    expect_request(&mut socket, Request::Logout);
+    assert!(client.child.try_wait().unwrap().is_none());
+    writeln!(socket.get_mut(), "{LOGGED_OUT}").unwrap();
+    let (exit, out, err) = client.wait_for_exit(TIMEOUT);
+    assert!(
+        exit.success() && err.is_empty() && out.matches("Signed out").count() == 2,
+        "{out}{err}"
+    );
+    peer.assert_no_retry();
+}
+
+#[test]
+fn login_challenge_is_streamed_and_interrupt_disconnects_without_retry() {
+    let peer = Peer::new();
+    let mut client = peer.client(&["auth", "login"], "");
+    let mut socket = peer.receive(Request::Login);
+    writeln!(socket.get_mut(), "{CHALLENGE}").unwrap();
+    client.wait_for_output(Stream::Stdout, "https://example.invalid/login");
+    let (out, err) = client.interrupt_failure();
+    assert!(
+        out.contains("Scan with Xiaomi Home") && !out.contains('\x1b'),
+        "{out}"
+    );
+    assert!(
+        err.contains("Result unknown") && err.contains("migate auth check"),
+        "{err}"
+    );
+    assert!(socket.fill_buf().unwrap().is_empty());
+    peer.assert_no_retry();
+}
+
+fn losing_output(args: &[&str], reader: impl Read + Send + 'static, writer: impl Into<Stdio>) {
+    let peer = Peer::new();
+    let mut client =
+        TestProcess::spawn_with_stdout(&mut cli(peer.directory.path(), args), Some(writer.into()));
+    if args.is_empty() {
+        client.send("auth login\n")
+    }
+    client.close_input();
+    let control = args.first() == Some(&"on");
+    let mut socket = peer.receive(if control { power() } else { Request::Login });
+    if !control {
+        writeln!(socket.get_mut(), "{CHALLENGE}").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(reader).lines() {
+                let line = line.unwrap();
+                if line.contains("https://example.invalid/login") {
+                    let _ = tx.send(());
+                    break;
+                }
+            }
+        });
+        rx.recv_timeout(TIMEOUT).unwrap();
+    } else {
+        drop(reader);
+    }
+    assert!(socket.fill_buf().unwrap().is_empty());
+    let (exit, _, err) = client.wait_for_exit(TIMEOUT);
+    let check = if control {
+        "migate show outlet"
+    } else {
+        "migate auth check"
+    };
+    assert!(
+        !exit.success() && err.contains("Result unknown") && err.contains(check),
+        "{err}"
+    );
+    peer.assert_no_retry();
+}
+
+#[test]
+fn losing_stdout_disconnects_pending_logins_and_controls() {
+    for args in [&["auth", "login"][..], &[], &["on", "outlet", "outlet:2"]] {
+        let (reader, writer) = io::pipe().unwrap();
+        losing_output(args, reader, writer);
     }
 }
 
 #[test]
 fn socket_output_survives_a_write_half_close_and_detaches_on_close() {
     let (reader, writer) = UnixStream::pair().unwrap();
+    reader.set_read_timeout(Some(TIMEOUT)).unwrap();
     reader.shutdown(Shutdown::Write).unwrap();
-    assert_losing_output_disconnects_login(&["attach"], reader, OwnedFd::from(writer));
+    losing_output(&[], reader, OwnedFd::from(writer));
 }
 
 #[test]
-fn auth_reports_a_locked_directory_with_no_management_socket() {
+fn interrupting_a_pending_login_releases_authentication_and_keeps_other_sessions_live() {
     let directory = tempfile::tempdir().unwrap();
-    let _lock = migate::storage::InstanceLock::acquire(directory.path()).unwrap();
-    let process = TestProcess::spawn(&mut cli(directory.path(), &["auth", "logout"]));
-    let (status, output, error) = process.wait_for_exit(TIMEOUT);
-    assert!(!status.success());
-    assert!(output.is_empty(), "{output}");
-    assert!(
-        error
-            .contains("Another MiGate process is using this data directory. Please retry shortly."),
-        "{error}"
+    let dir = directory.path();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut command = cli(dir, &["run"]);
+    support::cli::proxy(
+        &mut command,
+        &format!("http://{}", listener.local_addr().unwrap()),
     );
-    assert!(!directory.path().join("state.db").exists());
-}
-
-#[test]
-fn incompatible_management_peers_report_protocol_errors_without_opening_storage() {
-    for (args, bad_greeting) in [
-        (&["status"][..], true),
-        (&["auth", "logout"], true),
-        (&["auth", "logout"], false),
-    ] {
-        let directory = tempfile::tempdir().unwrap();
-        let listener = UnixListener::bind(directory.path().join(SOCKET)).unwrap();
-        let peer = thread::spawn(move || {
-            if bad_greeting {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket.write_all(b"unrelated protocol\n").unwrap();
-            } else {
-                let mut socket = read_auth_request(&listener, "logout");
-                socket.write_all(b"invalid frame\n").unwrap();
-            }
-        });
-        let process = TestProcess::spawn(&mut cli(directory.path(), args));
-        let (status, output, error) = process.wait_for_exit(TIMEOUT);
-        assert!(!status.success(), "{output}{error}");
-        assert!(output.is_empty(), "{output}");
-        assert!(error.contains("Management protocol error"), "{error}");
-        peer.join().unwrap();
-        assert!(!directory.path().join("instance.lock").exists());
-        assert!(!directory.path().join("state.db").exists());
-    }
-}
-
-#[test]
-fn auth_connection_loss_after_submission_does_not_fall_back_or_retry() {
-    let directory = tempfile::tempdir().unwrap();
-    let listener = UnixListener::bind(directory.path().join(SOCKET)).unwrap();
-    let peer = thread::spawn(move || {
-        drop(read_auth_request(&listener, "logout"));
-        listener
+    let bridge = start(dir, &mut command);
+    let login = TestProcess::spawn(&mut cli(dir, &["auth", "login"]));
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(listener.accept().unwrap().0);
     });
-    let process = TestProcess::spawn(&mut cli(directory.path(), &["auth", "logout"]));
-    let (status, output, error) = process.wait_for_exit(TIMEOUT);
-    assert!(!status.success(), "{output}{error}");
-    assert!(output.is_empty(), "{output}");
-    assert!(error.contains("command result is unknown"), "{error}");
-    assert!(error.contains("auth check"), "{error}");
-    let listener = peer.join().unwrap();
-    listener.set_nonblocking(true).unwrap();
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
+    let connection = rx.recv_timeout(TIMEOUT).unwrap();
+    connection.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut proxy = BufReader::new(connection);
+    let mut line = String::new();
+    proxy.read_line(&mut line).unwrap();
+    assert!(line.starts_with("CONNECT account.xiaomi.com:443"), "{line}");
+
+    let mut session = TestProcess::spawn(&mut cli(dir, &[]));
+    session.send("status\n");
+    session.wait_for_output(Stream::Stdout, "Auth in progress");
+    let (exit, _, err) = execute(&mut cli(dir, &["auth", "check"]), "");
+    assert!(
+        !exit.success() && err.contains("Authentication busy"),
+        "{err}"
     );
-    assert!(!directory.path().join("instance.lock").exists());
-    assert!(!directory.path().join("state.db").exists());
+    let (_, err) = login.interrupt_failure();
+    assert!(
+        err.contains("Result unknown") && err.contains("migate auth check"),
+        "{err}"
+    );
+
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let (exit, out, err) = execute(&mut cli(dir, &["status"]), "");
+        assert!(exit.success(), "{err}");
+        if !out.contains("Auth in progress") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{out}");
+        thread::sleep(POLL_INTERVAL);
+    }
+    session.send("status\n");
+    session.close_input();
+    let (exit, out, err) = session.wait_for_exit(TIMEOUT);
+    assert!(
+        exit.success() && out.matches(SIGNED_OUT).count() == 2,
+        "{out}{err}"
+    );
+    bridge.stop("-TERM");
+    let store = migate::storage::Store::open(dir).unwrap();
+    assert!(store.xiaomi().load().unwrap().is_none());
 }

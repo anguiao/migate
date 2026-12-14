@@ -7,8 +7,9 @@ use super::{
 };
 use crate::{
     RuntimeError,
+    management::{bridge::Management, local::Listener},
     matter::{Advertisement, Bridge, PairingEvent},
-    terminal::{auth::OnlineAuth, bridge::Management, management::Listener},
+    storage::{InstanceLock, Store},
     xiaomi::{
         adapter::{SourceHandle, XiaomiAdapter},
         auth::AuthService,
@@ -16,125 +17,80 @@ use crate::{
         discovery::Discovery,
     },
 };
-use futures_lite::{
-    future,
-    io::{AsyncBufRead, AsyncWrite},
-};
+use futures_lite::future;
 use std::{
     future::Future,
     rc::Rc,
     time::{Duration, Instant},
 };
 
-/// Wait for the source topology and open the one committed configuration,
-/// then drive it with the shared lifecycle.
-pub async fn run_xiaomi_bridge(
-    options: BridgeOptions<'_>,
-    ready: impl Future<Output = Result<SourceHandle, RuntimeError>>,
-    source: impl Future<Output = Result<(), RuntimeError>>,
-    input: impl AsyncBufRead + Unpin,
-    output: impl AsyncWrite + Unpin,
-    interrupt: impl Future<Output = Result<(), RuntimeError>>,
-    pairing: impl Fn(PairingEvent) -> std::io::Result<()>,
-) -> Result<(), RuntimeError> {
-    run_xiaomi_bridge_with_terminal(
-        options,
-        ready,
-        source,
-        BridgeTerminal {
-            input,
-            output,
-            listener: None,
-        },
-        interrupt,
-        pairing,
-    )
-    .await
-}
-
-pub struct BridgeTerminal<'a, I, O> {
-    pub input: I,
-    pub output: O,
-    pub listener: Option<&'a Listener<'a>>,
-}
-
-/// Run the foreground session and management clients throughout bridge startup and serving.
-pub async fn run_xiaomi_bridge_with_terminal(
-    options: BridgeOptions<'_>,
-    ready: impl Future<Output = Result<SourceHandle, RuntimeError>>,
-    source: impl Future<Output = Result<(), RuntimeError>>,
-    terminal: BridgeTerminal<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
-    interrupt: impl Future<Output = Result<(), RuntimeError>>,
-    pairing: impl Fn(PairingEvent) -> std::io::Result<()>,
-) -> Result<(), RuntimeError> {
-    let management = Management::new(options.status);
-    let sessions = management.serve(terminal.input, terminal.output, terminal.listener);
-    let mut advertisement = Advertisement::new(options.port);
-    run_source_bridge(
-        options,
-        ready,
-        source,
+/// Own the directory and management socket for the lifetime of the service.
+pub fn run_bridge(data_dir: &std::path::Path, port: u16) -> Result<(), RuntimeError> {
+    let instance = InstanceLock::try_acquire(data_dir)?
+        .ok_or_else(|| format!("Another MiGate process is using {}", data_dir.display()))?;
+    let listener = Listener::bind(&instance)?;
+    let store = Store::open(data_dir)?;
+    let identity = store.load_identity()?;
+    log::info!("Data directory: {}", data_dir.display());
+    let cloud = CloudClient::new()?;
+    let auth = AuthService::new(store.xiaomi(), cloud.clone())?;
+    let management = Management::new(auth.bridge_status()?, data_dir.to_owned(), port);
+    management.log();
+    let account = BridgeAccount::new(store.xiaomi(), &management)?;
+    let options = BridgeOptions {
+        store: &store,
+        identity: &identity,
+        port,
+    };
+    let sessions = listener.serve(
         &management,
-        &mut advertisement,
+        &auth,
+        || account.credentials_changed(),
+        async || account.wait_for_logout().await,
+    );
+    let interrupt = async {
+        let signal = super::shutdown_signal().await?;
+        log::info!("Received {signal}; stopping MiGate");
+        Ok(())
+    };
+    future::block_on(account.run(
+        options,
+        || {
+            let (discovery, driver) = Discovery::start()?;
+            let (adapter, ready) =
+                XiaomiAdapter::new(options.store.clone(), cloud.clone(), discovery)?;
+            let handle = adapter.source_handle();
+            let networking = future::or(
+                async {
+                    adapter
+                        .run(|report| management.update_adapter(report))
+                        .await?;
+                    Err::<(), RuntimeError>("Xiaomi adapter ended unexpectedly".into())
+                },
+                async {
+                    driver.run().await?;
+                    Err::<(), RuntimeError>("Gateway discovery ended unexpectedly".into())
+                },
+            );
+            Ok((
+                handle,
+                async {
+                    ready.wait().await?;
+                    Ok(())
+                },
+                networking,
+            ))
+        },
         future::or(interrupt, sessions),
-        pairing,
-    )
-    .await
-}
-
-/// Keep management open while the saved Xiaomi account starts, serves and stops.
-pub async fn run_managed_xiaomi_bridge(
-    options: BridgeOptions<'_>,
-    cloud: CloudClient,
-    auth: &AuthService,
-    terminal: BridgeTerminal<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
-    interrupt: impl Future<Output = Result<(), RuntimeError>>,
-    pairing: impl Fn(PairingEvent) -> std::io::Result<()>,
-) -> Result<(), RuntimeError> {
-    let management = Management::new(options.status);
-    let account = BridgeAccount::new(options.store.xiaomi(), &management)?;
-    let (executable, data_dir) = options.status.invocation_paths();
-    let sessions = account.serve(OnlineAuth::new(auth, executable, data_dir), terminal);
-    account
-        .run(
-            options,
-            || {
-                let (discovery, driver) = Discovery::start()?;
-                let (adapter, ready) =
-                    XiaomiAdapter::new(options.store.clone(), cloud.clone(), discovery)?;
-                let handle = adapter.source_handle();
-                let networking = future::or(
-                    async {
-                        adapter
-                            .run(|report| options.status.update_adapter(report))
-                            .await?;
-                        Err::<(), RuntimeError>("Xiaomi adapter ended unexpectedly".into())
-                    },
-                    async {
-                        driver.run().await?;
-                        Err::<(), RuntimeError>("Gateway discovery ended unexpectedly".into())
-                    },
-                );
-                Ok((
-                    handle,
-                    async {
-                        ready.wait().await?;
-                        Ok(())
-                    },
-                    networking,
-                ))
-            },
-            future::or(interrupt, sessions),
-            pairing,
-        )
-        .await
+        |_| Ok(()),
+    ))
 }
 
 async fn run_source_bridge(
     options: BridgeOptions<'_>,
     ready: impl Future<Output = Result<SourceHandle, RuntimeError>>,
     source: impl Future<Output = Result<(), RuntimeError>>,
-    management: &Management<'_>,
+    management: &Management,
     advertisement: &mut Advertisement,
     stop: impl Future<Output = Result<(), RuntimeError>>,
     pairing: impl Fn(PairingEvent) -> std::io::Result<()>,
@@ -196,7 +152,7 @@ async fn run_lifecycle<D: StartupDeadline>(
     options: BridgeOptions<'_>,
     prepare: impl Future<Output = Result<(Rc<App>, StartupGate<D>), RuntimeError>>,
     source: impl Future<Output = Result<(), RuntimeError>>,
-    management: &Management<'_>,
+    management: &Management,
     advertisement: &mut Advertisement,
     stop: impl Future<Output = Result<(), RuntimeError>>,
     pairing: impl Fn(PairingEvent) -> std::io::Result<()>,

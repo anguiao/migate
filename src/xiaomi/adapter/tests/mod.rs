@@ -59,9 +59,7 @@ mod sensors;
 mod curtain;
 mod states;
 
-pub(crate) use super::model::{
-    CommandProperty, LanStatus, SharedFanSpeedStatus, SharedFeedbackStatus,
-};
+pub(crate) use super::model::LanStatus;
 
 impl super::state::Context {
     fn remove(self: &std::rc::Rc<Self>, did: &str) -> Result<(), AdapterError> {

@@ -11,15 +11,12 @@ fn matter_address(port: u16) -> std::net::SocketAddr {
     address
 }
 
-use super::{Advertisement, BridgeOptions, StartupGate, run_xiaomi_bridge};
+use super::{Advertisement, BridgeOptions, StartupGate, run_source_bridge};
 use crate::app::tests::support::{outlet, status};
 use crate::{
-    storage::Store, terminal::bridge::Management, xiaomi::adapter::tests::app_source::AppSource,
+    management::bridge::Management, storage::Store, xiaomi::adapter::tests::app_source::AppSource,
 };
-use futures_lite::{
-    future::{self, block_on, poll_once},
-    io::Cursor,
-};
+use futures_lite::future::{self, block_on, poll_once};
 use std::{cell::Cell, rc::Rc};
 
 struct Dropped(Rc<Cell<bool>>);
@@ -34,7 +31,7 @@ fn preparation_interrupt_drops_source_and_cancels_queued_commands() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
         let identity = store.load_identity().unwrap();
-        let status = status(&store);
+        let management = status(&store);
         let AppSource {
             adapter,
             handle,
@@ -57,17 +54,17 @@ fn preparation_interrupt_drops_source_and_cancels_queued_commands() {
             let _resources = resources;
             future::pending().await
         };
-        run_xiaomi_bridge(
+        run_source_bridge(
             BridgeOptions {
                 store: &store,
                 identity: &identity,
-                status: &status,
+
                 port: 0,
             },
             future::pending(),
             source,
-            Cursor::new([]),
-            Vec::new(),
+            &management,
+            &mut Advertisement::new(0),
             async { Ok(()) },
             |_| panic!("must not pair before ready"),
         )
@@ -83,12 +80,12 @@ fn source_errors_and_unexpected_completion_stop_preparation() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
         let identity = store.load_identity().unwrap();
-        let status = status(&store);
-        let error = block_on(run_xiaomi_bridge(
+        let management = status(&store);
+        let error = block_on(run_source_bridge(
             BridgeOptions {
                 store: &store,
                 identity: &identity,
-                status: &status,
+
                 port: 0,
             },
             future::pending(),
@@ -99,8 +96,8 @@ fn source_errors_and_unexpected_completion_stop_preparation() {
                     Ok(())
                 }
             },
-            Cursor::new([]),
-            Vec::new(),
+            &management,
+            &mut Advertisement::new(0),
             future::pending(),
             |_| Ok(()),
         ))
@@ -126,7 +123,7 @@ fn source_completion_after_matter_startup_stops_serving_and_drops_commands() {
                     let directory = tempfile::tempdir().unwrap();
                     let store = Store::open(directory.path()).unwrap();
                     let identity = store.load_identity().unwrap();
-                    let status = status(&store);
+                    let management = status(&store);
                     let source = AppSource::new(&store, Some(outlet()));
                     source.read_power(false);
                     let AppSource {
@@ -157,17 +154,17 @@ fn source_completion_after_matter_startup_stops_serving_and_drops_commands() {
                             Ok(())
                         }
                     };
-                    let error = run_xiaomi_bridge(
+                    let error = run_source_bridge(
                         BridgeOptions {
                             store: &store,
                             identity: &identity,
-                            status: &status,
+
                             port: 0,
                         },
                         async { Ok(handle) },
                         source,
-                        Cursor::new([]),
-                        Vec::new(),
+                        &management,
+                        &mut Advertisement::new(0),
                         future::pending(),
                         |_| {
                             paired.set(true);
@@ -209,7 +206,7 @@ fn serving_interrupt_cancels_active_and_queued_commands_without_changing_power()
                 let directory = tempfile::tempdir().unwrap();
                 let store = Store::open(directory.path()).unwrap();
                 let identity = store.load_identity().unwrap();
-                let status = status(&store);
+                let management = status(&store);
                 let source = AppSource::new(&store, Some(outlet()));
                 source.read_power(false);
                 let AppSource {
@@ -244,17 +241,17 @@ fn serving_interrupt_cancels_active_and_queued_commands_without_changing_power()
                     let _receiver = receiver;
                     future::pending().await
                 };
-                run_xiaomi_bridge(
+                run_source_bridge(
                     BridgeOptions {
                         store: &store,
                         identity: &identity,
-                        status: &status,
+
                         port: 0,
                     },
                     async { Ok(handle) },
                     source,
-                    Cursor::new([]),
-                    Vec::new(),
+                    &management,
+                    &mut Advertisement::new(0),
                     async {
                         listening.await;
                         Ok(())
@@ -284,86 +281,7 @@ fn serving_interrupt_cancels_active_and_queued_commands_without_changing_power()
 }
 
 #[test]
-fn serving_terminal_io_failure_drops_the_source() {
-    std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .spawn(|| {
-            block_on(async {
-                for output_failure in [false, true] {
-                    let directory = tempfile::tempdir().unwrap();
-                    let store = Store::open(directory.path()).unwrap();
-                    let identity = store.load_identity().unwrap();
-                    let status = status(&store);
-                    let source = AppSource::new(&store, Some(outlet()));
-                    source.read_power(false);
-                    let AppSource {
-                        adapter,
-                        handle,
-                        physical,
-                        mut receivers,
-                    } = source;
-                    assert!(physical.is_some());
-                    let receiver = receivers.remove(0);
-                    let dropped = Rc::new(Cell::new(false));
-                    let guard = Dropped(dropped.clone());
-                    let source = async move {
-                        let _guard = guard;
-                        let _adapter = adapter;
-                        let _receiver = receiver;
-                        future::pending().await
-                    };
-                    let bytes: &[u8] = if output_failure {
-                        b"status\n"
-                    } else {
-                        b"\xff\n"
-                    };
-                    let (input, writer) = std::os::unix::net::UnixStream::pair().unwrap();
-                    let paired = Cell::new(false);
-                    let error = run_xiaomi_bridge(
-                        BridgeOptions {
-                            store: &store,
-                            identity: &identity,
-                            status: &status,
-                            port: 0,
-                        },
-                        async { Ok(handle) },
-                        source,
-                        futures_lite::io::BufReader::new(async_io::Async::new(input).unwrap()),
-                        Cursor::new(&mut [0u8; 0][..]),
-                        future::pending(),
-                        |_| {
-                            paired.set(true);
-                            std::io::Write::write_all(&mut &writer, bytes)
-                        },
-                    )
-                    .await
-                    .unwrap_err();
-                    assert!(paired.get());
-                    assert!(error.to_string().starts_with("Terminal I/O failed:"));
-                    assert!(dropped.get());
-                }
-            })
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
-struct ObservedEof<'a>(&'a event_listener::Event);
-
-impl futures_lite::io::AsyncRead for ObservedEof<'_> {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-        _: &mut [u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        self.0.notify(usize::MAX);
-        std::task::Poll::Ready(Ok(0))
-    }
-}
-
-#[test]
-fn empty_configuration_starts_the_bridge_and_eof_keeps_the_source_running() {
+fn empty_configuration_starts_and_serves_a_later_update() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
@@ -371,32 +289,29 @@ fn empty_configuration_starts_the_bridge_and_eof_keeps_the_source_running() {
                 let directory = tempfile::tempdir().unwrap();
                 let store = Store::open(directory.path()).unwrap();
                 let identity = store.load_identity().unwrap();
-                let status = status(&store);
+                let management = status(&store);
                 let started = event_listener::Event::new();
                 let listener = started.listen();
-                let eof = event_listener::Event::new();
-                let eof_seen = eof.listen();
                 let source = AppSource::new(&store, None);
                 let handle = source.handle.clone();
-                let error = run_xiaomi_bridge(
+                let error = run_source_bridge(
                     BridgeOptions {
                         store: &store,
                         identity: &identity,
-                        status: &status,
+
                         port: 0,
                     },
                     async { Ok(handle) },
                     async {
                         listener.await;
-                        eof_seen.await;
                         let rebuilt = started.listen();
                         source.describe(outlet());
                         source.stage();
                         rebuilt.await;
-                        Err("source update served after EOF".into())
+                        Err("source update served".into())
                     },
-                    futures_lite::io::BufReader::new(ObservedEof(&eof)),
-                    Vec::new(),
+                    &management,
+                    &mut Advertisement::new(0),
                     async {
                         async_io::Timer::after(std::time::Duration::from_secs(10)).await;
                         Err("timed out waiting for the bridge to serve the update".into())
@@ -408,7 +323,7 @@ fn empty_configuration_starts_the_bridge_and_eof_keeps_the_source_running() {
                 )
                 .await
                 .unwrap_err();
-                assert_eq!(error.to_string(), "source update served after EOF");
+                assert_eq!(error.to_string(), "source update served");
                 assert!(
                     store
                         .devices()
@@ -433,7 +348,7 @@ fn frequent_configuration_changes_cannot_postpone_the_startup_deadline() {
                 let directory = tempfile::tempdir().unwrap();
                 let store = Store::open(directory.path()).unwrap();
                 let identity = store.load_identity().unwrap();
-                let status = status(&store);
+                let management = status(&store);
                 let source = AppSource::new(&store, Some(outlet()));
                 source.confirm_all();
                 let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
@@ -466,26 +381,23 @@ fn frequent_configuration_changes_cannot_postpone_the_startup_deadline() {
                 let started = event_listener::Event::new();
                 let listening = started.listen();
                 let published_at_start = Cell::new(0);
-                let management = Management::new(&status);
+
                 let mut advertisement = Advertisement::new(0);
                 let bridge = super::run_lifecycle(
                     BridgeOptions {
                         store: &store,
                         identity: &identity,
-                        status: &status,
+
                         port: 0,
                     },
                     async { Ok((app, gate)) },
                     source,
                     &management,
                     &mut advertisement,
-                    future::or(
-                        async {
-                            listening.await;
-                            Ok(())
-                        },
-                        management.serve(Cursor::new([]), Vec::new(), None),
-                    ),
+                    async {
+                        listening.await;
+                        Ok(())
+                    },
                     |_| {
                         assert!(updates.get() >= 4);
                         assert!(
@@ -513,89 +425,146 @@ fn frequent_configuration_changes_cannot_postpone_the_startup_deadline() {
 }
 
 #[test]
-fn terminal_mapping_restarts_the_running_matter_instance_once() {
-    std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
-        block_on(async {
-            use crate::{device::RelayMode, matter::tests::support::PublishedRelayModel, storage::tests::fixtures, xiaomi::capability::tests::source::SourceFixture};
-            use futures_lite::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-            use std::os::unix::net::UnixStream;
-            let directory = tempfile::tempdir().unwrap();
-            let store = Store::open(directory.path()).unwrap();
-            let fixture = SourceFixture::new("panel", "zimi.switch.dhkg01", serde_json::from_str(include_str!("../../../../tests/fixtures/miot/zimi-dhkg01-v2.json")).unwrap());
-            let mut configuration = fixtures::planned(&store, vec![fixture]);
-            configuration.relay_channels[0].mode = Some(RelayMode::Wired);
-            fixtures::save(&store, &configuration);
-            let identity = store.load_identity().unwrap();
-            let status = status(&store);
-            let source = AppSource::new(&store, None);
-            source.confirm_all();
-            source.read_power(false);
-            let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
-            let endpoint = configuration.relay_channels[0].endpoint;
-            let (input, mut sender) = {
-                let (a, b) = UnixStream::pair().unwrap();
-                (BufReader::new(async_io::Async::new(a).unwrap()), async_io::Async::new(b).unwrap())
-            };
-            let (output, mut replies) = {
-                let (a, b) = UnixStream::pair().unwrap();
-                (async_io::Async::new(a).unwrap(), BufReader::new(async_io::Async::new(b).unwrap()))
-            };
-            let starts = Cell::new(0);
-            let started = event_listener::Event::new();
-            let done = event_listener::Event::new();
-            let stopping = done.listen();
-            let management = Management::new(&status);
-            let mut advertisement = Advertisement::new(0);
-            let bridge = super::run_lifecycle(
-                BridgeOptions { store: &store, identity: &identity, status: &status, port: 0 },
-                async { Ok((app.clone(), StartupGate::new(std::time::Duration::ZERO))) },
-                async move { let _source = source; future::pending().await },
-                &management,
-                &mut advertisement,
-                future::or(async { stopping.await; Ok(()) }, management.serve(input, output, None)),
-                |_| { starts.set(starts.get() + 1); started.notify(usize::MAX); Ok(()) },
-            );
-            let controller = async {
-                loop { let listener = started.listen(); if starts.get() >= 1 { break; } listener.await; }
-                let before = PublishedRelayModel::new(&app, &store);
-                before.check_relay_type(endpoint, false);
-                let original_id = before.unique_id(endpoint).await;
-                let mut database = open_database(store.path());
-                database.batch_execute("CREATE TRIGGER fail_mapping BEFORE UPDATE OF root_version ON home_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
-                sender.write_all(b"map-type panel relay:2 light\n").await.unwrap();
-                let mut response = String::new();
-                replies.read_line(&mut response).await.unwrap();
-                assert!(response.contains("Mapping failed"), "{response}");
-                database.batch_execute("DROP TRIGGER fail_mapping").unwrap();
-                assert!(!app.pending());
-                assert!(app.plan().unwrap().is_none());
-                assert_eq!(starts.get(), 1);
-                PublishedRelayModel::new(&app, &store).check_relay_type(endpoint, false);
-                response.clear();
-                sender.write_all(b"map-type panel relay:2 light\n").await.unwrap();
-                replies.read_line(&mut response).await.unwrap();
-                assert!(response.contains("mapped to light"), "{response}");
-                loop { let listener = started.listen(); if starts.get() >= 2 { break; } listener.await; }
-                let after = PublishedRelayModel::new(&app, &store);
-                after.check_relay_type(endpoint, true);
-                assert_eq!(after.unique_id(endpoint).await, original_id);
-                assert_eq!(crate::matter::tests::support::persisted_root_version(&store), configuration.root_version + 1);
-                assert!(!app.pending());
-                response.clear();
-                sender.write_all(b"map-type panel relay:2 light\n").await.unwrap();
-                replies.read_line(&mut response).await.unwrap();
-                assert!(response.contains("already mapped"), "{response}");
-                assert!(!app.pending());
-                assert!(app.plan().unwrap().is_none());
-                assert_eq!(starts.get(), 2);
-                done.notify(usize::MAX);
-            };
-            future::or(async { future::zip(bridge, controller).await.0.unwrap(); }, async {
-                async_io::Timer::after(std::time::Duration::from_secs(20)).await;
-                panic!("timed out waiting for the terminal mapping or Matter restart");
-            }).await;
-        })
-    }).unwrap().join().unwrap();
+fn relay_mapping_restarts_the_running_matter_instance_once() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| block_on(relay_mapping()))
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn relay_mapping() {
+    use crate::management::{
+        RelayType, Request, Target,
+        device::{Change, DeviceError, DeviceResult, execute},
+    };
+    use crate::{
+        device::RelayMode, matter::tests::support::PublishedRelayModel, storage::tests::fixtures,
+        xiaomi::capability::tests::source::SourceFixture,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let fixture = SourceFixture::new(
+        "panel",
+        "zimi.switch.dhkg01",
+        serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/miot/zimi-dhkg01-v2.json"
+        ))
+        .unwrap(),
+    );
+    let mut configuration = fixtures::planned(&store, vec![fixture]);
+    configuration.relay_channels[0].mode = Some(RelayMode::Wired);
+    fixtures::save(&store, &configuration);
+    let identity = store.load_identity().unwrap();
+    let management = status(&store);
+    let source = AppSource::new(&store, None);
+    source.confirm_all();
+    source.read_power(false);
+    let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
+    let endpoint = configuration.relay_channels[0].endpoint;
+    let request = Request::MapRelay {
+        target: Target {
+            device: "panel".into(),
+            function: Some("relay:2".into()),
+        },
+        kind: RelayType::Light,
+    };
+    let starts = Cell::new(0);
+    let started = event_listener::Event::new();
+    let done = event_listener::Event::new();
+    let stopping = done.listen();
+
+    let mut advertisement = Advertisement::new(0);
+    let bridge = super::run_lifecycle(
+        BridgeOptions {
+            store: &store,
+            identity: &identity,
+            port: 0,
+        },
+        async { Ok((app.clone(), StartupGate::new(std::time::Duration::ZERO))) },
+        async move {
+            let _source = source;
+            future::pending().await
+        },
+        &management,
+        &mut advertisement,
+        async {
+            stopping.await;
+            Ok(())
+        },
+        |_| {
+            starts.set(starts.get() + 1);
+            started.notify(usize::MAX);
+            Ok(())
+        },
+    );
+    let controller = async {
+        loop {
+            let listener = started.listen();
+            if starts.get() >= 1 {
+                break;
+            }
+            listener.await;
+        }
+        let before = PublishedRelayModel::new(&app, &store);
+        before.check_relay_type(endpoint, false);
+        let original_id = before.unique_id(endpoint).await;
+        let mut database = open_database(store.path());
+        database.batch_execute("CREATE TRIGGER fail_mapping BEFORE UPDATE OF root_version ON home_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        assert!(matches!(
+            execute(&app, &request).await,
+            Err(DeviceError::Configuration { .. })
+        ));
+        database.batch_execute("DROP TRIGGER fail_mapping").unwrap();
+        assert!(!app.pending());
+        assert!(app.plan().unwrap().is_none());
+        assert_eq!(starts.get(), 1);
+        PublishedRelayModel::new(&app, &store).check_relay_type(endpoint, false);
+        assert!(matches!(
+            execute(&app, &request).await,
+            Ok(DeviceResult::Configured {
+                change: Change::Pending,
+                ..
+            })
+        ));
+        loop {
+            let listener = started.listen();
+            if starts.get() >= 2 {
+                break;
+            }
+            listener.await;
+        }
+        let after = PublishedRelayModel::new(&app, &store);
+        after.check_relay_type(endpoint, true);
+        assert_eq!(after.unique_id(endpoint).await, original_id);
+        assert_eq!(
+            crate::matter::tests::support::persisted_root_version(&store),
+            configuration.root_version + 1
+        );
+        assert!(!app.pending());
+        assert!(matches!(
+            execute(&app, &request).await,
+            Ok(DeviceResult::Configured {
+                change: Change::Unchanged,
+                ..
+            })
+        ));
+        assert!(!app.pending());
+        assert!(app.plan().unwrap().is_none());
+        assert_eq!(starts.get(), 2);
+        done.notify(usize::MAX);
+    };
+    future::or(
+        async {
+            future::zip(bridge, controller).await.0.unwrap();
+        },
+        async {
+            async_io::Timer::after(std::time::Duration::from_secs(20)).await;
+            panic!("timed out waiting for the relay mapping or Matter restart");
+        },
+    )
+    .await;
 }
 
 struct WaitingDeadline(event_listener::Event);
@@ -618,7 +587,7 @@ fn failed_withdrawal_during_startup_stops_before_serving_and_retains_the_commit(
                 let directory = tempfile::tempdir().unwrap();
                 let store = Store::open(directory.path()).unwrap();
                 let identity = store.load_identity().unwrap();
-                let status = status(&store);
+                let management = status(&store);
                 let source = AppSource::new(&store, Some(outlet()));
                 source.confirm_all();
                 let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
@@ -633,13 +602,13 @@ fn failed_withdrawal_during_startup_stops_before_serving_and_retains_the_commit(
                 let waiting_seen = waiting.listen();
                 let gate = StartupGate::until(WaitingDeadline(waiting));
                 let started = Cell::new(false);
-                let management = Management::new(&status);
+
                 let mut advertisement = Advertisement::new(0);
                 let bridge = super::run_lifecycle(
                     BridgeOptions {
                         store: &store,
                         identity: &identity,
-                        status: &status,
+
                         port: 0,
                     },
                     async { Ok((app.clone(), gate)) },
@@ -675,4 +644,32 @@ fn failed_withdrawal_during_startup_stops_before_serving_and_retains_the_commit(
         .unwrap()
         .join()
         .unwrap();
+}
+
+// Adapter scenarios use the same lifecycle as the production account.
+impl Management {
+    pub(crate) async fn run_test_source(
+        &self,
+        store: &Store,
+        port: u16,
+        handle: crate::xiaomi::adapter::SourceHandle,
+        source: impl Future<Output = Result<(), crate::RuntimeError>>,
+        pairing: impl Fn(crate::matter::PairingEvent) -> std::io::Result<()>,
+    ) -> Result<(), crate::RuntimeError> {
+        let identity = store.load_identity()?;
+        run_source_bridge(
+            BridgeOptions {
+                store,
+                identity: &identity,
+                port,
+            },
+            async { Ok(handle) },
+            source,
+            self,
+            &mut Advertisement::new(port),
+            future::pending(),
+            pairing,
+        )
+        .await
+    }
 }

@@ -26,11 +26,16 @@ pub(crate) struct TestProcess {
 
 impl TestProcess {
     pub(crate) fn spawn(command: &mut Command) -> Self {
+        Self::spawn_with_stdout(command, None)
+    }
+
+    pub(crate) fn spawn_with_stdout(command: &mut Command, writer: Option<Stdio>) -> Self {
         let stdout = NamedTempFile::new().unwrap();
+        let writer = writer.unwrap_or_else(|| stdout.reopen().unwrap().into());
         let stderr = NamedTempFile::new().unwrap();
         let child = command
             .stdin(Stdio::piped())
-            .stdout(stdout.reopen().unwrap())
+            .stdout(writer)
             .stderr(stderr.reopen().unwrap())
             .spawn()
             .unwrap();

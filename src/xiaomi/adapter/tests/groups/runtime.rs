@@ -21,348 +21,293 @@ fn configured_runtime_rebuilds_only_for_configuration_and_keeps_committed_state(
             cloud.raw_values.insert(("group-1".into(), 2, piid), value);
         }
     }
-    block_on(rig.run_result_without_publication(|c| async move {
-        c.announce();
+    block_on(rig.run_result_without_publication(check_rebuilds)).unwrap();
+}
+
+async fn check_rebuilds(c: Control) {
+    c.announce();
+    until(|| {
+        c.context
+            .directory
+            .borrow()
+            .group("group-1")
+            .is_some_and(|group| group.active && group.membership.members == ["one", "other"])
+    })
+    .await;
+    let port = free_udp_port();
+    let store = c.store.clone();
+    let report = crate::xiaomi::auth::AuthReport::for_test(
+        crate::xiaomi::auth::AuthenticationState::NotSignedIn,
+        None,
+        crate::xiaomi::auth::CertificateUpdate::NotNeeded,
+        0,
+    );
+    let management = crate::management::bridge::Management::new(
+        report,
+        store.path().parent().unwrap().into(),
+        port,
+    );
+    let handle = crate::xiaomi::adapter::SourceHandle(c.context.clone());
+    let runner_starts = Cell::new(0);
+    let runtime = management.run_test_source(&store, port, handle, future::pending(), |event| {
+        if matches!(event, crate::matter::PairingEvent::Opened { .. }) {
+            runner_starts.set(runner_starts.get() + 1);
+        }
+        Ok(())
+    });
+    let assertions = async {
+        let group = DeviceKey::new("xiaomi", "group-1");
+        let two = DeviceKey::new("xiaomi", "two");
+        wait_for_group_pair(&c).await;
+        until(|| store.devices().load_configuration().unwrap().admitted(&two)).await;
+        until(|| runtime_socket_live(port)).await;
+        let version = || store.devices().load_configuration().unwrap().root_version;
+        let root_before = version();
+        let group_before = store
+            .devices()
+            .load_configuration()
+            .unwrap()
+            .device(&group)
+            .cloned()
+            .unwrap();
+        let two_before = c.context.physical(&two).unwrap();
+        let app = management.app().unwrap();
+        let device_ids = || {
+            Catalog::new(&app)
+                .list(None, None, false)
+                .devices
+                .into_iter()
+                .map(|device| device.did)
+                .collect::<BTreeSet<_>>()
+        };
+        let report = show_device(&app, "group-1").await;
+        assert_eq!(report.root_version, root_before);
+        assert_eq!(report.group.unwrap().relation.members, ["one", "other"]);
+        assert_eq!(
+            device_ids(),
+            BTreeSet::from(["group-1", "one", "other", "two"].map(String::from))
+        );
+        let member = show_device(&app, "one").await;
+        assert_eq!(member.device.name, "name one");
+        assert!(!member.device.published);
+
+        let initial_starts = runner_starts.get();
+
+        // Phase 1: a pure relation change rebuilds but must not bump any
+        // configuration version. The unresolved member has no source device.
+        {
+            let mut cloud = c.cloud.lock().unwrap();
+            cloud.members.push("member-a".into());
+            cloud.catalog_groups[0] =
+                group_record("record-1", "group-1", &["one", "other", "member-a"], false);
+        }
+        c.context.request_sync();
         until(|| {
-            c.context.directory.borrow().group("group-1")
-                .is_some_and(|group| group.active && group.membership.members == ["one", "other"])
-        }).await;
-        let port = free_udp_port();
-        let store = c.store.clone();
-        let identity = store.load_identity().unwrap();
-        let report = crate::xiaomi::auth::AuthReport::for_test(
-            crate::xiaomi::auth::AuthenticationState::NotSignedIn,
-            None,
-            crate::xiaomi::auth::CertificateUpdate::NotNeeded,
-            0,
-        );
-        let status = crate::terminal::AuthStatus::new(report, "/bin/migate".into(), "/data".into());
-        let handle = crate::xiaomi::adapter::SourceHandle(c.context.clone());
-        let options = crate::app::BridgeOptions {
-            store: &store,
-            identity: &identity,
-            status: &status,
-            port,
-        };
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let mut terminal_input =
-            Async::new(std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap())
-                .unwrap();
-        let input =
-            futures_lite::io::BufReader::new(Async::new(listener.accept().unwrap().0).unwrap());
-        let (reply, replies) = flume::unbounded();
-        let output = TerminalOutput {
-            bytes: Vec::new(),
-            replies: reply,
-        };
-        let runner_starts = Cell::new(0);
-        let runtime = crate::app::run_xiaomi_bridge(
-            options,
-            async move { Ok(handle) },
-            future::pending::<Result<(), crate::RuntimeError>>(),
-            input,
-            output,
-            future::pending::<Result<(), crate::RuntimeError>>(),
-            |event| {
-                if matches!(event, crate::matter::PairingEvent::Opened { .. }) {
-                    runner_starts.set(runner_starts.get() + 1);
-                }
-                Ok(())
-            },
-        );
-        let assertions = async {
-            let group = DeviceKey::new("xiaomi", "group-1");
-            let two = DeviceKey::new("xiaomi", "two");
-            wait_for_group_pair(&c).await;
-            until(|| store.devices().load_configuration().unwrap().admitted(&two)).await;
-            until(|| runtime_socket_live(port)).await;
-            let version = || store.devices().load_configuration().unwrap().root_version;
-            let root_before = version();
-            let group_before = store
+            store
                 .devices()
                 .load_configuration()
                 .unwrap()
-                .device(&group)
-                .cloned()
+                .groups
+                .first()
+                .is_some_and(|relation| relation.members.iter().any(|m| m == "member-a"))
+        })
+        .await;
+        until(|| runtime_socket_live(port)).await;
+        until(|| runner_starts.get() > initial_starts).await;
+        assert_eq!(version(), root_before);
+        let report = show_device(&app, "group-1").await;
+        assert_eq!(report.root_version, root_before);
+        assert_eq!(
+            report.group.unwrap().relation.members,
+            ["member-a", "one", "other"]
+        );
+        assert_eq!(
+            device_ids(),
+            BTreeSet::from(["group-1", "member-a", "one", "other", "two"].map(String::from))
+        );
+        let group_after_relation = store
+            .devices()
+            .load_configuration()
+            .unwrap()
+            .device(&group)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            group_after_relation.configuration_version,
+            group_before.configuration_version
+        );
+        // The unchanged outlet keeps serving through the rebuild.
+        let two_after_relation = c.context.physical(&two).unwrap();
+        assert!(two_before.same_instance(&two_after_relation));
+        assert_eq!(two_before.label(), two_after_relation.label());
+
+        // A real active group light action is cancelled when the runner is
+        // dropped for the next rebuild.
+        let (id, _) = {
+            let live = c.context.directory.borrow();
+            let record = live.devices["group-1"].work.as_ref().unwrap();
+            let cached = record.native.clone();
+            let light = cached
+                .device()
+                .functions()
+                .iter()
+                .find(|function| function.lighting().is_some())
                 .unwrap();
-            let two_before = c.context.physical(&two).unwrap();
-            let device_ids = |report: &str| {
-                report
-                    .lines()
-                    .filter(|line| !line.starts_with(' ') && line.contains("): "))
-                    .filter_map(|line| line.split_once(" ("))
-                    .map(|(did, _)| did.to_string())
-                    .collect::<BTreeSet<_>>()
-            };
-            let report = terminal_command(&mut terminal_input, &replies, "status").await;
-            assert!(
-                report.contains(&format!("Configuration: root version {root_before}.")),
-                "{report}"
-            );
-            assert!(
-                report.contains("Native group (virtual): members one, other."),
-                "{report}"
-            );
-            let list = terminal_command(&mut terminal_input, &replies, "list").await;
-            assert_eq!(
-                device_ids(&list),
-                BTreeSet::from(["group-1", "one", "other", "two"].map(String::from))
-            );
-            assert!(list.contains("one (name one):"), "{list}");
-            assert!(list.contains("Matter: hidden or reserved;"), "{list}");
+            (light.description().id.clone(), light.power().unwrap())
+        };
+        let light = function(&c.context, "group-1", &id);
+        let action = light
+            .begin_light_action(
+                crate::device::LightTarget::brightness(Some(true), 70.0)
+                    .expect("valid test target"),
+                false,
+            )
+            .unwrap();
+        action.accepted().await.unwrap();
+        let token = action.token();
+        assert!(light.light_action_current(token));
 
-            let initial_starts = runner_starts.get();
-
-            // Phase 1: a pure relation change rebuilds but must not bump any
-            // configuration version. The unresolved member has no source device.
-            {
-                let mut cloud = c.cloud.lock().unwrap();
-                cloud.members.push("member-a".into());
-                cloud.catalog_groups[0] =
-                    group_record("record-1", "group-1", &["one", "other", "member-a"], false);
-            }
-            c.context.request_sync();
-            until(|| {
-                store
-                    .devices()
-                    .load_configuration()
-                    .unwrap()
+        // Strip6 gains color temperature as the unresolved member leaves.
+        c.cloud.lock().unwrap().catalog_groups[0] =
+            group_record("record-1", "group-1", &["one", "other"], false);
+        c.upgrade_strip6();
+        until(|| {
+            let saved = store.devices().load_configuration().unwrap();
+            saved.root_version > root_before
+                && saved
                     .groups
-                    .first()
-                    .is_some_and(|relation| relation.members.iter().any(|m| m == "member-a"))
-            })
-            .await;
-            until(|| runtime_socket_live(port)).await;
-            until(|| runner_starts.get() > initial_starts).await;
-            assert_eq!(version(), root_before);
-            let report = terminal_command(&mut terminal_input, &replies, "status").await;
-            assert!(
-                report.contains(&format!("Configuration: root version {root_before}.")),
-                "{report}"
-            );
-            assert!(
-                report.contains("Native group (virtual): members member-a, one, other."),
-                "{report}"
-            );
-            assert_eq!(
-                device_ids(&report),
-                BTreeSet::from(["group-1", "one", "other", "two"].map(String::from))
-            );
-            let group_after_relation = store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .device(&group)
-                .cloned()
-                .unwrap();
-            assert_eq!(
-                group_after_relation.configuration_version,
-                group_before.configuration_version
-            );
-            // The unchanged outlet keeps serving through the rebuild.
-            let two_after_relation = c.context.physical(&two).unwrap();
-            assert!(two_before.same_instance(&two_after_relation));
-            assert_eq!(two_before.label(), two_after_relation.label());
-
-            // A real active group light action is cancelled when the runner is
-            // dropped for the next rebuild.
-            let (id, _) = {
-                let live = c.context.directory.borrow();
-                let record = live.devices["group-1"].work.as_ref().unwrap();
-                let cached = record.native.clone();
-                let light = cached
-                    .device()
-                    .functions()
                     .iter()
-                    .find(|function| function.lighting().is_some())
-                    .unwrap();
-                (light.description().id.clone(), light.power().unwrap())
+                    .any(|relation| relation.members == ["one", "other"])
+        })
+        .await;
+        assert!(
+            !light.light_action_current(token),
+            "the rebuild cancelled the active light action"
+        );
+        until(|| runtime_socket_live(port)).await;
+        assert_eq!(version(), root_before + 1);
+        let group_after_bounds = store
+            .devices()
+            .load_configuration()
+            .unwrap()
+            .device(&group)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            group_after_bounds.configuration_version,
+            group_before.configuration_version + 1
+        );
+        assert_eq!(group_after_bounds.unique_id, group_before.unique_id);
+        assert_eq!(group_after_bounds.endpoint, group_before.endpoint);
+        let root_settled = version();
+        let assert_group = |report: &Details| {
+            assert_eq!(report.root_version, root_settled);
+            assert_eq!(
+                report.identity.as_ref().unwrap().configuration_version,
+                group_after_bounds.configuration_version
+            );
+            assert_eq!(
+                report.group.as_ref().unwrap().relation.members,
+                ["one", "other"]
+            );
+            assert!(report.functions.iter().any(|f| matches!(
+                f.capabilities,
+                Capabilities::Light {
+                    temperature_kelvin: Some((2700, 6500)),
+                    ..
+                }
+            )));
+        };
+        assert_group(&*show_device(&app, "group-1").await);
+        assert!(app.failure().is_none());
+        let committed_list = device_ids();
+
+        // The unchanged outlet still accepts real control after the
+        // rebuild: an On/Off round trip reaches the source as property
+        // writes for did "two".
+        c.cloud.lock().unwrap().property_writes.clear();
+        for on in [true, false] {
+            let request = Request::SetPower {
+                target: Target {
+                    device: "two".into(),
+                    function: Some("outlet:2".into()),
+                },
+                on,
             };
-            let light = function(&c.context, "group-1", &id);
-            let action = light
-                .begin_light_action(
-                    crate::device::LightTarget::brightness(Some(true), 70.0)
-                        .expect("valid test target"),
-                    false,
-                )
-                .unwrap();
-            action.accepted().await.unwrap();
-            let token = action.token();
-            assert!(light.light_action_current(token));
-
-            // Strip6 gains color temperature as the unresolved member leaves.
-            c.cloud.lock().unwrap().catalog_groups[0] =
-                group_record("record-1", "group-1", &["one", "other"], false);
-            c.upgrade_strip6();
-            until(|| {
-                let saved = store.devices().load_configuration().unwrap();
-                saved.root_version > root_before
-                    && saved
-                        .groups
-                        .iter()
-                        .any(|relation| relation.members == ["one", "other"])
-            })
-            .await;
-            assert!(
-                !light.light_action_current(token),
-                "the rebuild cancelled the active light action"
-            );
-            until(|| runtime_socket_live(port)).await;
-            assert_eq!(version(), root_before + 1);
-            let group_after_bounds = store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .device(&group)
-                .cloned()
-                .unwrap();
-            assert_eq!(
-                group_after_bounds.configuration_version,
-                group_before.configuration_version + 1
-            );
-            assert_eq!(group_after_bounds.unique_id, group_before.unique_id);
-            assert_eq!(group_after_bounds.endpoint, group_before.endpoint);
-            let root_settled = version();
-            let report = terminal_command(&mut terminal_input, &replies, "status group-1").await;
-            assert!(
-                report.contains(&format!("Configuration: root version {root_settled}.")),
-                "{report}"
-            );
-            assert!(
-                report.contains(&format!(
-                    "configuration version {}.",
-                    group_after_bounds.configuration_version
-                )),
-                "{report}"
-            );
-            assert!(
-                report.contains("Native group (virtual): members one, other."),
-                "{report}"
-            );
-            assert!(
-                report.contains("Effective temperature range: 2700–6500 K."),
-                "{report}"
-            );
-            assert!(!report.contains("Configuration apply failed:"), "{report}");
-            let committed_list = terminal_command(&mut terminal_input, &replies, "list").await;
-
-            // The unchanged outlet still accepts real control after the
-            // rebuild: an On/Off round trip reaches the source as property
-            // writes for did "two".
-            c.cloud.lock().unwrap().property_writes.clear();
-            assert_eq!(
-                terminal_command(&mut terminal_input, &replies, "on two outlet:2").await,
-                "two: command accepted\n"
-            );
+            assert!(matches!(
+                execute(&app, &request).await.unwrap(),
+                DeviceResult::Accepted(_)
+            ));
             until(|| {
                 c.cloud
                     .lock()
                     .unwrap()
                     .property_writes
                     .iter()
-                    .any(|(did, _, _, value, _)| did == "two" && *value)
+                    .any(|(did, _, _, value, _)| did == "two" && *value == on)
             })
             .await;
-            assert_eq!(
-                terminal_command(&mut terminal_input, &replies, "off two outlet:2").await,
-                "two: command accepted\n"
-            );
-            until(|| {
-                c.cloud
-                    .lock()
-                    .unwrap()
-                    .property_writes
-                    .iter()
-                    .any(|(did, _, _, value, _)| did == "two" && !*value)
+        }
+
+        // Ordinary state changes do not rebuild or touch the socket.
+        let starts = runner_starts.get();
+        light
+            .observe_light(crate::device::LightPatch {
+                power: Some(true),
+                ..Default::default()
             })
-            .await;
+            .unwrap();
+        c.context.changed.notify(usize::MAX);
+        async_io::Timer::after(Duration::from_millis(20)).await;
+        assert_eq!(runner_starts.get(), starts);
+        assert_eq!(version(), root_settled);
+        assert!(runtime_socket_live(port));
 
-            // Ordinary state changes do not rebuild or touch the socket.
-            let starts = runner_starts.get();
-            light
-                .observe_light(crate::device::LightPatch {
-                    power: Some(true),
-                    ..Default::default()
-                })
-                .unwrap();
-            c.context.changed.notify(usize::MAX);
-            async_io::Timer::after(Duration::from_millis(20)).await;
-            assert_eq!(runner_starts.get(), starts);
-            assert_eq!(version(), root_settled);
-            assert!(runtime_socket_live(port));
-
-            // A failed save keeps the whole committed configuration and only
-            // records the retryable failure.
-            let mut db = open_database(store.path());
-            db.batch_execute(
+        // A failed save keeps the whole committed configuration and only
+        // records the retryable failure.
+        let mut db = open_database(store.path());
+        db.batch_execute(
                 "CREATE TRIGGER fail_group BEFORE UPDATE OF settings_json ON home_configuration
                  WHEN json_extract(OLD.settings_json, '$.groups') != json_extract(NEW.settings_json, '$.groups')
                  BEGIN SELECT RAISE(ABORT, 'injected'); END;",
             )
             .unwrap();
-            let before_failure = runner_starts.get();
-            c.cloud.lock().unwrap().catalog_groups[0] =
-                group_record("record-1", "group-1", &["one", "other", "member-a"], false);
-            c.context.request_sync();
-            until(|| runner_starts.get() > before_failure).await;
-            until(|| runtime_socket_live(port)).await;
-            assert_eq!(version(), root_settled);
-            assert_eq!(
-                c.context.graph.borrow().rules["group-1"]
-                    .members
-                    .iter()
-                    .map(|member| member.device.id.as_str())
-                    .collect::<Vec<_>>(),
-                ["one", "other"]
-            );
-            let group_after_failure = store
-                .devices()
-                .load_configuration()
-                .unwrap()
-                .device(&group)
-                .cloned()
-                .unwrap();
-            assert_eq!(
-                group_after_failure.configuration_version,
-                group_after_bounds.configuration_version
-            );
-            assert_eq!(group_after_failure.unique_id, group_before.unique_id);
-            assert_eq!(group_after_failure.endpoint, group_before.endpoint);
-            let report = terminal_command(&mut terminal_input, &replies, "status group-1").await;
-            assert!(
-                report.contains(&format!(
-                    "Configuration: root version {root_settled}; pending application."
-                )),
-                "{report}"
-            );
-            assert!(report.contains("Configuration apply failed:"), "{report}");
-            assert!(
-                report.contains(&format!(
-                    "configuration version {}.",
-                    group_after_bounds.configuration_version
-                )),
-                "{report}"
-            );
-            assert!(
-                report.contains("Native group (virtual): members one, other."),
-                "{report}"
-            );
-            assert!(!report.contains("members member-a, one, other."), "{report}");
-            assert!(
-                report.contains("Effective temperature range: 2700–6500 K."),
-                "{report}"
-            );
-            let list = terminal_command(&mut terminal_input, &replies, "list").await;
-            assert_eq!(device_ids(&list), device_ids(&committed_list));
-            assert!(
-                list.contains("Native group (virtual): members one, other."),
-                "{list}"
-            );
-            Ok::<(), crate::RuntimeError>(())
-        };
-        future::or(runtime, assertions).await.unwrap();
-    }))
-    .unwrap();
+        let before_failure = runner_starts.get();
+        c.cloud.lock().unwrap().catalog_groups[0] =
+            group_record("record-1", "group-1", &["one", "other", "member-a"], false);
+        c.context.request_sync();
+        until(|| runner_starts.get() > before_failure).await;
+        until(|| runtime_socket_live(port)).await;
+        assert_eq!(version(), root_settled);
+        assert_eq!(
+            c.context.graph.borrow().rules["group-1"]
+                .members
+                .iter()
+                .map(|member| member.device.id.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "other"]
+        );
+        let group_after_failure = store
+            .devices()
+            .load_configuration()
+            .unwrap()
+            .device(&group)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            group_after_failure.configuration_version,
+            group_after_bounds.configuration_version
+        );
+        assert_eq!(group_after_failure.unique_id, group_before.unique_id);
+        assert_eq!(group_after_failure.endpoint, group_before.endpoint);
+        assert_group(&*show_device(&app, "group-1").await);
+        assert!(app.pending());
+        let failure = app.failure().unwrap();
+        assert!(failure.contains("commit bridge configuration"), "{failure}");
+        assert_eq!(device_ids(), committed_list);
+        Ok::<(), crate::RuntimeError>(())
+    };
+    future::or(runtime, assertions).await.unwrap();
 }
 
 #[test]
@@ -382,37 +327,34 @@ fn failed_source_wins_before_configured_startup_commits() {
         .await;
         let port = free_udp_port();
         let store = c.store.clone();
-        let identity = store.load_identity().unwrap();
         let report = crate::xiaomi::auth::AuthReport::for_test(
             crate::xiaomi::auth::AuthenticationState::NotSignedIn,
             None,
             crate::xiaomi::auth::CertificateUpdate::NotNeeded,
             0,
         );
-        let status = crate::terminal::AuthStatus::new(report, "/bin/migate".into(), "/data".into());
+        let management = crate::management::bridge::Management::new(
+            report,
+            store.path().parent().unwrap().into(),
+            port,
+        );
         let handle = crate::xiaomi::adapter::SourceHandle(c.context.clone());
         let before = store.devices().load_configuration().unwrap();
         let paired = Rc::new(Cell::new(false));
         let paired_flag = paired.clone();
-        let error = crate::app::run_xiaomi_bridge(
-            crate::app::BridgeOptions {
-                store: &store,
-                identity: &identity,
-                status: &status,
+        let error = management
+            .run_test_source(
+                &store,
                 port,
-            },
-            async move { Ok(handle) },
-            async { Err("source failed before startup".into()) },
-            &b""[..],
-            Vec::new(),
-            future::pending::<Result<(), crate::RuntimeError>>(),
-            move |_| {
-                paired_flag.set(true);
-                Ok(())
-            },
-        )
-        .await
-        .unwrap_err();
+                handle,
+                async { Err("source failed before startup".into()) },
+                move |_| {
+                    paired_flag.set(true);
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap_err();
         assert_eq!(error.to_string(), "source failed before startup");
         assert!(!paired.get(), "a failed source must not start pairing");
         let after = store.devices().load_configuration().unwrap();

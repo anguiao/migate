@@ -9,7 +9,6 @@ use url::Url;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
     None,
-    LongQr,
     QrVerification,
     Expired,
     WrongQrUid,
@@ -89,7 +88,6 @@ fn make_peers_for(store: &Store, failure: Failure, uid: &'static str) -> Peers {
             0 if failure == Failure::QrVerification => redirect("https://account.xiaomi.com/pass/notification?ticket=verify-secret"),
             0 => {
                 let body = match failure {
-                    Failure::LongQr => qr_body(60).replace("qr-secret", &"x".repeat(5000)),
                     // Allow the one-second request timeout to trigger another poll.
                     Failure::Expired => qr_body(2),
                     _ => qr_body(60),

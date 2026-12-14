@@ -8,20 +8,10 @@ use super::super::{
 use crate::{
     device::{CommandReceiver, DeviceKey, PhysicalDevice, PhysicalDeviceDescription},
     storage::{Store, tests::fixtures},
-    xiaomi::capability::NativeDescription,
     xiaomi::{
-        adapter::publication::SourceEntry, capability::tests::model_fixture::native_for,
-        cloud::CloudClient, discovery::Discovery,
+        capability::tests::model_fixture::native_for, cloud::CloudClient, discovery::Discovery,
     },
 };
-
-impl SourceEntry {
-    /// Build a source view for tests; group views come from the real
-    /// source install path, never from this helper.
-    pub(crate) fn for_test(native: NativeDescription, physical: PhysicalDevice) -> Self {
-        Self { native, physical }
-    }
-}
 
 pub(crate) struct AppSource {
     pub(crate) adapter: XiaomiAdapter,

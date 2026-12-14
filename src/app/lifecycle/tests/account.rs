@@ -1,22 +1,21 @@
 use super::{fabric::store_test_fabric, matter_address};
 use crate::{
-    app::{
-        App, BridgeOptions, BridgeTerminal,
-        lifecycle::account::BridgeAccount,
-        tests::support::{outlet, status},
-    },
+    app::{App, BridgeOptions, lifecycle::account::BridgeAccount, tests::support::outlet},
     configuration::Scope,
     device::{
         Availability, Command, CommandError, DeviceKey, DeviceRequest, PhysicalDeviceDescription,
         Power,
     },
+    management::{
+        Failure, Request, Response, Target,
+        bridge::{
+            AuthFailure, AuthOperation, AuthOutcome, Management, PairingFailure, Phase, Window,
+        },
+        device::DeviceResult,
+        local::{Client, ClientError, Listener},
+    },
     matter::{PairingEvent, tests::support::running_parts},
     storage::{InstanceLock, SOCKET_FILE_NAME, Store, XiaomiStore, tests::xiaomi_credentials},
-    terminal::{
-        auth::OnlineAuth,
-        bridge::Management,
-        management::{Client, Listener},
-    },
     xiaomi::{
         adapter::tests::app_source::AppSource,
         auth::tests::{controlled_login, wait_for_test_signal},
@@ -27,7 +26,7 @@ use async_io::{Async, Timer};
 use event_listener::Event;
 use futures_lite::{
     future::{self, block_on, poll_once},
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Cursor},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -44,10 +43,6 @@ const SECOND_UID: &str = "next-account";
 const OLD_OUTLET: &str = "test-outlet";
 const NEXT_OUTLET: &str = "next-outlet";
 const FABRIC_KEY: u16 = rs_matter::persist::FABRIC_KEYS_START + 1;
-const LOGIN_BUSY: &str = "The auth login command is in progress. Please retry shortly.\n";
-const SIGNED_OUT: &str = "Waiting for Xiaomi sign-in.\n";
-const LOGGED_OUT: &str = "Xiaomi credentials removed.\n";
-
 #[test]
 fn account_recovery_keeps_the_management_connection_and_uses_the_new_matter_window() {
     exercise_account_changes(false);
@@ -89,7 +84,6 @@ async fn account_changes(paired: bool) {
     let listener = Listener::bind(&instance).unwrap();
     let store = Store::open(directory.path()).unwrap();
     let identity = store.load_identity().unwrap();
-    let status = status(&store);
     let xiaomi = store.xiaomi();
     if paired {
         store_test_fabric(&store);
@@ -100,12 +94,15 @@ async fn account_changes(paired: bool) {
     let options = BridgeOptions {
         store: &store,
         identity: &identity,
-        status: &status,
         port,
     };
-    let management = Management::new(&status);
-    let account = BridgeAccount::new(xiaomi.clone(), &management).unwrap();
     let peers = controlled_login(&store, FIRST_UID);
+    let management = Management::new(
+        peers.auth.bridge_status().unwrap(),
+        directory.path().into(),
+        port,
+    );
+    let account = BridgeAccount::new(xiaomi.clone(), &management).unwrap();
     let scope_confirmed = Event::new();
     let finished = Event::new();
     let stopping = finished.listen();
@@ -134,7 +131,7 @@ async fn account_changes(paired: bool) {
             });
             let handle = source.handle.clone();
             let receiver = source.receivers.pop();
-            status.update_adapter(handle.diagnostics());
+            management.update_adapter(handle.diagnostics());
             starts.set(starts.get() + 1);
             *active.borrow_mut() = Some((handle.clone(), source.physical.clone(), late_read));
             let confirm = scope_confirmed.listen();
@@ -199,13 +196,11 @@ async fn account_changes(paired: bool) {
                 stopping.await;
                 Ok(())
             },
-            account.serve(
-                OnlineAuth::new(&peers.auth, Path::new("migate"), directory.path()),
-                BridgeTerminal {
-                    input: Cursor::new([]),
-                    output: Vec::new(),
-                    listener: Some(&listener),
-                },
+            listener.serve(
+                &management,
+                &peers.auth,
+                || account.credentials_changed(),
+                async || account.wait_for_logout().await,
             ),
         ),
         |event| {
@@ -217,9 +212,8 @@ async fn account_changes(paired: bool) {
     );
 
     let controller = async {
-        let mut terminal = Client::connect(directory.path()).await.unwrap().unwrap();
-        let waiting = (false, SIGNED_OUT.to_string());
-        assert_eq!(command(&mut terminal, &["pairing"]).await, waiting);
+        let mut terminal = Client::connect(directory.path()).await.unwrap();
+        assert_waiting(&mut terminal, Phase::WaitingForLogin).await;
         assert_eq!(starts.get(), 0);
 
         let old_endpoint = if paired {
@@ -233,10 +227,7 @@ async fn account_changes(paired: bool) {
                 .device(outlet().key())
                 .unwrap()
                 .endpoint;
-            assert_eq!(
-                command(&mut terminal, &["auth", "logout"]).await,
-                (true, LOGGED_OUT.into())
-            );
+            logout(&mut terminal).await;
             assert_eq!(shutdowns.get(), 1);
             UdpSocket::bind(matter_address(port))
                 .expect("Matter must release its port before acknowledging logout");
@@ -244,28 +235,24 @@ async fn account_changes(paired: bool) {
             account.credentials_changed();
             assert_pairing(&mut terminal, &opens, true, 2).await;
             assert_eq!(store.matter().get(FABRIC_KEY).unwrap(), fabric);
-            assert_eq!(
-                command(&mut terminal, &["auth", "logout"]).await,
-                (true, LOGGED_OUT.into())
-            );
+            logout(&mut terminal).await;
             assert_eq!(shutdowns.get(), 2);
             endpoint
         } else {
             let scanner = start_login(directory.path()).await;
             wait_for_test_signal(peers.token_started.clone()).await;
-            assert_eq!(
-                command(&mut terminal, &["auth", "logout"]).await,
-                (false, LOGIN_BUSY.into())
-            );
-            let (ok, report) = command(&mut terminal, &["status"]).await;
-            assert!(ok && report.starts_with(SIGNED_OUT), "{report}");
-            assert!(!report.contains("Scan this QR code"), "{report}");
+            assert!(matches!(
+                command(&mut terminal, Request::Logout).await,
+                Err(Failure::Auth(AuthFailure::Busy(AuthOperation::Login)))
+            ));
+            let report = status(&mut terminal).await;
+            assert_eq!(report.phase, Phase::WaitingForLogin);
+            assert_eq!(report.active_auth, Some(AuthOperation::Login));
             drop(scanner);
-            let (ok, report) = check_after_login(&mut terminal).await;
-            assert!(
-                !ok && report.contains("Xiaomi account: not signed in"),
-                "{report}"
-            );
+            assert!(matches!(
+                check_after_login(&mut terminal).await,
+                Err(Failure::Auth(AuthFailure::Incomplete(_)))
+            ));
             peers.token_release.send(()).unwrap();
             assert!(xiaomi.load().unwrap().is_none());
 
@@ -284,11 +271,12 @@ async fn account_changes(paired: bool) {
             let old_app = Rc::new(App::open(old_source.clone(), store.clone()));
             let old_device = old_device.unwrap();
             drop(scanner);
-            assert_eq!(
-                command(&mut terminal, &["auth", "check"]).await,
-                (false, LOGIN_BUSY.into())
-            );
+            assert!(matches!(
+                command(&mut terminal, Request::Check).await,
+                Err(Failure::Auth(AuthFailure::Busy(AuthOperation::Login)))
+            ));
             peers.certificate_release.send(()).unwrap();
+            wait_for_test_signal(peers.certificate_finished.clone()).await;
             while xiaomi
                 .current_snapshot()
                 .record
@@ -300,16 +288,17 @@ async fn account_changes(paired: bool) {
             {
                 Timer::after(Duration::from_millis(1)).await;
             }
-            let (ok, report) = check_after_login(&mut terminal).await;
-            assert!(ok, "{report}");
+            assert!(matches!(
+                check_after_login(&mut terminal).await.unwrap(),
+                Response::Auth(AuthOutcome::Report(_))
+            ));
 
             // A check and a committed same-account login both keep the live instance.
             xiaomi.stop_ha_refresh().unwrap();
-            let (ok, report) = command(&mut terminal, &["auth", "check"]).await;
-            assert!(
-                !ok && report.contains("Xiaomi authentication check failed"),
-                "{report}"
-            );
+            assert!(matches!(
+                command(&mut terminal, Request::Check).await,
+                Err(Failure::Auth(AuthFailure::Incomplete(_)))
+            ));
             assert!(matches!(
                 old_source.diagnostics().auth.ha,
                 crate::xiaomi::auth::AuthenticationState::SignInRequired(_)
@@ -323,12 +312,15 @@ async fn account_changes(paired: bool) {
             assert_pairing(&mut terminal, &opens, paired, 1).await;
             assert_eq!(starts.get(), 1);
 
-            let mut controlling = Client::connect(directory.path()).await.unwrap().unwrap();
+            let mut controlling = Client::connect(directory.path()).await.unwrap();
             old_device.set_availability(Availability::Available);
-            let mut sent_control = pin!(command(&mut controlling, &["on", OLD_OUTLET, "outlet:2"]));
+            let mut sent_control = pin!(command(&mut controlling, old_control()));
             assert!(
                 future::or(
-                    async { panic!("control ended early: {:?}", sent_control.as_mut().await) },
+                    async {
+                        let _ = sent_control.as_mut().await;
+                        panic!("control ended early")
+                    },
                     async { sent.recv().await.unwrap() }
                 )
                 .await
@@ -337,13 +329,12 @@ async fn account_changes(paired: bool) {
             let mut queued = pin!(old_function.execute(Command::Off));
             assert!(poll_once(queued.as_mut()).await.is_none());
 
-            let (ack, ()) = future::zip(
+            future::zip(
                 async {
-                    let ack = command(&mut terminal, &["auth", "logout"]).await;
+                    logout(&mut terminal).await;
                     assert_eq!(shutdowns.get(), 1);
                     UdpSocket::bind(matter_address(port))
                         .expect("Matter must release its port before acknowledging logout");
-                    ack
                 },
                 async {
                     while xiaomi.current_snapshot().record.is_some() {
@@ -368,23 +359,24 @@ async fn account_changes(paired: bool) {
                 },
             )
             .await;
-            assert_eq!(ack, (true, LOGGED_OUT.into()));
-            assert!(!sent_control.await.0);
+            assert!(matches!(sent_control.await, Err(Failure::Device(_))));
             assert!(sent.try_recv().is_err());
-            assert_eq!(command(&mut terminal, &["pairing", "open"]).await, waiting);
-            assert_eq!(
-                command(&mut terminal, &["on", OLD_OUTLET, "outlet:2"]).await,
-                waiting
-            );
-
-            let (ok, report) = command(&mut terminal, &["auth", "login"]).await;
-            assert!(ok, "{report}");
+            assert_waiting(&mut terminal, Phase::WaitingForLogin).await;
+            login(&mut terminal).await;
             assert_pairing(&mut terminal, &opens, paired, 2).await;
-            assert!(command(&mut terminal, &["status", OLD_OUTLET]).await.0);
-            assert_eq!(
-                command(&mut terminal, &["auth", "logout"]).await,
-                (true, LOGGED_OUT.into())
-            );
+            assert!(matches!(
+                command(
+                    &mut terminal,
+                    Request::Show {
+                        device: OLD_OUTLET.into(),
+                        verbose: false
+                    }
+                )
+                .await
+                .unwrap(),
+                Response::Device(DeviceResult::Show(_))
+            ));
+            logout(&mut terminal).await;
             assert_eq!(shutdowns.get(), 2);
 
             old_endpoint
@@ -392,34 +384,35 @@ async fn account_changes(paired: bool) {
 
         commit_login(&xiaomi, SECOND_UID, "next-access");
         account.credentials_changed();
-        let preparing = "Waiting for Xiaomi home confirmation.\n";
         loop {
-            let (ok, report) = command(&mut terminal, &["status"]).await;
-            assert!(ok && !report.contains(OLD_OUTLET), "{report}");
-            if report.starts_with(preparing) {
+            let report = status(&mut terminal).await;
+            assert!(report.counts.is_none());
+            if report.phase == Phase::WaitingForHome {
                 break;
             }
-            assert!(report.starts_with("Preparing Xiaomi devices."), "{report}");
+            assert_eq!(report.phase, Phase::PreparingDevices);
             future::yield_now().await;
         }
-        for words in [&["pairing"][..], &["on", OLD_OUTLET, "outlet:2"][..]] {
-            assert_eq!(
-                command(&mut terminal, words).await,
-                (false, preparing.into())
-            );
-        }
+        assert_waiting(&mut terminal, Phase::WaitingForHome).await;
         scope_confirmed.notify(usize::MAX);
         assert_pairing(&mut terminal, &opens, paired, 3).await;
-        let (ok, list) = command(&mut terminal, &["list"]).await;
-        assert!(
-            ok && list.contains(NEXT_OUTLET) && !list.contains(OLD_OUTLET),
-            "{list}"
-        );
-        assert!(
-            !command(&mut terminal, &["on", OLD_OUTLET, "outlet:2"])
-                .await
-                .0
-        );
+        let Response::Device(DeviceResult::List(list)) = command(
+            &mut terminal,
+            Request::List {
+                filter: Default::default(),
+                expand: false,
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!("expected device list")
+        };
+        assert!(list.devices.iter().any(|d| d.did == NEXT_OUTLET));
+        assert!(!list.devices.iter().any(|d| d.did == OLD_OUTLET));
+        assert!(matches!(
+            command(&mut terminal, old_control()).await,
+            Err(Failure::Device(_))
+        ));
         if !paired {
             let configuration = store.devices().load_configuration().unwrap();
             let new_endpoint = configuration
@@ -485,10 +478,62 @@ fn commit_login(store: &XiaomiStore, uid: &str, access_token: &str) {
         .unwrap();
 }
 
-async fn command(client: &mut Client, words: &[&str]) -> (bool, String) {
-    let mut output = Vec::new();
-    let success = client.execute(words, &mut output).await.unwrap();
-    (success, String::from_utf8(output).unwrap())
+async fn command(client: &mut Client, request: Request) -> Result<Response, Failure> {
+    match client
+        .execute(&request, async |challenge| {
+            assert_eq!(request, Request::Login);
+            assert!(!challenge.url.is_empty());
+            Ok(())
+        })
+        .await
+    {
+        Ok(response) => Ok(response),
+        Err(ClientError::Service(failure)) => Err(failure),
+        Err(error) => panic!("management connection failed: {error:?}"),
+    }
+}
+
+async fn status(client: &mut Client) -> Box<crate::management::bridge::Status> {
+    let Response::Status(report) = command(client, Request::Status { verbose: false })
+        .await
+        .unwrap()
+    else {
+        panic!("expected status")
+    };
+    report
+}
+
+fn old_control() -> Request {
+    Request::SetPower {
+        target: Target {
+            device: OLD_OUTLET.into(),
+            function: Some("outlet:2".into()),
+        },
+        on: true,
+    }
+}
+
+async fn assert_waiting(client: &mut Client, phase: Phase) {
+    assert!(
+        matches!(command(client,Request::OpenPairing).await,Err(Failure::Pairing(PairingFailure::Waiting(state))) if state==phase)
+    );
+    assert!(
+        matches!(command(client,old_control()).await,Err(Failure::Waiting(state)) if state==phase)
+    );
+}
+
+async fn logout(client: &mut Client) {
+    assert!(matches!(
+        command(client, Request::Logout).await.unwrap(),
+        Response::Auth(AuthOutcome::LoggedOut)
+    ));
+}
+
+async fn login(client: &mut Client) {
+    assert!(matches!(
+        command(client, Request::Login).await.unwrap(),
+        Response::Auth(AuthOutcome::Report(_))
+    ));
 }
 
 async fn start_login(directory: &Path) -> BufReader<Async<UnixStream>> {
@@ -499,33 +544,26 @@ async fn start_login(directory: &Path) -> BufReader<Async<UnixStream>> {
     );
     let mut line = String::new();
     stream.read_line(&mut line).await.unwrap();
-    assert_eq!(line, "migate/1\n");
+    assert_eq!(line, "migate/2\n");
     stream
         .get_mut()
-        .write_all(b"[\"auth\",\"login\"]\n")
+        .write_all(b"{\"operation\":\"login\"}\n")
         .await
         .unwrap();
-    loop {
-        line.clear();
-        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
-        let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
-        let text = frame["output"]
-            .as_str()
-            .expect("login ended before QR output");
-        if text.contains("Waiting for scan confirmation") {
-            assert!(
-                text.contains("Scan this QR code") && text.contains('█'),
-                "{text}"
-            );
-            return stream;
-        }
-    }
+    line.clear();
+    stream.read_line(&mut line).await.unwrap();
+    let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert!(frame["challenge"]["url"].is_string());
+    stream
 }
 
-async fn check_after_login(client: &mut Client) -> (bool, String) {
+async fn check_after_login(client: &mut Client) -> Result<Response, Failure> {
     loop {
-        let result = command(client, &["auth", "check"]).await;
-        if result.1 != LOGIN_BUSY {
+        let result = command(client, Request::Check).await;
+        if !matches!(
+            result,
+            Err(Failure::Auth(AuthFailure::Busy(AuthOperation::Login)))
+        ) {
             return result;
         }
         Timer::after(Duration::from_millis(1)).await;
@@ -539,28 +577,27 @@ async fn assert_pairing(
     starts: usize,
 ) {
     loop {
-        let (ok, current) = command(client, &["pairing"]).await;
-        if !ok {
-            assert!(
-                current.starts_with("Waiting for ")
-                    || current.starts_with("Preparing Xiaomi devices.")
-                    || current.starts_with("Matter is not ready"),
-                "{current}"
-            );
-            async_io::Timer::after(Duration::from_millis(10)).await;
-            continue;
-        }
-        let (ok, reopened) = command(client, &["pairing", "open"]).await;
-        assert!(ok, "{reopened}");
+        let current = match command(client, Request::Pairing).await {
+            Ok(Response::Pairing(pairing)) => pairing,
+            Err(Failure::Pairing(PairingFailure::Waiting(_))) => {
+                Timer::after(Duration::from_millis(10)).await;
+                continue;
+            }
+            _ => panic!("expected current Matter window"),
+        };
+        let Response::Pairing(reopened) = command(client, Request::OpenPairing).await.unwrap()
+        else {
+            panic!("expected Matter window")
+        };
         if paired {
-            assert_eq!(current, "MiGate is already paired.\n");
-            assert_eq!(reopened, current);
+            assert_eq!(current.window, Window::Paired);
+            assert_eq!(reopened.window, Window::Paired);
             assert!(opens.borrow().is_empty());
         } else {
             let opened = opens.borrow();
             assert_eq!(opened.len(), starts);
-            assert!(current.contains(&opened[starts - 1]), "{current}");
-            assert!(reopened.contains(&opened[starts - 1]), "{reopened}");
+            assert_eq!(current.qr_payload.unwrap(), opened[starts - 1]);
+            assert_eq!(reopened.qr_payload.unwrap(), opened[starts - 1]);
         }
         break;
     }
@@ -570,8 +607,7 @@ async fn assert_pairing(
 fn invalid_hub_key_requires_explicit_logout_before_same_session_login() {
     use crate::{
         storage::tests::XiaomiTestFixture,
-        terminal::AuthStatus,
-        xiaomi::auth::tests::login_peer::{Failure, make_peers, previous_record},
+        xiaomi::auth::tests::login_peer::{Failure as PeerFailure, make_peers, previous_record},
     };
 
     let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -585,46 +621,34 @@ fn invalid_hub_key_requires_explicit_logout_before_same_session_login() {
     record.hub.as_mut().unwrap().private_key_pem = "invalid".into();
     store.xiaomi().fixture_replace(&record).unwrap();
 
-    let peers = make_peers(&store, Failure::None);
-    let status = AuthStatus::new(
+    let peers = make_peers(&store, PeerFailure::None);
+    let management = Management::new(
         peers.auth.bridge_status().unwrap(),
-        "migate".into(),
         directory.path().into(),
+        0,
     );
-    let management = Management::new(&status);
     let account = BridgeAccount::new(store.xiaomi(), &management).unwrap();
-    let sessions = account.serve(
-        OnlineAuth::new(&peers.auth, Path::new("migate"), directory.path()),
-        BridgeTerminal {
-            input: Cursor::new([]),
-            output: Vec::new(),
-            listener: Some(&listener),
-        },
+    let sessions = listener.serve(
+        &management,
+        &peers.auth,
+        || account.credentials_changed(),
+        async || account.wait_for_logout().await,
     );
     let client = async {
-        let mut terminal = Client::connect(directory.path()).await.unwrap().unwrap();
-        for (words, success) in [
-            (&["status"][..], true),
-            (&["pairing"][..], false),
-            (&["auth", "check"][..], false),
-            (&["auth", "login"][..], false),
-        ] {
-            let (ok, text) = command(&mut terminal, words).await;
-            assert_eq!(ok, success);
-            assert!(
-                text.contains("corrupt") && text.contains("auth logout"),
-                "{text}"
-            );
+        let mut terminal = Client::connect(directory.path()).await.unwrap();
+        assert_eq!(status(&mut terminal).await.phase, Phase::CorruptCredentials);
+        assert_waiting(&mut terminal, Phase::CorruptCredentials).await;
+        for request in [Request::Check, Request::Login] {
+            assert!(matches!(
+                command(&mut terminal, request).await,
+                Err(Failure::Auth(AuthFailure::CorruptCredentials))
+            ));
         }
         assert_eq!(peers.request_count(), 0);
         assert_eq!(store.xiaomi().load().unwrap(), Some(record));
-        assert_eq!(
-            command(&mut terminal, &["auth", "logout"]).await,
-            (true, LOGGED_OUT.into())
-        );
+        logout(&mut terminal).await;
         assert!(store.xiaomi().load().unwrap().is_none());
-        let (ok, text) = command(&mut terminal, &["auth", "login"]).await;
-        assert!(ok, "{text}");
+        login(&mut terminal).await;
         assert!(store.xiaomi().load().unwrap().is_some());
         assert_eq!(store.load_identity().unwrap(), identity);
         assert_eq!(store.matter().get(FABRIC_KEY).unwrap().unwrap(), fabric);

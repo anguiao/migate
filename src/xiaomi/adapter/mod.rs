@@ -33,8 +33,7 @@ pub use model::{AdapterError, AdapterStatus, TopologyReady};
 pub(crate) use model::{
     ChannelCommands, CommandProperty, CommandStatus, CommandStep, CommandTarget, DeviceStatus,
     DiagnosticObservation, FunctionStatus, GatewayStatus, LanProtocol, LanState, LanStatus,
-    ObservedPropertyStatus, PathKind, PendingDevice, PropertyRole, RecoveryStatus, RoutingStatus,
-    SharedFeedbackStatus, StepReceipt,
+    PathKind, PropertyRole, RecoveryStatus, SharedFeedbackStatus, StepReceipt,
 };
 pub use publication::SourceHandle;
 pub(crate) use routing::PathPriority;

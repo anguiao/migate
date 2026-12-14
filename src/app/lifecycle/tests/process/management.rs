@@ -1,4 +1,12 @@
 use super::{Stream, TestProcess, process_support::TIMEOUT};
+use crate::{
+    app::catalog::State,
+    management::{
+        Failure, Request, Response, Target,
+        bridge::{Pairing, PairingFailure, Phase, Window},
+        device::{DeviceError, DeviceResult},
+    },
+};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -6,36 +14,83 @@ use std::{
     path::Path,
 };
 
-struct Session(BufReader<UnixStream>);
+pub(super) struct Session(BufReader<UnixStream>);
+
+pub(super) fn power(on: bool) -> Request {
+    Request::SetPower {
+        target: Target {
+            device: "test-outlet".into(),
+            function: Some("outlet:2".into()),
+        },
+        on,
+    }
+}
 
 impl Session {
-    fn connect(directory: &Path) -> Self {
+    pub(super) fn connect(directory: &Path) -> Self {
         let stream = UnixStream::connect(directory.join("migate.sock")).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
         let mut reader = BufReader::new(stream);
         let mut greeting = String::new();
         reader.read_line(&mut greeting).unwrap();
-        assert_eq!(greeting, "migate/1\n");
+        assert_eq!(greeting, "migate/2\n");
         Self(reader)
     }
 
-    fn send(&mut self, words: &[&str]) {
+    fn send(&mut self, request: Request) {
         let writer = self.0.get_mut();
-        serde_json::to_writer(&mut *writer, words).unwrap();
+        serde_json::to_writer(&mut *writer, &request).unwrap();
         writer.write_all(b"\n").unwrap();
     }
 
-    fn result(&mut self) -> (bool, String) {
-        let mut output = String::new();
-        loop {
-            let mut line = String::new();
-            self.0.read_line(&mut line).unwrap();
-            let event: serde_json::Value = serde_json::from_str(&line).unwrap();
-            if let Some(success) = event["done"].as_bool() {
-                return (success, output);
-            }
-            output.push_str(event["output"].as_str().unwrap());
+    fn result(&mut self) -> Result<Response, Failure> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Frame {
+            Success(Response),
+            Failure(Failure),
         }
+        let mut line = String::new();
+        self.0.read_line(&mut line).unwrap();
+        match serde_json::from_str(&line).unwrap() {
+            Frame::Success(value) => Ok(value),
+            Frame::Failure(error) => Err(error),
+        }
+    }
+
+    pub(super) fn request(&mut self, request: Request) -> Response {
+        self.send(request);
+        self.result().unwrap()
+    }
+
+    pub(super) fn assert_power(&mut self, expected: Option<bool>) {
+        let Response::Device(DeviceResult::Show(details)) = self.request(Request::Show {
+            device: "test-outlet".into(),
+            verbose: false,
+        }) else {
+            panic!("expected outlet")
+        };
+        assert_eq!(details.device.functions[0].state, State::Power(expected));
+    }
+
+    pub(super) fn turn_on(&mut self) {
+        assert!(matches!(
+            self.request(power(true)),
+            Response::Device(DeviceResult::Accepted(_))
+        ));
+    }
+
+    fn pairing(&mut self, request: Request) -> Pairing {
+        let Response::Pairing(pairing) = self.request(request) else {
+            panic!("expected pairing status")
+        };
+        assert!(matches!(
+            pairing.window,
+            Window::Basic {
+                remaining_seconds: 1..=900
+            }
+        ));
+        pairing
     }
 }
 
@@ -45,63 +100,42 @@ fn management_query_and_accepted_control_have_independent_lifetimes() {
     let mut bridge = TestProcess::start_gated(directory.path(), 0, false);
     let mut first = Session::connect(directory.path());
     let mut second = Session::connect(directory.path());
-    first.send(&["on", "test-outlet", "outlet:2"]);
-    let (ok, error) = first.result();
-    assert!(!ok);
-    assert!(error.contains("initializing"), "{error}");
+    first.send(power(true));
+    assert!(matches!(
+        first.result(),
+        Err(Failure::Device(DeviceError::Control { .. }))
+    ));
 
     let hold = directory.path().join("source-hold-command");
     fs::write(&hold, b"hold").unwrap();
     fs::write(directory.path().join("source-ready"), b"ready").unwrap();
     bridge.wait_for_output(Stream::Stderr, "Fake source initial read: off");
-    first.send(&["on", "test-outlet", "outlet:2"]);
+    first.send(power(true));
     bridge.wait_for_output(Stream::Stderr, "Fake source control received: true");
 
-    second.send(&["status", "test-outlet"]);
-    let (ok, status) = second.result();
-    assert!(ok);
-    assert!(status.contains("outlet:2 (主电源): off"), "{status}");
-    second.send(&["off", "test-outlet", "outlet:2"]);
+    second.assert_power(Some(false));
+    second.send(power(false));
     drop(second);
 
-    // An incomplete frame does not constitute a submitted command.
     let mut incomplete = Session::connect(directory.path());
-    incomplete
-        .0
-        .get_mut()
-        .write_all(br#"["on","test-outlet","outlet:2"]"#)
-        .unwrap();
+    serde_json::to_writer(incomplete.0.get_mut(), &power(true)).unwrap();
     drop(incomplete);
     fs::remove_file(&hold).unwrap();
-    assert_eq!(
+    assert!(matches!(
         first.result(),
-        (true, "test-outlet: command accepted\n".into())
-    );
-    bridge.wait_for_output(Stream::Stderr, "terminal test-outlet off: accepted");
-
-    // A reconnect only establishes a new session, with no responses from the old one.
-    let mut second = Session::connect(directory.path());
-    second.send(&["status", "test-outlet"]);
-    let (ok, status) = second.result();
-    assert!(ok);
-    assert!(status.contains("outlet:2 (主电源): off"), "{status}");
-    assert!(!status.contains("command accepted"), "{status}");
-    second.send(&["map-type", "test-outlet", "outlet:2", "unknown"]);
-    assert_eq!(
-        second.result(),
-        (false, "Unknown mapping type; use switch or light.\n".into())
-    );
+        Ok(Response::Device(DeviceResult::Accepted(_)))
+    ));
+    bridge.wait_for_output(Stream::Stderr, "Fake source control applied: false");
+    Session::connect(directory.path()).assert_power(Some(false));
     let (_, log) = bridge.interrupt();
-    assert_eq!(
-        log.matches("Fake source control received: true").count(),
-        1,
-        "{log}"
-    );
-    assert_eq!(
-        log.matches("Fake source control received: false").count(),
-        1,
-        "{log}"
-    );
+    for value in [true, false] {
+        assert_eq!(
+            log.matches(&format!("Fake source control received: {value}"))
+                .count(),
+            1,
+            "{log}"
+        );
+    }
 }
 
 #[test]
@@ -109,47 +143,31 @@ fn pairing_on_the_same_management_socket_uses_the_current_matter_window() {
     let directory = tempfile::tempdir().unwrap();
     let mut bridge = TestProcess::start_gated(directory.path(), 0, false);
     let mut session = Session::connect(directory.path());
-    for command in [&["pairing"][..], &["pairing", "open"][..]] {
+    for command in [Request::Pairing, Request::OpenPairing] {
         session.send(command);
-        assert_eq!(
+        assert!(matches!(
             session.result(),
-            (false, "Waiting for initial Xiaomi device reads.\n".into())
-        );
+            Err(Failure::Pairing(PairingFailure::Waiting(
+                Phase::InitialReads
+            )))
+        ));
     }
 
     fs::write(directory.path().join("source-ready"), b"ready").unwrap();
     for run in 1..=2 {
-        bridge.wait_for_output_matching(
-            Stream::Stdout,
-            "a newly opened Matter window",
-            TIMEOUT,
-            |output| output.matches("open for 15 minutes.").count() == run,
-        );
-        let (output, _) = bridge.output();
-        let current_code = output
-            .lines()
-            .rfind(|line| line.starts_with("Manual pairing code: "))
-            .unwrap();
-        let current_payload = output
-            .lines()
-            .rfind(|line| line.starts_with("MT:"))
-            .unwrap();
-        for command in [&["pairing"][..], &["pairing", "open"][..]] {
-            session.send(command);
-            let (ok, pairing) = session.result();
-            assert!(ok, "{pairing}");
-            assert!(pairing.contains(current_code), "{pairing}");
-            assert!(pairing.contains(current_payload), "{pairing}");
-            assert!(pairing.contains("remaining."), "{pairing}");
+        bridge.wait_for_advertisement(run);
+        let current = session.pairing(Request::Pairing);
+        let reopened = session.pairing(Request::OpenPairing);
+        let payload = current.qr_payload.unwrap();
+        let code = current.manual_code.unwrap();
+        assert_eq!(payload, reopened.qr_payload.unwrap());
+        assert_eq!(code, reopened.manual_code.unwrap());
+        let (stdout, stderr) = bridge.output();
+        for output in [stdout, stderr] {
+            assert!(!output.contains(&payload));
+            assert!(!output.contains(&code));
         }
         if run == 1 {
-            bridge.send("pairing\npairing open\n");
-            bridge.wait_for_output_matching(
-                Stream::Stdout,
-                "both pairing replies",
-                TIMEOUT,
-                |output| output.matches(current_payload).count() == 3,
-            );
             fs::write(directory.path().join("source-remove"), b"remove").unwrap();
         }
     }

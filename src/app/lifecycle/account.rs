@@ -1,24 +1,20 @@
-use super::{BridgeOptions, BridgeTerminal, run_source_bridge};
+use super::{BridgeOptions, run_source_bridge};
 use crate::{
     RuntimeError,
-    config::AuthCommand,
+    management::bridge::Management,
     matter::{Advertisement, PairingEvent},
     storage::{StorageError, XiaomiStore},
-    terminal::{auth::OnlineAuth, bridge::Management, management},
     xiaomi::adapter::SourceHandle,
 };
 use event_listener::Event;
-use futures_lite::{
-    future,
-    io::{AsyncBufRead, AsyncWrite},
-};
+use futures_lite::future;
 use std::{cell::RefCell, future::Future, pin::pin};
 
-/// The live source belongs to the saved account while terminal sessions belong
+/// The live source belongs to the saved account while management sessions belong
 /// to the process. Authentication commits notify this handoff synchronously.
 pub(super) struct BridgeAccount<'a> {
     store: XiaomiStore,
-    management: &'a Management<'a>,
+    management: &'a Management,
     active: RefCell<Option<SourceHandle>>,
     changed: Event,
 }
@@ -26,7 +22,7 @@ pub(super) struct BridgeAccount<'a> {
 impl<'a> BridgeAccount<'a> {
     pub(super) fn new(
         store: XiaomiStore,
-        management: &'a Management<'a>,
+        management: &'a Management,
     ) -> Result<Self, StorageError> {
         let account = Self {
             store,
@@ -34,7 +30,7 @@ impl<'a> BridgeAccount<'a> {
             active: RefCell::new(None),
             changed: Event::new(),
         };
-        if management.credential_problem().is_none() {
+        if !management.credentials_corrupt() {
             account.store.snapshot()?;
             account.credentials_changed();
         }
@@ -66,7 +62,7 @@ impl<'a> BridgeAccount<'a> {
     async fn wait_for_login(&self) {
         loop {
             let changed = self.changed.listen();
-            if self.management.credential_problem().is_none() && self.signed_in() {
+            if !self.management.credentials_corrupt() && self.signed_in() {
                 return;
             }
             changed.await;
@@ -75,7 +71,7 @@ impl<'a> BridgeAccount<'a> {
 
     /// Return only after the old Matter runner, advertisement and source have
     /// been dropped. New device requests are revoked at the commit itself.
-    async fn wait_for_logout(&self) {
+    pub(super) async fn wait_for_logout(&self) {
         loop {
             let changed = self.changed.listen();
             if self.active.borrow().is_none() {
@@ -83,43 +79,6 @@ impl<'a> BridgeAccount<'a> {
             }
             changed.await;
         }
-    }
-
-    pub(super) async fn serve(
-        &self,
-        online: OnlineAuth<'_>,
-        terminal: BridgeTerminal<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
-    ) -> Result<(), RuntimeError> {
-        management::serve(
-            terminal.input,
-            terminal.output,
-            terminal.listener,
-            async |words, session, output| {
-                if let Some(command) = AuthCommand::from_words(words) {
-                    if command != AuthCommand::Logout
-                        && let Some(reason) = self.management.credential_problem()
-                    {
-                        output.write(session, format!("{reason}\n")).await?;
-                        return Ok(false);
-                    }
-                    return online
-                        .execute(
-                            command,
-                            session,
-                            output,
-                            || self.credentials_changed(),
-                            async || {
-                                self.credentials_changed();
-                                self.wait_for_logout().await;
-                                Ok(())
-                            },
-                        )
-                        .await;
-                }
-                self.management.execute(words, session, output).await
-            },
-        )
-        .await
     }
 
     pub(super) async fn run<Ready, Network>(

@@ -1,7 +1,7 @@
 use super::super::{ConfigurationRetry, run_lifecycle, serve_instance};
 use super::{
-    Advertisement, AppSource, BridgeOptions, Management, Rc, StartupGate, Store, WaitingDeadline,
-    block_on, future, outlet, status,
+    Advertisement, AppSource, BridgeOptions, Rc, StartupGate, Store, WaitingDeadline, block_on,
+    future, outlet, status,
 };
 use crate::storage::tests::database::open_database;
 use diesel::connection::SimpleConnection;
@@ -43,11 +43,10 @@ fn a_configuration_apply_failure_retries_the_same_pending_change() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
         let identity = store.load_identity().unwrap();
-        let status = status(&store);
+        let management = status(&store);
         let source = AppSource::new(&store, Some(outlet()));
         source.confirm_all();
         let app = Rc::new(crate::app::App::open(source.handle.clone(), store.clone()));
-        let management = Management::new(&status);
         let waiting = event_listener::Event::new();
         let gate_entered = waiting.listen();
         let gate = StartupGate::until(WaitingDeadline(waiting));
@@ -84,7 +83,6 @@ fn a_configuration_apply_failure_retries_the_same_pending_change() {
             BridgeOptions {
                 store: &store,
                 identity: &identity,
-                status: &status,
                 port: 0,
             },
             async { Ok((app.clone(), gate)) },
@@ -197,7 +195,7 @@ fn stop_error_and_rebuild_propagate_the_original_matter_callback_failure() {
             bridge.write_test_blob(42).unwrap_err();
             match exit {
                 Exit::Stop => stop.send(Ok(())).unwrap(),
-                Exit::Error => stop.send(Err("terminal stopped".into())).unwrap(),
+                Exit::Error => stop.send(Err("management stopped".into())).unwrap(),
                 Exit::Rebuild => {
                     source.describe(
                         crate::device::PhysicalDeviceDescription::new(

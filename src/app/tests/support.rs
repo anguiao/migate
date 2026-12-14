@@ -1,7 +1,7 @@
 use crate::{
     device::{DeviceKey, FunctionDescription, FunctionKind, PhysicalDeviceDescription},
+    management::bridge::Management,
     storage::Store,
-    terminal::AuthStatus,
     xiaomi::{auth::AuthService, cloud::CloudClient},
 };
 
@@ -42,18 +42,25 @@ pub(in crate::app) fn outlet() -> PhysicalDeviceDescription {
     .unwrap()
 }
 
-pub(in crate::app) fn status(store: &Store) -> AuthStatus {
-    AuthStatus::new(
+pub(in crate::app) fn status(store: &Store) -> Management {
+    Management::new(
         AuthService::new(store.xiaomi(), CloudClient::new().unwrap())
             .unwrap()
             .local_status()
             .unwrap(),
-        "/bin/migate".into(),
-        "/data".into(),
+        store.path().parent().unwrap().to_owned(),
+        0,
     )
 }
 
 impl crate::app::EffectiveConfiguration {
+    pub(crate) fn devices(&self) -> Vec<crate::device::PhysicalDevice> {
+        self.entries
+            .iter()
+            .map(|entry| entry.physical.clone())
+            .collect()
+    }
+
     pub(crate) fn published_device(
         &self,
         key: &DeviceKey,

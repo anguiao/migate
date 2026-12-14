@@ -11,10 +11,8 @@ mod settings;
 mod shutdown;
 mod startup;
 
-pub use lifecycle::{
-    BridgeTerminal, run_managed_xiaomi_bridge, run_xiaomi_bridge, run_xiaomi_bridge_with_terminal,
-};
-pub use shutdown::shutdown_signal;
+pub use lifecycle::run_bridge;
+use shutdown::shutdown_signal;
 
 use sensor_binding::activate_temperature_bindings;
 
@@ -23,10 +21,9 @@ use crate::{
         self, CommittedConfiguration, DerivedConfiguration, Plan, PlanInput, Scope, SplitDevice,
         Withdrawal,
     },
-    device::{DeviceKey, Function, FunctionKey, PhysicalDevice},
+    device::{DeviceKey, Function, FunctionKey},
     matter,
     storage::{Identity, StorageError, Store},
-    terminal::AuthStatus,
     xiaomi::adapter::publication::{PreparedSources, SourceEntry, SourceHandle},
 };
 use std::{
@@ -36,11 +33,10 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-pub struct BridgeOptions<'a> {
-    pub store: &'a Store,
-    pub identity: &'a Identity,
-    pub status: &'a AuthStatus,
-    pub port: u16,
+struct BridgeOptions<'a> {
+    store: &'a Store,
+    identity: &'a Identity,
+    port: u16,
 }
 
 /// One committed configuration with its derived graph and serving devices.
@@ -54,15 +50,6 @@ pub(crate) struct ConfigurationAccess {
     pub(crate) descriptions: BTreeSet<DeviceKey>,
     pub(crate) groups: BTreeSet<String>,
     pub(crate) configurable_devices: BTreeSet<DeviceKey>,
-}
-
-impl EffectiveConfiguration {
-    pub(crate) fn devices(&self) -> Vec<PhysicalDevice> {
-        self.entries
-            .iter()
-            .map(|entry| entry.physical.clone())
-            .collect()
-    }
 }
 
 /// A complete, not yet committed plan together with its owned activation
@@ -170,7 +157,7 @@ impl App {
         }
     }
 
-    /// Record a non-fatal prepare/save failure for the terminal; the committed
+    /// Record a non-fatal prepare/save failure for management; the committed
     /// configuration and runner stay untouched.
     pub(crate) fn fail(&self, reason: String) {
         *self.failure.borrow_mut() = Some(reason);

@@ -7,7 +7,6 @@ mod device;
 pub mod management;
 pub mod matter;
 pub mod storage;
-pub mod terminal;
 pub mod xiaomi;
 
 pub type RuntimeError = Box<dyn std::error::Error>;

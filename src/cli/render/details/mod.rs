@@ -213,7 +213,7 @@ impl Report<'_> {
             self.identity(id)
         }
         if let Some(rec) = &d.recognition {
-            self.field("Category", &rec.category);
+            self.field("Category", rec.category());
             for patch in &rec.patches {
                 self.field(
                     "Patch",
@@ -223,7 +223,7 @@ impl Report<'_> {
             for problem in &rec.diagnostics {
                 self.field(
                     "Recognition",
-                    format!("{} · {}", problem.target, problem.reason),
+                    format!("{} · {}", problem.target(), problem.reason()),
                 )
             }
         }
@@ -343,7 +343,7 @@ impl Report<'_> {
         if let Some(rec) = &d.recognition {
             self.field(
                 "  Role",
-                if rec.core.contains(&f.id) {
+                if rec.core().contains(&f.id) {
                     "Core"
                 } else {
                     "Additional"

@@ -1,3 +1,4 @@
+use super::super::model::PendingDevice;
 use super::*;
 use crate::xiaomi::capability::PropertyBinding;
 

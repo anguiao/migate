@@ -4,6 +4,7 @@ mod advertisement;
 #[cfg(target_os = "linux")]
 mod avahi;
 mod management;
+use management::Session;
 
 // This helper file is shared by the two test crates.
 #[path = "../../../../../tests/support/process.rs"]
@@ -30,14 +31,12 @@ impl TestProcess {
         }
         let mut process = Self::spawn(&mut helper_command(directory, port, initial));
 
-        // The source and terminal must make progress while Matter is gated.
+        // The source and management socket must make progress while Matter is gated.
         let ready = "Fake source awaiting initial read";
         process.wait_for_output_matching(Stream::Stderr, ready, STARTUP_TIMEOUT, |stderr| {
             stderr.contains(ready)
         });
-        process.send("status\n");
-        process.wait_for_output(Stream::Stdout, "test-outlet (Test Outlet): initializing\n");
-        process.wait_for_output(Stream::Stdout, "  outlet:2 (主电源): unknown");
+        Session::connect(directory).assert_power(None);
         let (_, stderr) = process.output();
         assert!(!stderr.contains(MATTER_LISTENING), "{stderr}");
         assert!(process.child.try_wait().unwrap().is_none(), "{stderr}");
@@ -124,10 +123,6 @@ fn runtime_rebuild_keeps_the_restored_operational_registration() {
     assert_resolves(&name, OPERATIONAL_SERVICE, port);
 
     process.close_input();
-    process.wait_for_output(
-        Stream::Stderr,
-        "Terminal input ended; bridge is still running",
-    );
     fs::write(directory.path().join("source-remove"), b"remove").unwrap();
     let (rebuilt_port, logs) = process.wait_for_advertisement(2);
     assert_eq!(rebuilt_port, port);
@@ -199,28 +194,14 @@ fn shared_runtime_eof_interrupt_and_restart_keep_identity_without_persisting_pow
     let mut identity = None;
     for close_input in [false, true] {
         let mut process = TestProcess::bridge(directory.path(), false);
-        process.send("status\non test-outlet outlet:2\nstatus\n");
+        let mut session = Session::connect(directory.path());
+        session.assert_power(Some(false));
         if close_input {
             process.close_input();
         }
-        process.wait_for_output(Stream::Stdout, "test-outlet: command accepted\n");
-        if close_input {
-            process.wait_for_output(
-                Stream::Stderr,
-                "Terminal input ended; bridge is still running",
-            );
-        }
-        process.wait_for_output(Stream::Stdout, "outlet:2 (主电源): on");
-        let (output, errors) = process.interrupt();
-        assert!(
-            output
-                .contains("Add MiGate in the Home app. The pairing window is open for 15 minutes."),
-            "{output}"
-        );
-        assert!(output.contains("Manual pairing code: "), "{output}");
-        let (before, after) = output.split_once("test-outlet: command accepted").unwrap();
-        assert!(before.contains("outlet:2 (主电源): off"), "{output}");
-        assert!(after.contains("outlet:2 (主电源): on"), "{output}");
+        session.turn_on();
+        session.assert_power(Some(true));
+        let (_, errors) = process.interrupt();
         assert!(errors.contains("Fake source stopped"), "{errors}");
         assert!(errors.contains(directory.path().to_str().unwrap()));
         let reopened = crate::storage::Store::open(directory.path()).unwrap();
@@ -251,9 +232,8 @@ fn shared_runtime_recovers_corrupt_matter_settings_and_keeps_identity() {
         .matter()
         .put(rs_matter::persist::BASIC_INFO_KEY, &[0xff, 0x11])
         .unwrap();
-    let mut process = TestProcess::bridge(directory.path(), false);
-    process.send("on test-outlet outlet:2\n");
-    process.wait_for_output(Stream::Stdout, "test-outlet: command accepted\n");
+    let process = TestProcess::bridge(directory.path(), false);
+    Session::connect(directory.path()).turn_on();
     let (_, stderr) = process.interrupt();
     assert!(stderr.contains("Fake source stopped"), "{stderr}");
     assert_eq!(store.load_identity().unwrap(), identity);
@@ -283,6 +263,7 @@ fn helper_command(directory: &Path, port: u16, initial: bool) -> Command {
             "--test-threads=1",
         ])
         .env("MIGATE_TEST_HELPER_DIRECTORY", directory)
+        .env("MIGATE_DATA_DIR", directory)
         .env(
             "MIGATE_TEST_INITIAL_POWER",
             if initial { "on" } else { "off" },
@@ -301,14 +282,13 @@ fn bridge_helper_child() -> Result<(), String> {
         .stack_size(16 * 1024 * 1024)
         .spawn(move || {
             use crate::{
-                app::{
-                    BridgeOptions, BridgeTerminal, run_xiaomi_bridge_with_terminal, shutdown_signal,
-                },
+                app::{BridgeOptions, lifecycle::run_source_bridge, shutdown_signal},
                 device::{Availability, DeviceRequest},
-                terminal::{self, AuthStatus, management::Listener},
+                management::{bridge::Management, local::Listener},
+                matter::Advertisement,
                 xiaomi::{auth::AuthService, cloud::CloudClient},
             };
-            use futures_lite::{future, io::BufReader};
+            use futures_lite::future;
             env_logger::Builder::new()
                 .filter_level(log::LevelFilter::Info)
                 .target(env_logger::Target::Stderr)
@@ -321,11 +301,7 @@ fn bridge_helper_child() -> Result<(), String> {
             let store = crate::storage::Store::open(&directory).unwrap();
             let identity = store.load_identity().unwrap();
             log::info!("Data directory: {}", directory.display());
-            let report = AuthService::new(store.xiaomi(), CloudClient::new().unwrap())
-                .unwrap()
-                .local_status()
-                .unwrap();
-            let status = AuthStatus::new(report, "/bin/migate".into(), directory.clone());
+            let auth = AuthService::new(store.xiaomi(), CloudClient::new().unwrap()).unwrap();
             let mut source = AppSource::new(&store, Some(outlet()));
             let handle = source.handle.clone();
             let source_device = source.physical.as_ref().unwrap().clone();
@@ -367,6 +343,7 @@ fn bridge_helper_child() -> Result<(), String> {
                             async_io::Timer::after(Duration::from_millis(10)).await;
                         }
                         source_device.functions()[0].observe(request.target);
+                        log::info!("Fake source control applied: {}", request.target);
                         request.accept()?;
                     }
                     future::pending().await
@@ -397,30 +374,20 @@ fn bridge_helper_child() -> Result<(), String> {
                 shutdown_signal().await?;
                 Ok(())
             };
-            let (executable, data_dir) = status.invocation_paths();
-            future::block_on(run_xiaomi_bridge_with_terminal(
+            let management = Management::new(auth.bridge_status().unwrap(), directory, port);
+            let sessions = listener.serve(&management, &auth, || {}, async || {});
+            future::block_on(run_source_bridge(
                 BridgeOptions {
                     store: &store,
                     identity: &identity,
-                    status: &status,
                     port,
                 },
                 async { Ok(handle) },
                 source,
-                BridgeTerminal {
-                    input: BufReader::new(blocking::Unblock::new(std::io::stdin())),
-                    output: blocking::Unblock::new(std::io::stdout()),
-                    listener: Some(&listener),
-                },
-                interrupt,
-                |event| {
-                    terminal::pairing::write_event(
-                        std::io::stdout().lock(),
-                        event,
-                        executable,
-                        data_dir,
-                    )
-                },
+                &management,
+                &mut Advertisement::new(port),
+                future::or(interrupt, sessions),
+                |_| Ok(()),
             ))
             .map_err(|error| format!("isolated bridge failed: {error}"))
         })
