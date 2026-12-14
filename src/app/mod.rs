@@ -4,6 +4,7 @@
 //! and the one-time activation resources between planning and installation. It
 //! never exposes configuration submission or source slots to read-only views.
 
+pub mod catalog;
 mod lifecycle;
 mod sensor_binding;
 mod settings;

@@ -71,7 +71,57 @@ impl DeviceSlot {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct CatalogMetadata {
+    pub names: BTreeMap<String, Option<String>>,
+    pub groups: BTreeMap<String, String>,
+    pub splits: Vec<crate::configuration::SplitDevice>,
+}
+
 impl SourceHandle {
+    /// Current directory identifiers may have changed since the last successful plan.
+    pub(crate) fn catalog_metadata(
+        &self,
+        configuration: &CommittedConfiguration,
+    ) -> CatalogMetadata {
+        let directory = self.0.directory.borrow();
+        if directory.scope != configuration.scope {
+            return CatalogMetadata::default();
+        }
+        let mut metadata = CatalogMetadata {
+            splits: directory.split_devices().to_vec(),
+            ..Default::default()
+        };
+        for (did, slot) in &directory.devices {
+            if slot.work.as_ref().is_some_and(|work| work.life.is_closed()) {
+                continue;
+            }
+            let name = slot.catalog_name.clone().or_else(|| {
+                slot.latest_description
+                    .as_ref()
+                    .and_then(|source| source.raw.name.clone())
+            });
+            metadata.names.insert(did.clone(), name);
+        }
+        for (did, problem) in directory.planning_problems() {
+            if !directory.devices.contains_key(did) {
+                metadata
+                    .names
+                    .insert(did.clone(), problem.committed_name.clone());
+            }
+        }
+        for group in directory.confirmed_groups() {
+            if Some(&group.scope) == directory.scope.as_ref() {
+                let did = group.membership.group_did;
+                if let Some(name) = group.name {
+                    metadata.names.insert(did.clone(), Some(name));
+                }
+                metadata.groups.insert(did, group.record_did);
+            }
+        }
+        metadata
+    }
+
     pub(crate) fn configuration(&self) -> Rc<CommittedConfiguration> {
         self.0.configuration.borrow().clone()
     }
