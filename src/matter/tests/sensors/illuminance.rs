@@ -207,15 +207,10 @@ fn an_unrepresentable_illuminance_range_preserves_native_values_without_spurious
                 version
             );
             assert!(context.changes.borrow().is_empty());
-            assert_eq!(
-                device.functions()[0]
-                    .snapshot()
-                    .measurement()
-                    .unwrap()
-                    .value,
-                Some(lux)
-            );
-            assert!(measurement_mapping_issue(&device.functions()[0]).is_some());
+            let function = &device.functions()[0];
+            let snapshot = function.snapshot();
+            assert_eq!(snapshot.measurement().unwrap().value, Some(lux));
+            assert!(measurement_mapping_issue(function.description().kind, &snapshot).is_some());
         }
     });
 }

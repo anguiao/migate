@@ -5,7 +5,7 @@ mod state;
 
 use super::{App, ConfigurationAccess, EffectiveConfiguration};
 use crate::{
-    device::{Availability, Capability, FunctionKind, RelayMode},
+    device::{Availability, Capability, FunctionKey, FunctionKind, FunctionSnapshot, RelayMode},
     xiaomi::{adapter::AdapterStatus, capability::SourceDiagnostic},
 };
 pub use selection::{Alias, Candidate, Operation, SelectionError};
@@ -81,7 +81,13 @@ pub struct DeviceList {
     pub counts: Counts,
 }
 
+pub(crate) struct FunctionObservation {
+    pub snapshot: FunctionSnapshot,
+    pub mapping_issue: Option<&'static str>,
+}
+
 pub(crate) struct Catalog {
+    pub(crate) observations: BTreeMap<FunctionKey, FunctionObservation>,
     pub(crate) current: Rc<EffectiveConfiguration>,
     pub(crate) diagnostics: AdapterStatus,
     pub(crate) access: ConfigurationAccess,
@@ -92,6 +98,15 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     pub(crate) fn new(app: &App) -> Self {
+        Self::capture(app, false)
+    }
+
+    pub(crate) fn for_details(app: &App) -> Self {
+        Self::capture(app, true)
+    }
+
+    fn capture(app: &App, retain_observations: bool) -> Self {
+        let mut observations = BTreeMap::new();
         let current = app.current();
         let access = app.configuration_access(&current);
         let diagnostics = app.diagnostics();
@@ -212,6 +227,7 @@ impl Catalog {
             }
             for f in physical.functions() {
                 let description = f.description();
+                let snapshot = f.snapshot();
                 let key = f.function_key();
                 let mut name = description.label.clone();
                 let hidden = if description.kind == FunctionKind::Relay {
@@ -227,8 +243,7 @@ impl Catalog {
                         None
                     } else {
                         Some(
-                            match f
-                                .snapshot()
+                            match snapshot
                                 .relay_mode()
                                 .or_else(|| channel.and_then(|c| c.mode))
                             {
@@ -249,10 +264,22 @@ impl Catalog {
                         )
                     })
                 };
-                if let Some(reason) = crate::matter::measurement_mapping_issue(f) {
+                let mapping_issue =
+                    crate::matter::measurement_mapping_issue(description.kind, &snapshot);
+                if let Some(reason) = mapping_issue {
                     d.issue(Issue::Mapping(reason.into()));
                 }
-                let (kind, state) = state::capture(f, d.status == Status::Unavailable);
+                let (kind, state) =
+                    state::capture(description, &snapshot, d.status == Status::Unavailable);
+                if retain_observations {
+                    observations.insert(
+                        key.clone(),
+                        FunctionObservation {
+                            snapshot,
+                            mapping_issue,
+                        },
+                    );
+                }
                 d.functions.push(FunctionInfo {
                     id: key.id.clone(),
                     name,
@@ -282,6 +309,7 @@ impl Catalog {
             names.entry(d.name.clone()).or_default().push(d.did.clone());
         }
         Self {
+            observations,
             current,
             diagnostics,
             access,

@@ -1,5 +1,6 @@
 use crate::device::{
-    AirConditionerMode, Function, FunctionState, LightMode, TemperatureSourceState,
+    AirConditionerMode, FunctionDescription, FunctionSnapshot, FunctionState, LightMode,
+    TemperatureSourceState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -42,10 +43,12 @@ pub enum State {
     },
 }
 
-pub(super) fn capture(function: &Function, unavailable: bool) -> (&'static str, State) {
+pub(super) fn capture(
+    description: &FunctionDescription,
+    snapshot: &FunctionSnapshot,
+    unavailable: bool,
+) -> (&'static str, State) {
     use FunctionState::*;
-    let description = function.description();
-    let snapshot = function.snapshot();
     let temperature_stale = !matches!(
         snapshot.temperature_source(),
         Some(TemperatureSourceState::Available(_))
@@ -59,7 +62,7 @@ pub(super) fn capture(function: &Function, unavailable: bool) -> (&'static str, 
         value,
         last_known: value.is_some() && unavailable,
     };
-    match snapshot.state {
+    match &snapshot.state {
         Outlet { power } => ("outlet", State::Power(power.value())),
         Relay { power, .. } => ("relay", State::Power(power.value())),
         Light { power, lighting } => (

@@ -167,7 +167,7 @@ fn ambient_temperature_reads_versions_and_reports_only_protocol_value_changes() 
             assert_ne!(next, version);
             version = next;
             assert_eq!(
-                crate::matter::measurement_mapping_issue(ac),
+                crate::matter::measurement_mapping_issue(ac.description().kind, &ac.snapshot()),
                 (value == 400.0).then_some("native ambient temperature cannot be represented")
             );
             assert_eq!(sensor.snapshot().measurement().unwrap().value, Some(value));

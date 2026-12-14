@@ -215,8 +215,9 @@ fn co2_projection_uses_the_target_float_bounds_without_changing_native_values() 
                 ),
                 version
             );
-            assert_eq!(co2.snapshot().measurement().unwrap().value, Some(value));
-            assert!(measurement_mapping_issue(co2).is_some());
+            let snapshot = co2.snapshot();
+            assert_eq!(snapshot.measurement().unwrap().value, Some(value));
+            assert!(measurement_mapping_issue(co2.description().kind, &snapshot).is_some());
         }
     });
 }

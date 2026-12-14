@@ -133,7 +133,25 @@ fn measurements_and_shared_battery_keep_independent_timestamps() {
         .unwrap();
     physical.observe_battery(55.0, Some(104), 105).unwrap();
 
-    let details = show(&app, "sensor");
+    let catalog = Catalog::for_details(&app);
+    let (device, _) = catalog.lookup("sensor").unwrap();
+    physical
+        .function("temperature:3:1001")
+        .unwrap()
+        .observe_measurement(23.0, Some(106), 107)
+        .unwrap();
+    let details = Details::capture(&catalog, device);
+    assert!(matches!(
+        details.device.functions[0].state,
+        crate::app::catalog::State::Measurement {
+            value: Some(21.5),
+            ..
+        }
+    ));
+    assert!(matches!(
+        show(&app, "sensor").functions[0].state,
+        FunctionState::Temperature { measurement } if measurement.value == Some(23.0)
+    ));
     let FunctionState::Temperature {
         measurement: temperature,
     } = details.functions[0].state

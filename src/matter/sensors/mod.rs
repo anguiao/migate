@@ -10,7 +10,7 @@ mod battery;
 pub(super) use battery::BatteryHandler;
 
 use crate::{
-    device::{AmbientTemperature, Function, MeasurementRange},
+    device::{AmbientTemperature, Function, FunctionKind, FunctionSnapshot, MeasurementRange},
     matter::units,
 };
 use rs_matter::{
@@ -35,13 +35,13 @@ pub(super) type HumidityHandler = MeasurementHandler<u16>;
 pub(super) type IlluminanceHandler = MeasurementHandler<u16>;
 pub(super) type Co2Handler = MeasurementHandler<f32>;
 
-pub(crate) fn measurement_mapping_issue(function: &Function) -> Option<&'static str> {
-    let snapshot = function.snapshot();
-    if matches!(
-        function.description().kind,
-        crate::device::FunctionKind::Heater { .. }
-    ) && let Some(crate::device::TemperatureSourceState::Available(reading)) =
-        snapshot.temperature_source()
+pub(crate) fn measurement_mapping_issue(
+    kind: FunctionKind,
+    snapshot: &FunctionSnapshot,
+) -> Option<&'static str> {
+    if matches!(kind, FunctionKind::Heater { .. })
+        && let Some(crate::device::TemperatureSourceState::Available(reading)) =
+            snapshot.temperature_source()
     {
         return units::temperature_matter_value(
             reading
@@ -61,20 +61,20 @@ pub(crate) fn measurement_mapping_issue(function: &Function) -> Option<&'static 
         .then_some("native ambient temperature cannot be represented");
     }
     let value = snapshot.measurement()?.value;
-    let (range_supported, value_supported) = match function.description().kind {
-        crate::device::FunctionKind::Temperature(range) => (
+    let (range_supported, value_supported) = match kind {
+        FunctionKind::Temperature(range) => (
             units::temperature_matter_bounds(range).is_some(),
             value.is_none_or(|value| units::temperature_matter_value(value).is_some()),
         ),
-        crate::device::FunctionKind::Humidity(range) => (
+        FunctionKind::Humidity(range) => (
             units::humidity_matter_bounds(range).is_some(),
             value.is_none_or(|value| units::humidity_matter_value(value).is_some()),
         ),
-        crate::device::FunctionKind::Illuminance(range) => (
+        FunctionKind::Illuminance(range) => (
             units::illuminance_matter_bounds(range).is_some(),
             value.is_none_or(|value| units::illuminance_matter_value(value).is_some()),
         ),
-        crate::device::FunctionKind::CarbonDioxide(range) => (
+        FunctionKind::CarbonDioxide(range) => (
             units::co2_matter_bounds(range).is_some(),
             value.is_none_or(|value| units::co2_matter_value(value).is_some()),
         ),

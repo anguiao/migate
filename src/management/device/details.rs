@@ -302,7 +302,8 @@ impl FunctionDetails {
     ) -> Self {
         let key = f.function_key();
         let config = &catalog.current.configuration;
-        let snapshot = f.snapshot();
+        let observation = &catalog.observations[key];
+        let snapshot = &observation.snapshot;
         // A retained function may outlive its authority during a directory change.
         let binding = config.sensor_bindings.get(key);
         let ambient =
@@ -327,9 +328,10 @@ impl FunctionDetails {
                     last_reading: if matches!(ambient, Some(AmbientTemperature::Available(_))) {
                         None
                     } else {
-                        e.physical
-                            .function(&k.id)
-                            .and_then(|s| s.snapshot().measurement())
+                        catalog
+                            .observations
+                            .get(k)
+                            .and_then(|s| s.snapshot.measurement())
                     },
                     communication: catalog
                         .diagnostics
@@ -401,7 +403,7 @@ impl FunctionDetails {
         Self {
             id: key.id.clone(),
             endpoint,
-            state: snapshot.state,
+            state: snapshot.state.clone(),
             temperature_source,
             ambient,
             source,
@@ -416,7 +418,7 @@ impl FunctionDetails {
                 .flat_map(|m| m.arguments())
                 .map(|a| a.property)
                 .collect(),
-            mapping_issue: crate::matter::measurement_mapping_issue(f).map(str::to_owned),
+            mapping_issue: observation.mapping_issue.map(str::to_owned),
             pending,
             constraints_ready,
             constraints,

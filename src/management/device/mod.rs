@@ -62,7 +62,10 @@ pub(crate) async fn execute(app: &App, request: &Request) -> Result<DeviceResult
     if app.is_stopped() {
         return Err(DeviceError::Stopped);
     }
-    let catalog = Catalog::new(app);
+    let catalog = match request {
+        Request::Show { .. } => Catalog::for_details(app),
+        _ => Catalog::new(app),
+    };
     let select = |t: &Target, op| catalog.select(&t.device, t.function.as_deref(), op);
     let (target, setting, change, pending) = match request {
         Request::List { filter, .. } => {

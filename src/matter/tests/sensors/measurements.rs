@@ -38,11 +38,9 @@ fn an_unsupported_measurement_range_has_a_stable_version_and_no_value_reports() 
                 read_bytes(&handler, &ctx).await.unwrap_err().code(),
                 ErrorCode::ConstraintError
             );
-            assert_eq!(
-                function.snapshot().measurement().unwrap().value,
-                Some(value)
-            );
-            assert!(measurement_mapping_issue(function).is_some());
+            let snapshot = function.snapshot();
+            assert_eq!(snapshot.measurement().unwrap().value, Some(value));
+            assert!(measurement_mapping_issue(function.description().kind, &snapshot).is_some());
         }
     });
 }
