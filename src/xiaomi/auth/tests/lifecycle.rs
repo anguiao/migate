@@ -63,6 +63,10 @@ fn corrupt_credentials_block_login_and_check_but_logout_does_not_load() {
         ));
         assert!(matches!(block_on(auth.check()), Err(AuthError::Storage(_))));
         assert!(matches!(auth.local_status(), Err(AuthError::Storage(_))));
+        assert!(matches!(
+            auth.bridge_status(),
+            Ok(BridgeAuth::CorruptCredentials)
+        ));
         assert!(requests.try_recv().is_err());
         auth.logout().unwrap();
         assert!(store.xiaomi().load().unwrap().is_none());
@@ -138,4 +142,15 @@ fn dropping_pending_check_keeps_prior_refresh_and_certificate() {
     assert_eq!(saved.ha.authorization.tokens.access_token, "fresh");
     assert_eq!(saved.ha.authorization.tokens.refresh_token, "rotated");
     assert_eq!(saved.hub.as_ref().unwrap().certificate_pem, old_certificate);
+}
+
+#[test]
+fn bridge_status_propagates_database_read_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    open_database(store.path())
+        .batch_execute("DROP TABLE xiaomi_hub")
+        .unwrap();
+    let (auth, _) = service(&store, vec![]);
+    assert!(matches!(auth.bridge_status(), Err(AuthError::Storage(_))));
 }

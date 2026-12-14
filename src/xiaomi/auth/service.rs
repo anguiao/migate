@@ -5,13 +5,26 @@ use super::{
 use crate::{
     storage::{HubIdentity, StorageError, XiaomiRecord, XiaomiStore},
     xiaomi::{
-        certificate::{CertificateValidity, ClientIdentity, validate_certificate},
+        certificate::{
+            CertificateError, CertificateValidity, ClientIdentity, validate_certificate,
+        },
         cloud::{CloudClient, CloudError},
         mijia::MijiaClient,
     },
 };
 use std::error::Error as StdError;
 use time::OffsetDateTime;
+
+pub enum BridgeAuth {
+    Report(Box<AuthReport>),
+    CorruptCredentials,
+}
+
+impl From<AuthReport> for BridgeAuth {
+    fn from(report: AuthReport) -> Self {
+        Self::Report(Box::new(report))
+    }
+}
 
 pub struct AuthService {
     pub(super) store: XiaomiStore,
@@ -39,6 +52,21 @@ impl AuthService {
     pub(crate) fn logout(&self) -> Result<(), AuthError> {
         self.store.logout()?;
         Ok(())
+    }
+
+    pub fn bridge_status(&self) -> Result<BridgeAuth, AuthError> {
+        match self.local_status() {
+            Ok(report) => Ok(report.into()),
+            Err(AuthError::Storage(error))
+                if error.is_invalid_xiaomi_credentials()
+                    || error
+                        .source()
+                        .is_some_and(|source| source.is::<CertificateError>()) =>
+            {
+                Ok(BridgeAuth::CorruptCredentials)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn local_status(&self) -> Result<AuthReport, AuthError> {

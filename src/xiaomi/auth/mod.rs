@@ -19,7 +19,7 @@ pub use report::{
     AccountIdentity, AuthError, AuthReport, AuthenticationState, CertificateUpdate, FailureReason,
     LoginFailure,
 };
-pub use service::AuthService;
+pub use service::{AuthService, BridgeAuth};
 
 #[cfg(test)]
 pub(crate) mod tests;

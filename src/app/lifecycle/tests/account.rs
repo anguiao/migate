@@ -565,3 +565,70 @@ async fn assert_pairing(
         break;
     }
 }
+
+#[test]
+fn invalid_hub_key_requires_explicit_logout_before_same_session_login() {
+    use crate::{
+        storage::tests::XiaomiTestFixture,
+        terminal::AuthStatus,
+        xiaomi::auth::tests::login_peer::{Failure, make_peers, previous_record},
+    };
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let instance = InstanceLock::acquire(directory.path()).unwrap();
+    let listener = Listener::bind(&instance).unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let identity = store.load_identity().unwrap();
+    store_test_fabric(&store);
+    let fabric = store.matter().get(FABRIC_KEY).unwrap().unwrap();
+    let mut record = previous_record();
+    record.hub.as_mut().unwrap().private_key_pem = "invalid".into();
+    store.xiaomi().fixture_replace(&record).unwrap();
+
+    let peers = make_peers(&store, Failure::None);
+    let status = AuthStatus::new(
+        peers.auth.bridge_status().unwrap(),
+        "migate".into(),
+        directory.path().into(),
+    );
+    let management = Management::new(&status);
+    let account = BridgeAccount::new(store.xiaomi(), &management).unwrap();
+    let sessions = account.serve(
+        OnlineAuth::new(&peers.auth, Path::new("migate"), directory.path()),
+        BridgeTerminal {
+            input: Cursor::new([]),
+            output: Vec::new(),
+            listener: Some(&listener),
+        },
+    );
+    let client = async {
+        let mut terminal = Client::connect(directory.path()).await.unwrap().unwrap();
+        for (words, success) in [
+            (&["status"][..], true),
+            (&["pairing"][..], false),
+            (&["auth", "check"][..], false),
+            (&["auth", "login"][..], false),
+        ] {
+            let (ok, text) = command(&mut terminal, words).await;
+            assert_eq!(ok, success);
+            assert!(
+                text.contains("corrupt") && text.contains("auth logout"),
+                "{text}"
+            );
+        }
+        assert_eq!(peers.request_count(), 0);
+        assert_eq!(store.xiaomi().load().unwrap(), Some(record));
+        assert_eq!(
+            command(&mut terminal, &["auth", "logout"]).await,
+            (true, LOGGED_OUT.into())
+        );
+        assert!(store.xiaomi().load().unwrap().is_none());
+        let (ok, text) = command(&mut terminal, &["auth", "login"]).await;
+        assert!(ok, "{text}");
+        assert!(store.xiaomi().load().unwrap().is_some());
+        assert_eq!(store.load_identity().unwrap(), identity);
+        assert_eq!(store.matter().get(FABRIC_KEY).unwrap().unwrap(), fabric);
+        Ok(())
+    };
+    block_on(future::or(client, sessions)).unwrap();
+}

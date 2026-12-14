@@ -6,7 +6,7 @@ pub(super) use format::{format_command, path, property_diagnostics, property_lab
 
 use crate::xiaomi::{
     adapter::{AdapterStatus, GatewayStatus},
-    auth::AuthReport,
+    auth::{AuthReport, BridgeAuth},
 };
 use std::{
     cell::RefCell,
@@ -20,17 +20,20 @@ struct AdapterLogState {
     catalog_problem: Option<String>,
 }
 
+pub(crate) const CORRUPT_CREDENTIALS: &str =
+    "Local Xiaomi credentials are corrupt. Run auth logout before signing in again.";
+
 pub struct AuthStatus {
-    report: RefCell<AuthReport>,
+    report: RefCell<BridgeAuth>,
     executable: PathBuf,
     data_dir: PathBuf,
     last_adapter: RefCell<Option<AdapterLogState>>,
 }
 
 impl AuthStatus {
-    pub fn new(report: AuthReport, executable: PathBuf, data_dir: PathBuf) -> Self {
+    pub fn new(report: impl Into<BridgeAuth>, executable: PathBuf, data_dir: PathBuf) -> Self {
         Self {
-            report: RefCell::new(report),
+            report: RefCell::new(report.into()),
             executable,
             data_dir,
             last_adapter: RefCell::new(None),
@@ -38,7 +41,11 @@ impl AuthStatus {
     }
 
     pub fn replace(&self, report: AuthReport) -> bool {
-        let mut current = self.report.borrow_mut();
+        let mut state = self.report.borrow_mut();
+        let BridgeAuth::Report(current) = &mut *state else {
+            *state = report.into();
+            return true;
+        };
         let changed = current.account != report.account
             || current.recovery_stop != report.recovery_stop
             || current.mijia != report.mijia
@@ -46,12 +53,21 @@ impl AuthStatus {
             || current.certificate != report.certificate
             || current.certificate_update != report.certificate_update
             || current.login_failure != report.login_failure;
-        *current = report;
+        **current = report;
         changed
     }
 
+    pub(crate) fn credentials_corrupt(&self) -> bool {
+        matches!(*self.report.borrow(), BridgeAuth::CorruptCredentials)
+    }
+
     pub fn render(&self, now: i64) -> String {
-        format_report(&self.report.borrow(), now, &self.executable, &self.data_dir)
+        match &*self.report.borrow() {
+            BridgeAuth::Report(report) => {
+                format_report(report, now, &self.executable, &self.data_dir)
+            }
+            BridgeAuth::CorruptCredentials => "Device connections and Matter are paused.".into(),
+        }
     }
 
     pub(crate) fn invocation_paths(&self) -> (&Path, &Path) {
@@ -120,9 +136,13 @@ impl AuthStatus {
     }
 
     pub fn log(&self, now: i64) {
-        let report = self.report.borrow();
+        let state = self.report.borrow();
+        let BridgeAuth::Report(report) = &*state else {
+            log::error!("{CORRUPT_CREDENTIALS}");
+            return;
+        };
         for (level, line) in auth_report_lines(
-            &report,
+            report,
             report.certificate.map(|validity| validity.status(now)),
             &self.executable,
             &self.data_dir,

@@ -28,14 +28,16 @@ impl<'a> BridgeAccount<'a> {
         store: XiaomiStore,
         management: &'a Management<'a>,
     ) -> Result<Self, StorageError> {
-        store.snapshot()?;
         let account = Self {
             store,
             management,
             active: RefCell::new(None),
             changed: Event::new(),
         };
-        account.credentials_changed();
+        if management.credential_problem().is_none() {
+            account.store.snapshot()?;
+            account.credentials_changed();
+        }
         Ok(account)
     }
 
@@ -64,7 +66,7 @@ impl<'a> BridgeAccount<'a> {
     async fn wait_for_login(&self) {
         loop {
             let changed = self.changed.listen();
-            if self.signed_in() {
+            if self.management.credential_problem().is_none() && self.signed_in() {
                 return;
             }
             changed.await;
@@ -94,6 +96,12 @@ impl<'a> BridgeAccount<'a> {
             terminal.listener,
             async |words, session, output| {
                 if let Some(command) = AuthCommand::from_words(words) {
+                    if command != AuthCommand::Logout
+                        && let Some(reason) = self.management.credential_problem()
+                    {
+                        output.write(session, format!("{reason}\n")).await?;
+                        return Ok(false);
+                    }
                     return online
                         .execute(
                             command,

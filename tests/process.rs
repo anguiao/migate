@@ -352,3 +352,48 @@ fn production_without_credentials_keeps_its_management_sessions_available() {
     assert!(!stderr.contains("Matter UDP listening"), "{stderr}");
     assert!(!directory.path().join("migate.sock").exists());
 }
+
+#[test]
+fn bridge_retains_corrupt_credentials_until_online_logout() {
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let store = migate::storage::Store::open(directory.path()).unwrap();
+    let identity = store.load_identity().unwrap();
+    store.matter().put(7, b"paired").unwrap();
+    open_database(store.path())
+        .batch_execute("INSERT INTO xiaomi_account (id, uid, region) VALUES (1, 'uid', 'us')")
+        .unwrap();
+    drop(store);
+
+    let cli = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_migate"));
+        command.arg("--data-dir").arg(directory.path()).args(args);
+        command
+    };
+    let mut bridge = TestProcess::spawn(&mut cli(&[]));
+    bridge.send("status\n");
+    bridge.wait_for_output(Stream::Stdout, "auth logout");
+    for command in ["check", "login"] {
+        let result = cli(&["auth", command]).output().unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8(result.stdout)
+                .unwrap()
+                .contains("auth logout")
+        );
+    }
+    let (_, stderr) = bridge.stop("-TERM");
+    assert!(!stderr.contains("Gateway: discovering hub"));
+    assert!(!stderr.contains("Matter UDP listening"));
+    let store = migate::storage::Store::open(directory.path()).unwrap();
+    assert!(store.xiaomi().load().is_err());
+    drop(store);
+
+    let mut bridge = TestProcess::spawn(&mut cli(&[]));
+    bridge.send("status\nauth logout\nstatus\n");
+    bridge.wait_for_output(Stream::Stdout, "Waiting for Xiaomi sign-in.");
+    bridge.stop("-TERM");
+    let store = migate::storage::Store::open(directory.path()).unwrap();
+    assert!(store.xiaomi().load().unwrap().is_none());
+    assert_eq!(store.load_identity().unwrap(), identity);
+    assert_eq!(store.matter().get(7).unwrap().unwrap(), b"paired");
+}

@@ -129,7 +129,7 @@ impl XiaomiRecord {
 }
 
 /// Process-local identities for asynchronous operations using saved credentials.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct CredentialSnapshot {
     pub(crate) record: Option<XiaomiRecord>,
     pub(crate) login_generation: u64,
@@ -189,9 +189,7 @@ impl XiaomiStore {
             let record = self.load()?;
             *self.store.xiaomi_state().borrow_mut() = Some(CredentialSnapshot {
                 record,
-                login_generation: 0,
-                mijia_generation: 0,
-                ha_generation: 0,
+                ..Default::default()
             });
         }
         Ok(self.current_snapshot())
@@ -441,9 +439,12 @@ impl XiaomiStore {
                 self.store
                     .database_error("delete Xiaomi credentials", error)
             })?;
-        if let Some(state) = self.store.xiaomi_state().borrow_mut().as_mut() {
-            state.replace_login(None);
-        }
+        // A corrupt record may have prevented snapshot initialization.
+        self.store
+            .xiaomi_state()
+            .borrow_mut()
+            .get_or_insert_default()
+            .replace_login(None);
         Ok(())
     }
 
@@ -726,6 +727,13 @@ impl fmt::Display for InvalidCredentials {
     }
 }
 impl StdError for InvalidCredentials {}
+
+impl StorageError {
+    pub(crate) fn is_invalid_xiaomi_credentials(&self) -> bool {
+        self.source()
+            .is_some_and(|source| source.is::<InvalidCredentials>())
+    }
+}
 
 enum LoadError {
     Database(QueryError),

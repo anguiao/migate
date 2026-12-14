@@ -224,7 +224,7 @@ fn run_bridge(executable: &Path, data_dir: &Path, matter_port: u16) -> Result<()
     let (store, identity) = open_store(data_dir)?;
     let cloud = CloudClient::new()?;
     let auth = AuthService::new(store.xiaomi(), cloud.clone())?;
-    let report = auth.local_status()?;
+    let report = auth.bridge_status()?;
     let status = AuthStatus::new(report, executable.to_owned(), data_dir.to_owned());
     status.log(terminal::current_time());
     future::block_on(async {

@@ -7,6 +7,7 @@ use crate::{
         current_time,
         management::{self, Listener, Output, Session},
         pairing::write_status,
+        status::CORRUPT_CREDENTIALS,
     },
 };
 use futures_lite::io::{AsyncBufRead, AsyncWrite};
@@ -32,10 +33,21 @@ pub(crate) struct Management<'a> {
 
 impl<'a> Management<'a> {
     pub(crate) fn new(status: &'a AuthStatus) -> Self {
+        let phase = if status.credentials_corrupt() {
+            CORRUPT_CREDENTIALS
+        } else {
+            PREPARING_DEVICES
+        };
         Self {
-            state: RefCell::new(BridgeState::Preparing(PREPARING_DEVICES)),
+            state: RefCell::new(BridgeState::Preparing(phase)),
             status,
         }
+    }
+
+    pub(crate) fn credential_problem(&self) -> Option<&'static str> {
+        self.status
+            .credentials_corrupt()
+            .then_some(CORRUPT_CREDENTIALS)
     }
 
     pub(crate) fn wait_for_login(&self) {
