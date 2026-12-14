@@ -232,15 +232,10 @@ async fn configure(app: &App, did: &str, sensor: Option<&str>, expected: Change)
     );
 }
 async fn ac(app: &App, did: &str) -> FunctionDetails {
-    let DeviceResult::Show(details) = execute(
-        app,
-        &Request::Show {
-            device: did.into(),
-            verbose: true,
-        },
-    )
-    .await
-    .unwrap() else {
+    let DeviceResult::Show(details) = execute(app, &Request::Show { device: did.into() })
+        .await
+        .unwrap()
+    else {
         panic!()
     };
     details

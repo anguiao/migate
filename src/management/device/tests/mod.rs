@@ -16,7 +16,6 @@ fn show(app: &App, device: &str) -> Box<Details> {
         app,
         &Request::Show {
             device: device.into(),
-            verbose: true,
         },
     ))
     .unwrap();
@@ -82,7 +81,6 @@ fn binding_retains_last_reading_until_access_is_revoked() {
                 kind: Some("temperature".into()),
                 ..Default::default()
             },
-            expand: true,
         },
     ))
     .unwrap();
@@ -150,7 +148,6 @@ fn split_alias_and_ambiguous_panel_do_not_change_relay_mapping() {
         &app,
         &Request::Show {
             device: "left".into(),
-            verbose: true,
         },
     ))
     .unwrap();
@@ -219,7 +216,6 @@ fn split_alias_and_ambiguous_panel_do_not_change_relay_mapping() {
             &app,
             &Request::Show {
                 device: "panel".into(),
-                verbose: true
             }
         )),
         Err(DeviceError::Selection(SelectionError::UnknownDevice(_)))

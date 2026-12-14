@@ -56,7 +56,7 @@ fn challenge_is_private_and_only_uncommitted_login_is_cancelled() {
                     async {
                         wait_for_test_signal(started).await;
                         let Response::Status(status) = other
-                            .execute(&Request::Status { verbose: true }, async |_| panic!())
+                            .execute(&Request::Status, async |_| panic!())
                             .await
                             .unwrap()
                         else {
@@ -79,7 +79,7 @@ fn challenge_is_private_and_only_uncommitted_login_is_cancelled() {
                 }
                 loop {
                     let Response::Status(status) = other
-                        .execute(&Request::Status { verbose: false }, async |_| panic!())
+                        .execute(&Request::Status, async |_| panic!())
                         .await
                         .unwrap()
                     else {
@@ -99,7 +99,6 @@ fn challenge_is_private_and_only_uncommitted_login_is_cancelled() {
                         .execute(
                             &Request::Show {
                                 device: "abc".into(),
-                                verbose: false
                             },
                             async |_| panic!()
                         )
@@ -159,7 +158,7 @@ fn logout_waits_for_retirement_then_the_same_client_can_login() {
                 async {
                     loop {
                         let Response::Status(status) = observer
-                            .execute(&Request::Status { verbose: false }, async |_| panic!())
+                            .execute(&Request::Status, async |_| panic!())
                             .await
                             .unwrap()
                         else {
@@ -193,7 +192,7 @@ fn logout_waits_for_retirement_then_the_same_client_can_login() {
             ));
             assert_eq!(challenges, 1);
             let Response::Status(status) = client
-                .execute(&Request::Status { verbose: false }, async |_| panic!())
+                .execute(&Request::Status, async |_| panic!())
                 .await
                 .unwrap()
             else {
@@ -242,20 +241,20 @@ fn queued_status_waits_for_login_and_does_not_hide_eof() {
                 wait_for_test_signal(peers.token_started.clone()).await;
                 stream
                     .get_mut()
-                    .write_all(&protocol::encode(&Request::Status { verbose: false }).unwrap())
+                    .write_all(&protocol::encode(&Request::Status).unwrap())
                     .await
                     .unwrap();
                 let mut observer = Client::connect(dir.path()).await.unwrap();
                 if close {
                     // Pipeline more than one request limit in valid frames. A
                     // server that leaves them on the socket can apply backpressure.
-                    let frame = protocol::encode(&Request::Status { verbose: false }).unwrap();
+                    let frame = protocol::encode(&Request::Status).unwrap();
                     let batch = frame.repeat(REQUEST_LIMIT as usize / frame.len() + 1);
                     let mut pending = batch.as_slice();
                     while !pending.is_empty() {
                         // Give the server a turn to drain any read-ahead buffer.
                         observer
-                            .execute(&Request::Status { verbose: false }, async |_| panic!())
+                            .execute(&Request::Status, async |_| panic!())
                             .await
                             .unwrap();
                         match std::io::Write::write(&mut stream.get_ref().get_ref(), pending) {
@@ -271,7 +270,7 @@ fn queued_status_waits_for_login_and_does_not_hide_eof() {
                     let cancelled = async {
                         loop {
                             let Response::Status(status) = observer
-                                .execute(&Request::Status { verbose: false }, async |_| panic!())
+                                .execute(&Request::Status, async |_| panic!())
                                 .await
                                 .unwrap()
                             else {

@@ -83,15 +83,10 @@ pub(super) fn reported_function<'a>(
 }
 
 pub(super) async fn show_device(app: &crate::app::App, did: &str) -> Box<Details> {
-    let DeviceResult::Show(details) = execute(
-        app,
-        &Request::Show {
-            device: did.into(),
-            verbose: true,
-        },
-    )
-    .await
-    .unwrap() else {
+    let DeviceResult::Show(details) = execute(app, &Request::Show { device: did.into() })
+        .await
+        .unwrap()
+    else {
         panic!("expected device details")
     };
     details

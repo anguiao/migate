@@ -16,9 +16,15 @@ fn offline_pipe_checks_syntax_before_connecting() {
     );
     let output = String::from_utf8(session.output).unwrap();
     assert!(output.contains("--from") && !output.contains('\x1b'));
-    let err = run_client(&path, Some(Request::Login))
-        .unwrap_err()
-        .to_string();
+    let err = run_client(
+        &path,
+        Some(Command {
+            request: Request::Login,
+            view: View::Standard,
+        }),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(err.contains(&path.display().to_string()) && err.contains("migate run"));
     assert!(!path.exists());
 }
@@ -80,11 +86,11 @@ fn lost_reply_requires_explicit_next_command_on_new_connection() {
     });
     let mut session = Session::new(dir.path(), Mode::Interactive, Vec::new());
     let err = session
-        .command(Request::OpenPairing)
+        .execute("pairing open", None)
         .unwrap_err()
         .to_string();
     assert!(err.contains("Result unknown. Check with pairing."), "{err}");
-    session.command(Request::Logout).unwrap();
+    session.execute("auth logout", None).unwrap();
     peer.join().unwrap();
 }
 

@@ -151,8 +151,7 @@ fn stage_rebuilds(
         );
     }
     assert!(matches!(
-        super::Session::connect(directory)
-            .request(crate::management::Request::Status { verbose: false }),
+        super::Session::connect(directory).request(crate::management::Request::Status),
         crate::management::Response::Status(_)
     ));
     let (_, stderr) = process.output();

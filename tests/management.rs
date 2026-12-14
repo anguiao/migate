@@ -502,7 +502,6 @@ fn interrupting_a_pending_login_releases_authentication_and_keeps_other_sessions
 }
 
 const ACCEPTED: &str = r#"{"success":{"Device":{"Accepted":{"device":{"source":"xiaomi","id":"123"},"id":"light:2"}}}}"#;
-const STATUS: Request = Request::Status { verbose: false };
 
 fn status_reply(socket: &mut BufReader<UnixStream>) {
     let status = serde_json::json!({"success": {"Status": {
@@ -514,7 +513,7 @@ fn status_reply(socket: &mut BufReader<UnixStream>) {
 
 fn session(peer: &Peer) -> (Terminal, BufReader<UnixStream>) {
     let mut terminal = Terminal::start(peer.directory.path());
-    let mut socket = peer.receive(STATUS);
+    let mut socket = peer.receive(Request::Status);
     status_reply(&mut socket);
     let welcome = terminal.prompt("Connected");
     assert!(
@@ -583,7 +582,7 @@ fn interrupt_after_submission_discards_the_connection_and_resumes_input() {
         io::ErrorKind::WouldBlock
     );
     terminal.send("status\r");
-    let mut next = peer.receive(STATUS);
+    let mut next = peer.receive(Request::Status);
     // The old peer may already get a broken pipe when sending its late receipt.
     let _ = writeln!(socket.get_mut(), "{ACCEPTED}");
     status_reply(&mut next);
@@ -606,7 +605,7 @@ fn interactive_history_is_shared_live_and_cleared_only_in_its_directory() {
         (&mut c, &mut third, "status\r"),
     ] {
         terminal.send(keys);
-        expect_request(socket, STATUS);
+        expect_request(socket, Request::Status);
         status_reply(socket);
         terminal.prompt(SIGNED_OUT);
     }
@@ -619,7 +618,7 @@ fn interactive_history_is_shared_live_and_cleared_only_in_its_directory() {
     b.send("\r");
     b.prompt("\r\n");
     b.send("\x12stat\r");
-    expect_request(&mut second, STATUS);
+    expect_request(&mut second, Request::Status);
     status_reply(&mut second);
     b.prompt(SIGNED_OUT);
     b.send("history\r");
@@ -666,7 +665,7 @@ fn menu_navigation_cancel_and_cursor_editing_submit_only_confirmed_lines() {
     terminal.send("abc\x03");
     terminal.prompt("abc\r\n");
     terminal.send("sttus\x1b[D\x1b[D\x1b[Da\r");
-    expect_request(&mut socket, STATUS);
+    expect_request(&mut socket, Request::Status);
     status_reply(&mut socket);
     terminal.prompt(SIGNED_OUT);
     terminal.exit("\x04", true);

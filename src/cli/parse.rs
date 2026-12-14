@@ -1,4 +1,4 @@
-use super::{Action, Mode, command, words};
+use super::{Action, Command, Mode, View, command, words};
 use crate::management::{Filter, RelayType, Request, Target};
 use clap::{ArgMatches, error::ErrorKind};
 use std::ffi::OsString;
@@ -93,20 +93,16 @@ fn parse_args(
                 Action::History
             });
         }
-        "status" => Request::Status {
-            verbose: args.get_flag("verbose"),
-        },
+        "status" => Request::Status,
         "list" => Request::List {
             filter: Filter {
                 query: args.get_one::<String>("QUERY").cloned(),
                 kind: args.get_one::<String>("type").cloned(),
                 issues: args.get_flag("issues"),
             },
-            expand: args.get_flag("expand"),
         },
         "show" => Request::Show {
             device: args.get_one::<String>("DEVICE").unwrap().clone(),
-            verbose: args.get_flag("verbose"),
         },
         "on" | "off" => Request::SetPower {
             target: target(args, "DEVICE"),
@@ -171,7 +167,12 @@ fn parse_args(
         }
         _ => unreachable!(),
     };
-    Ok(Action::Request(request))
+    let view = match name {
+        "status" | "show" if args.get_flag("verbose") => View::Verbose,
+        "list" if args.get_flag("expand") => View::Expanded,
+        _ => View::Standard,
+    };
+    Ok(Action::Request(Command { request, view }))
 }
 
 fn target(args: &ArgMatches, id: &str) -> Target {

@@ -1,5 +1,5 @@
 use super::{
-    Action, Mode,
+    Action, Command, Mode, View,
     editor::{self, Editor, Input},
     parse_line,
     render::Terminal,
@@ -23,8 +23,8 @@ use std::{
     time::Duration,
 };
 
-pub fn run_client(data_dir: &Path, request: Option<Request>) -> Result<(), RuntimeError> {
-    let mode = if request.is_some() {
+pub fn run_client(data_dir: &Path, command: Option<Command>) -> Result<(), RuntimeError> {
+    let mode = if command.is_some() {
         Mode::Shell
     } else if io::stdin().is_terminal() && io::stdout().is_terminal() {
         Mode::Interactive
@@ -32,8 +32,8 @@ pub fn run_client(data_dir: &Path, request: Option<Request>) -> Result<(), Runti
         Mode::Pipe
     };
     let mut session = Session::new(data_dir, mode, io::stdout());
-    match request {
-        Some(request) => session.command(request),
+    match command {
+        Some(command) => session.command(command),
         None if mode == Mode::Interactive => session.interactive(),
         None => session.pipe(io::BufReader::new(io::stdin())),
     }
@@ -99,7 +99,7 @@ impl<'a, W: Write> Session<'a, W> {
     }
 
     fn interactive(&mut self) -> Result<(), RuntimeError> {
-        let Response::Status(status) = self.request(&Request::Status { verbose: false })? else {
+        let Response::Status(status) = self.request(&Request::Status)? else {
             return Err("Expected bridge status".into());
         };
         let welcome = self.stdout().welcome(&status);
@@ -132,7 +132,7 @@ impl<'a, W: Write> Session<'a, W> {
 
     fn execute(&mut self, line: &str, editor: Option<&Editor>) -> Result<bool, RuntimeError> {
         match parse_line(line, self.mode)? {
-            Action::Request(req) => self.command(req)?,
+            Action::Request(command) => self.command(command)?,
             Action::Print(text) => print_line(&mut self.output, &text)?,
             Action::Empty => {}
             Action::Exit => return Ok(true),
@@ -153,14 +153,12 @@ impl<'a, W: Write> Session<'a, W> {
         Ok(false)
     }
 
-    fn command(&mut self, request: Request) -> Result<(), RuntimeError> {
+    fn command(&mut self, Command { request, view }: Command) -> Result<(), RuntimeError> {
         let response = self.request(&request)?;
         let term = self.stdout();
         let text = match response {
-            Response::Status(s) => {
-                term.status(&s, matches!(request, Request::Status { verbose: true }))
-            }
-            Response::Device(d) => term.device(&request, &d),
+            Response::Status(s) => term.status(&s, view == View::Verbose),
+            Response::Device(d) => term.device(&d, view),
             Response::Auth(a) => term.auth(&a),
             Response::Pairing(p) => term.pairing(&p),
             Response::Candidates(_) => return Err("Unexpected completion reply".into()),

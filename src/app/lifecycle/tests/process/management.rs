@@ -66,7 +66,6 @@ impl Session {
     pub(super) fn assert_power(&mut self, expected: Option<bool>) {
         let Response::Device(DeviceResult::Show(details)) = self.request(Request::Show {
             device: "test-outlet".into(),
-            verbose: false,
         }) else {
             panic!("expected outlet")
         };

@@ -7,7 +7,7 @@ mod qr;
 #[cfg(test)]
 mod tests;
 
-use super::{Mode, clean};
+use super::{Mode, View, clean};
 use crate::{
     app::catalog::{Alias, Operation, SelectionError},
     device::FunctionKey,
@@ -104,14 +104,10 @@ impl Terminal {
             self.command(&check)
         ))
     }
-    pub(crate) fn device(&self, request: &Request, result: &DeviceResult) -> String {
+    pub(super) fn device(&self, result: &DeviceResult, view: View) -> String {
         match result {
-            DeviceResult::List(list) => {
-                self.list(list, matches!(request, Request::List { expand: true, .. }))
-            }
-            DeviceResult::Show(d) => {
-                self.show(d, matches!(request, Request::Show { verbose: true, .. }))
-            }
+            DeviceResult::List(list) => self.list(list, view == View::Expanded),
+            DeviceResult::Show(d) => self.show(d, view == View::Verbose),
             DeviceResult::Alias(a) => clean(alias(a)),
             DeviceResult::Accepted(k) => clean(format!("Command accepted for {}", key(k))),
             DeviceResult::Configured {

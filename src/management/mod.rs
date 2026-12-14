@@ -50,7 +50,7 @@ impl<C: Fn(), W: AsyncFn()> Service<'_, C, W> {
     ) -> Result<Response, Failure> {
         let management = self.management;
         let op = match request {
-            Request::Status { .. } => {
+            Request::Status => {
                 return Ok(Response::Status(Box::new(management.status().await)));
             }
             Request::Pairing | Request::OpenPairing => {

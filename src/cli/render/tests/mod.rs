@@ -3,7 +3,6 @@ use crate::app::catalog::{
     Counts, Device, DeviceList, FunctionInfo, State, Status as Availability,
 };
 use crate::management::{
-    Filter,
     bridge::{LoginChallenge, Pairing, Phase, Status, Window},
     device::DeviceResult,
 };
@@ -60,18 +59,12 @@ fn list_aligns_by_cells_and_reflows_full_fields() {
             ..Default::default()
         },
     });
-    let render = |t: &Terminal, expand| {
-        t.device(
-            &Request::List {
-                filter: Filter::default(),
-                expand,
-            },
-            &list,
-        )
-    };
-    assert!(render(&t, false).contains("\x1b[32mAvailable"));
+    assert!(
+        t.device(&list, View::Standard)
+            .contains("\x1b[32mAvailable")
+    );
     t.mode = Mode::Pipe;
-    let plain = render(&t, false);
+    let plain = t.device(&list, View::Standard);
     assert!(!plain.contains('\x1b'));
     let cells = plain
         .lines()
@@ -82,7 +75,7 @@ fn list_aligns_by_cells_and_reflows_full_fields() {
     assert!(plain.ends_with("2 devices · 2 available"));
     assert!(!plain.contains("4000 K"));
     t.width = 22;
-    let expanded = render(&t, true);
+    let expanded = t.device(&list, View::Expanded);
     assert!(expanded.contains("\n  light:2"));
     assert!(expanded.contains("照明"));
     assert!(expanded.contains("On · 80% · 4000 K"));

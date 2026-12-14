@@ -40,7 +40,7 @@ fn run() -> Result<(), RuntimeError> {
             app::run_bridge(&data_dir, port)
         }
         Action::Session => cli::run_client(&data_dir, None),
-        Action::Request(request) => cli::run_client(&data_dir, Some(request)),
+        Action::Request(command) => cli::run_client(&data_dir, Some(command)),
         _ => unreachable!("session commands are not accepted by the shell parser"),
     }
 }

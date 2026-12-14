@@ -123,7 +123,6 @@ fn management_mapping_checks_authority_before_duplicates_and_failed_writes_do_no
             &app,
             &Request::Show {
                 device: "panel".into(),
-                verbose: true,
             },
         )
         .await
@@ -183,7 +182,6 @@ fn a_hidden_relay_mapping_is_persisted_and_published_when_it_becomes_wired() {
             &app,
             &Request::Show {
                 device: "panel".into(),
-                verbose: true,
             },
         )
         .await

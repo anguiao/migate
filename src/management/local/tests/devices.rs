@@ -87,7 +87,6 @@ fn completion_and_binding_recheck_both_ends() {
                 .execute(
                     &Request::Show {
                         device: "ac".into(),
-                        verbose: true,
                     },
                     async |_| panic!(),
                 )
@@ -146,7 +145,7 @@ fn control_outlives_the_client_and_does_not_block_another_session() {
         };
         assert!(client.submitted() && !client.connected());
         let mut next = Client::connect(path).await.unwrap();
-        let query = Request::Status { verbose: false };
+        let query = Request::Status;
         assert!(matches!(
             next.execute(&query, async |_| panic!()).await,
             Ok(Response::Status(_))

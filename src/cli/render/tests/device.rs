@@ -10,6 +10,16 @@ use crate::{
 };
 use futures_lite::future::block_on;
 
+fn show(app: &App, device: &str) -> DeviceResult {
+    block_on(execute(
+        app,
+        &Request::Show {
+            device: device.into(),
+        },
+    ))
+    .unwrap()
+}
+
 #[test]
 fn unsupported_device_stays_visible_without_an_error_color() {
     let device = Device {
@@ -68,16 +78,12 @@ fn relay_publication_distinguishes_parent_and_channel_endpoints() {
     config.relay_channels[1].mode = Some(RelayMode::Wireless);
     fixtures::save(&store, &config);
     let (_source, app) = apps::open_confirmed(store);
-    for verbose in [false, true] {
-        let request = Request::Show {
-            device: "panel".into(),
-            verbose,
-        };
-        let details = block_on(execute(&app, &request)).unwrap();
-        let text = terminal().device(&request, &details);
+    let details = show(&app, "panel");
+    for view in [View::Standard, View::Verbose] {
+        let text = terminal().device(&details, view);
         assert!(text.contains("Relay endpoints published 1/2"), "{text}");
-        assert_eq!(text.contains("Parent identity"), verbose);
-        if verbose {
+        assert_eq!(text.contains("Parent identity"), view == View::Verbose);
+        if view == View::Verbose {
             assert_eq!(text.matches("Relay identity").count(), 2, "{text}");
             assert_eq!(text.matches("Endpoint").count(), 3, "{text}");
             for channel in &config.relay_channels {
@@ -116,14 +122,14 @@ fn absent_optional_battery_service_is_only_reported_in_verbose_details() {
         affected.devices[0].issues.as_slice(),
         [crate::app::catalog::Issue::Sync(_)]
     ));
-    for verbose in [false, true] {
-        let request = Request::Show {
-            device: "sensor".into(),
-            verbose,
-        };
-        let data = block_on(execute(&app, &request)).unwrap();
-        let text = terminal().device(&request, &data);
-        assert_eq!(text.contains("No battery service"), verbose, "{text}");
+    let data = show(&app, "sensor");
+    for view in [View::Standard, View::Verbose] {
+        let text = terminal().device(&data, view);
+        assert_eq!(
+            text.contains("No battery service"),
+            view == View::Verbose,
+            "{text}"
+        );
         assert!(!text.contains("Battery problem"), "{text}");
     }
 }
@@ -145,13 +151,9 @@ fn retained_contact_and_battery_values_are_marked_only_after_disconnect() {
         let expanded = t.list(&list, true);
         assert!(expanded.contains(expected), "{expanded}");
         assert_eq!(expanded.contains("(last known)"), stale, "{expanded}");
-        for verbose in [false, true] {
-            let request = Request::Show {
-                device: "sensor".into(),
-                verbose,
-            };
-            let data = block_on(execute(&app, &request)).unwrap();
-            let text = t.device(&request, &data);
+        let data = show(&app, "sensor");
+        for view in [View::Standard, View::Verbose] {
+            let text = t.device(&data, view);
             assert!(text.contains(expected), "{text}");
             assert!(text.contains(battery), "{text}");
             assert_eq!(text.contains("(last known)"), stale, "{text}");
@@ -177,24 +179,14 @@ fn retained_contact_and_battery_values_are_marked_only_after_disconnect() {
 #[test]
 fn recognition_issues_identify_the_affected_function_once_in_each_view() {
     let (_directory, _source, app) = contact_app();
-    let request = Request::Show {
-        device: "sensor".into(),
-        verbose: false,
-    };
-    let details = block_on(execute(&app, &request)).unwrap();
+    let details = show(&app, "sensor");
     let list = Catalog::new(&app).list(None, None, true);
     let t = terminal();
     for text in [
         t.list(&list, false),
         t.list(&list, true),
-        t.device(&request, &details),
-        t.device(
-            &Request::Show {
-                device: "sensor".into(),
-                verbose: true,
-            },
-            &details,
-        ),
+        t.device(&details, View::Standard),
+        t.device(&details, View::Verbose),
     ] {
         assert_eq!(
             text.matches("illuminance:2:1 · invalid MIoT description: unit")
@@ -215,18 +207,14 @@ fn stale_sensor_measurement_and_diagnostics_use_the_same_snapshot() {
     sensor.set_temperature_source_available(true);
     sensor.observe_measurement(23.5, Some(501), 502).unwrap();
     sensor.set_temperature_source_available(false);
-    let request = |verbose| Request::Show {
-        device: "sensor".into(),
-        verbose,
-    };
-    let data = block_on(execute(&app, &request(false))).unwrap();
+    let data = show(&app, "sensor");
     let t = Terminal {
         mode: Mode::Interactive,
         color: false,
         ..terminal()
     };
-    let brief = t.device(&request(false), &data);
-    let full = t.device(&request(true), &data);
+    let brief = t.device(&data, View::Standard);
+    let full = t.device(&data, View::Verbose);
     for report in [&brief, &full] {
         assert!(report.contains("23.5 °C (last known)"), "{report}");
         assert!(report.contains("miaomiaoce.sensor_ht.t6"));
@@ -278,13 +266,7 @@ fn selection_and_catalog_escape_names_without_altering_insert_identity() {
             ..Default::default()
         },
     });
-    let row = t.device(
-        &Request::List {
-            filter: Filter::default(),
-            expand: false,
-        },
-        &result,
-    );
+    let row = t.device(&result, View::Standard);
     let options = ["12345", "67890"].map(|id| Candidate {
         id: id.into(),
         name: name.into(),
@@ -349,11 +331,7 @@ fn command_steps_distinguish_actual_route_and_uncertain_receipts() {
 #[test]
 fn shared_native_property_has_one_subscription_per_path_and_one_read_problem() {
     let (_directory, _source, app) = apps::confirmed(vec![apps::air_conditioner()]);
-    let request = Request::Show {
-        device: "ac".into(),
-        verbose: true,
-    };
-    let DeviceResult::Show(mut details) = block_on(execute(&app, &request)).unwrap() else {
+    let DeviceResult::Show(mut details) = show(&app, "ac") else {
         panic!()
     };
     let c = details.communication.as_mut().unwrap();
@@ -387,7 +365,7 @@ fn shared_native_property_has_one_subscription_per_path_and_one_read_problem() {
     }
     c.sync_limited_reason = Some("notifications paused".into());
     f.sync_limited_reason = c.sync_limited_reason.clone();
-    let text = terminal().device(&request, &DeviceResult::Show(details));
+    let text = terminal().device(&DeviceResult::Show(details), View::Verbose);
     for needle in [
         "Published",
         &subscription,

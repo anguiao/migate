@@ -77,7 +77,6 @@ fn classify_failures_by_submission_and_discard_unfinished_connection() {
                 let mut client = Client::connect(dir.path()).await.unwrap();
                 let oversized = Request::Show {
                     device: "x".repeat(REQUEST_LIMIT as usize),
-                    verbose: false,
                 };
                 assert!(matches!(
                     client.execute(&oversized, async |_| panic!()).await,

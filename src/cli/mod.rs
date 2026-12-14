@@ -21,11 +21,24 @@ enum Mode {
     Pipe,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum View {
+    Standard,
+    Verbose,
+    Expanded,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Command {
+    request: Request,
+    view: View,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
     Run,
     Session,
-    Request(Request),
+    Request(Command),
     Print(String),
     Empty,
     History,

@@ -67,14 +67,14 @@ pub(crate) async fn execute(app: &App, request: &Request) -> Result<DeviceResult
     };
     let select = |t: &Target, op| catalog.select(&t.device, t.function.as_deref(), op);
     let (target, setting, change, pending) = match request {
-        Request::List { filter, .. } => {
+        Request::List { filter } => {
             return Ok(DeviceResult::List(catalog.list(
                 filter.query.as_deref(),
                 filter.kind.as_deref(),
                 filter.issues,
             )));
         }
-        Request::Show { device, .. } => {
+        Request::Show { device } => {
             let (device, alias) = catalog.lookup(device)?;
             return Ok(match alias {
                 Some(alias) => DeviceResult::Alias(alias.clone()),

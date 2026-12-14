@@ -369,7 +369,6 @@ async fn account_changes(paired: bool) {
                     &mut terminal,
                     Request::Show {
                         device: OLD_OUTLET.into(),
-                        verbose: false
                     }
                 )
                 .await
@@ -400,7 +399,6 @@ async fn account_changes(paired: bool) {
             &mut terminal,
             Request::List {
                 filter: Default::default(),
-                expand: false,
             },
         )
         .await
@@ -494,10 +492,7 @@ async fn command(client: &mut Client, request: Request) -> Result<Response, Fail
 }
 
 async fn status(client: &mut Client) -> Box<crate::management::bridge::Status> {
-    let Response::Status(report) = command(client, Request::Status { verbose: false })
-        .await
-        .unwrap()
-    else {
+    let Response::Status(report) = command(client, Request::Status).await.unwrap() else {
         panic!("expected status")
     };
     report

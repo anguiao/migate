@@ -1,6 +1,13 @@
 use super::*;
 use crate::management::{Filter, RelayType, Target};
 
+fn standard(request: Request) -> Action {
+    Action::Request(Command {
+        request,
+        view: View::Standard,
+    })
+}
+
 #[test]
 fn binding_preserves_both_selectors() {
     let request = Request::Bind {
@@ -15,7 +22,7 @@ fn binding_preserves_both_selectors() {
     };
     let encoded = serde_json::to_string(&request).unwrap();
     assert_eq!(request, serde_json::from_str(&encoded).unwrap());
-    let expected = Action::Request(request);
+    let expected = standard(request);
     assert_eq!(
         parse_shell([
             "sensor",
@@ -65,27 +72,51 @@ fn entry_points_and_local_commands() {
 }
 
 #[test]
-fn queries_and_actions() {
+fn display_options_change_only_the_local_view() {
+    use serde_json::json;
+
+    for (query, [short, long], view, expected) in [
+        (
+            "status",
+            ["-v", "--verbose"],
+            View::Verbose,
+            json!({"operation":"status"}),
+        ),
+        (
+            "show 0001",
+            ["-v", "--verbose"],
+            View::Verbose,
+            json!({"operation":"show","device":"0001"}),
+        ),
+        (
+            "list --issues 客厅 --type air-conditioner",
+            ["-e", "--expand"],
+            View::Expanded,
+            json!({"operation":"list","filter":{"query":"客厅","kind":"air-conditioner","issues":true}}),
+        ),
+    ] {
+        for (flag, expected_view) in [("", View::Standard), (short, view), (long, view)] {
+            let input = format!("{query} {flag}");
+            let action = parse_shell(input.split_whitespace()).unwrap();
+            for mode in [Mode::Interactive, Mode::Pipe] {
+                assert_eq!(parse_line(&input, mode).unwrap(), action, "{input}");
+            }
+            let Action::Request(command) = action else {
+                panic!("{input}")
+            };
+            assert_eq!(command.view, expected_view, "{input}");
+            assert_eq!(
+                serde_json::to_value(&command.request).unwrap(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+}
+
+#[test]
+fn actions() {
     for (line, request) in [
-        ("status -v", Request::Status { verbose: true }),
-        (
-            "show 0001 --verbose",
-            Request::Show {
-                device: "0001".into(),
-                verbose: true,
-            },
-        ),
-        (
-            "list --issues 客厅 -e --type air-conditioner",
-            Request::List {
-                filter: Filter {
-                    query: Some("客厅".into()),
-                    kind: Some("air-conditioner".into()),
-                    issues: true,
-                },
-                expand: true,
-            },
-        ),
         (
             "on 'Bedroom Fan'",
             Request::SetPower {
@@ -147,7 +178,7 @@ fn queries_and_actions() {
         ("pairing", Request::Pairing),
         ("pairing open", Request::OpenPairing),
     ] {
-        assert_eq!(pipe(line), Action::Request(request), "{line}");
+        assert_eq!(pipe(line), standard(request), "{line}");
     }
 }
 
@@ -169,6 +200,8 @@ fn rejects_bad_syntax() {
         "status -e",
         "status -vv",
         "show",
+        "show 0001 -e",
+        "list -v",
         "list --type ac",
         "list --type Light",
         "on ''",
@@ -290,12 +323,11 @@ fn all_feature_types_are_accepted() {
     ] {
         assert_eq!(
             parse_shell(["list", "--type", kind]).unwrap(),
-            Action::Request(Request::List {
+            standard(Request::List {
                 filter: Filter {
                     kind: Some(kind.into()),
                     ..Default::default()
                 },
-                expand: false
             })
         );
     }

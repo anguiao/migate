@@ -19,16 +19,12 @@ pub struct Filter {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Status {
-        verbose: bool,
-    },
+    Status,
     List {
         filter: Filter,
-        expand: bool,
     },
     Show {
         device: String,
-        verbose: bool,
     },
     SetPower {
         target: Target,
