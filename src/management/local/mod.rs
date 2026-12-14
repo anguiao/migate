@@ -2,7 +2,10 @@ use super::{
     Failure, Request, Response, Service,
     bridge::{LoginChallenge, Management},
 };
+mod closed;
 mod protocol;
+
+pub(crate) use closed::wait_closed;
 
 use self::protocol::{Frame, GREETING, REQUEST_LIMIT, read_frame, write_frame};
 use crate::{
@@ -13,12 +16,13 @@ use crate::{
 use async_io::{Async, Timer};
 use futures_lite::{
     StreamExt, future,
-    io::{AsyncReadExt, AsyncWriteExt, BufReader, Cursor},
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
 };
 use futures_util::stream::FuturesUnordered;
 use std::{
     fs::{self, Metadata},
     io::{self, ErrorKind},
+    os::fd::AsFd,
     os::unix::{
         fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink},
         net::{SocketAddr, UnixListener, UnixStream},
@@ -178,21 +182,16 @@ async fn serve_session(
     let mut input = BufReader::new(stream);
     let mut writer = stream;
     writer.write_all(GREETING).await?;
-    let mut queued = Cursor::new(Vec::new());
-    while let Some(request) =
-        read_frame::<Request>(&mut (&mut queued).chain(&mut input), REQUEST_LIMIT).await?
-    {
-        // Login must observe EOF even behind a queued request. Retain the
-        // bytes, including partial frames, until this command has finished.
+    while let Some(request) = read_frame::<Request>(&mut input, REQUEST_LIMIT).await? {
+        // Only login polls this future. Never consume a queued request while
+        // waiting for credentials, even if the socket already has unread data.
         let disconnected = async {
-            let consumed = queued.position() as usize;
-            queued.get_mut().drain(..consumed);
-            queued.set_position(0);
-            let space = REQUEST_LIMIT - queued.get_ref().len() as u64;
-            let read = (&mut input).take(space).read_to_end(queued.get_mut()).await;
-            if matches!(read, Ok(n) if n as u64 == space) {
-                // Apply backpressure at the read-ahead limit, not cancellation.
-                future::pending().await
+            if let Err(error) = wait_closed(stream.get_ref().as_fd(), mio::Interest::READABLE).await
+            {
+                log::debug!(
+                    "Failed to monitor management connection: {:?}",
+                    error.kind()
+                );
             }
         };
         let result = service

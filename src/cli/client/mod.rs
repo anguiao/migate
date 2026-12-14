@@ -8,21 +8,17 @@ use crate::{
     RuntimeError,
     management::{
         Failure, Request, Response,
-        local::{Client, ClientError, ConnectError},
+        local::{Client, ClientError, ConnectError, wait_closed},
     },
 };
-use async_io::Async;
 use async_signal::{Signal, Signals};
 use futures_lite::{StreamExt, future};
-use mio::{Events, Interest, Poll, Token, unix::SourceFd};
+use mio::Interest;
 use std::{
     env,
     fs::File,
     io::{self, BufRead, IsTerminal, Write},
-    os::{
-        fd::{AsFd, AsRawFd},
-        unix::fs::FileTypeExt,
-    },
+    os::{fd::AsFd, unix::fs::FileTypeExt},
     path::Path,
     time::Duration,
 };
@@ -300,27 +296,7 @@ async fn stdout_closed() -> io::Result<()> {
 
     // Without a PTY, SSH can close its output reader while the client is
     // waiting for the bridge. Only a write-side failure ends the session.
-    let mut poll = Poll::new()?;
-    poll.registry().register(
-        &mut SourceFd(&output.as_raw_fd()),
-        Token(0),
-        Interest::WRITABLE,
-    )?;
-    let ready = Async::new_nonblocking(poll.registry().try_clone()?)?;
-    let mut events = Events::with_capacity(1);
-    loop {
-        ready.readable().await?;
-        match poll.poll(&mut events, Some(Duration::ZERO)) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            result => result?,
-        }
-        if events
-            .iter()
-            .any(|event| event.is_write_closed() || event.is_error())
-        {
-            return Ok(());
-        }
-    }
+    wait_closed(output.as_fd(), Interest::WRITABLE).await
 }
 
 #[cfg(test)]

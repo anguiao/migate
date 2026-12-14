@@ -247,19 +247,46 @@ fn queued_status_waits_for_login_and_does_not_hide_eof() {
                     .unwrap();
                 let mut observer = Client::connect(dir.path()).await.unwrap();
                 if close {
-                    drop(client);
-                    loop {
-                        let Response::Status(status) = observer
+                    // Pipeline more than one request limit in valid frames. A
+                    // server that leaves them on the socket can apply backpressure.
+                    let frame = protocol::encode(&Request::Status { verbose: false }).unwrap();
+                    let batch = frame.repeat(REQUEST_LIMIT as usize / frame.len() + 1);
+                    let mut pending = batch.as_slice();
+                    while !pending.is_empty() {
+                        // Give the server a turn to drain any read-ahead buffer.
+                        observer
                             .execute(&Request::Status { verbose: false }, async |_| panic!())
                             .await
-                            .unwrap()
-                        else {
-                            panic!()
-                        };
-                        if status.active_auth.is_none() {
-                            break;
+                            .unwrap();
+                        match std::io::Write::write(&mut stream.get_ref().get_ref(), pending) {
+                            Ok(0) => panic!("unexpected write zero"),
+                            Ok(n) => pending = &pending[n..],
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                            Err(e) => panic!("{e}"),
                         }
                     }
+                    drop(client);
+                    // The mock token request itself times out after one second.
+                    // Cancellation must win before that independent failure.
+                    let cancelled = async {
+                        loop {
+                            let Response::Status(status) = observer
+                                .execute(&Request::Status { verbose: false }, async |_| panic!())
+                                .await
+                                .unwrap()
+                            else {
+                                panic!()
+                            };
+                            if status.active_auth.is_none() {
+                                break;
+                            }
+                        }
+                    };
+                    future::or(cancelled, async {
+                        Timer::after(Duration::from_millis(500)).await;
+                        panic!("queued requests hid the client disconnect");
+                    })
+                    .await;
                     peers.token_release.send(()).unwrap();
                 } else {
                     peers.token_release.send(()).unwrap();
