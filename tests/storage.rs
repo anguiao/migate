@@ -8,7 +8,7 @@ use diesel::{
     sql_query,
     sql_types::{BigInt, Binary, Text},
 };
-use migate::{config::Config, storage::Store};
+use migate::{config::data_dir, storage::Store};
 use std::{error::Error as _, fs};
 
 #[derive(QueryableByName)]
@@ -263,17 +263,12 @@ fn failed_mutations_preserve_data_without_exposing_contents() {
 #[test]
 fn uses_final_config_directory_and_reports_io_failure() {
     let root = tempfile::tempdir().unwrap();
-    let config = Config::parse(
-        ["--data-dir".into(), "selected".into()],
-        Some("ignored".into()),
-        None,
-        Some("unused".into()),
-        root.path(),
-    )
-    .unwrap();
-    Store::open(&config.data_dir).unwrap();
-    assert!(config.data_dir.join("state.db").is_file());
-    assert!(!root.path().join("ignored").exists());
+    let home = root.path().join("ignored");
+    let selected = data_dir(Some("selected".into()), Some(home.clone()), root.path()).unwrap();
+    assert!(!selected.exists());
+    Store::open(&selected).unwrap();
+    assert!(root.path().join("selected/state.db").is_file());
+    assert!(!home.exists());
     let path = root.path().join("file");
     fs::write(&path, b"secret").unwrap();
     let error = Store::open(&path).err().unwrap();

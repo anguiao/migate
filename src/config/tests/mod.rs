@@ -1,15 +1,5 @@
 use super::*;
 
-fn config(args: &[&str], env: Option<&str>, home: Option<&str>) -> Result<Config, ConfigError> {
-    Config::parse(
-        args.iter().map(OsString::from),
-        env.map(OsString::from),
-        None,
-        home.map(OsString::from),
-        Path::new("/work"),
-    )
-}
-
 #[test]
 fn matter_port_defaults_and_accepts_ephemeral_or_explicit_ports() {
     for (value, expected) in [
@@ -18,15 +8,7 @@ fn matter_port_defaults_and_accepts_ephemeral_or_explicit_ports() {
         (Some("5541"), 5541),
         (Some("65535"), 65535),
     ] {
-        let config = Config::parse(
-            [],
-            Some("/data".into()),
-            value.map(OsString::from),
-            None,
-            Path::new("/work"),
-        )
-        .unwrap();
-        assert_eq!(config.matter_port, expected);
+        assert_eq!(matter_port(value.map(OsString::from)).unwrap(), expected);
     }
 }
 
@@ -42,24 +24,57 @@ fn invalid_matter_ports_are_rejected() {
         OsString::from("port"),
         OsString::from_vec(vec![0xff]),
     ] {
-        let error = Config::parse(
-            [],
-            Some("/data".into()),
-            Some(value),
-            None,
-            Path::new("/work"),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("MIGATE_MATTER_PORT must be an integer from 0 to 65535")
+        assert_eq!(
+            matter_port(Some(value)).unwrap_err(),
+            "MIGATE_MATTER_PORT must be an integer from 0 to 65535"
         );
     }
 }
 
 #[test]
-fn data_directory_priority_and_relative_paths() {
+fn data_directory_defaults_to_home_and_resolves_overrides_from_cwd() {
+    let cwd = Path::new("/work");
+    let home = PathBuf::from("/home/me");
+    assert_eq!(
+        data_dir(None, Some(home.clone()), cwd).unwrap(),
+        home.join(".migate")
+    );
+    assert_eq!(
+        data_dir(Some("env".into()), Some(home), cwd).unwrap(),
+        cwd.join("env")
+    );
+    assert_eq!(
+        data_dir(Some("/env".into()), None, cwd).unwrap(),
+        Path::new("/env")
+    );
+}
+
+#[test]
+fn invalid_data_directory_reports_the_environment_variable() {
+    for (value, home) in [
+        (Some("".into()), Some("/home/me".into())),
+        (None, None),
+        (None, Some(PathBuf::new())),
+    ] {
+        let error = data_dir(value, home, Path::new("/work")).unwrap_err();
+        assert!(error.contains("MIGATE_DATA_DIR"));
+        assert!(!error.contains("--data-dir"));
+        assert!(!error.contains("Usage:"));
+    }
+}
+
+fn config(args: &[&str], env: Option<&str>, home: Option<&str>) -> Result<Config, ConfigError> {
+    Config::parse(
+        args.iter().map(OsString::from),
+        env.map(OsString::from),
+        None,
+        home.map(OsString::from),
+        Path::new("/work"),
+    )
+}
+
+#[test]
+fn cli_data_directory_takes_priority() {
     assert_eq!(
         config(&["--data-dir", "cli"], Some("env"), Some("/home/me"))
             .unwrap()
@@ -67,22 +82,10 @@ fn data_directory_priority_and_relative_paths() {
         Path::new("/work/cli")
     );
     assert_eq!(
-        config(&[], Some("env"), Some("/home/me")).unwrap().data_dir,
-        Path::new("/work/env")
-    );
-    assert_eq!(
-        config(&[], None, Some("/home/me")).unwrap().data_dir,
-        Path::new("/home/me/.migate")
-    );
-    assert_eq!(
         config(&["--data-dir", "/absolute"], Some(""), None)
             .unwrap()
             .data_dir,
         Path::new("/absolute")
-    );
-    assert_eq!(
-        config(&[], Some("/env"), None).unwrap().data_dir,
-        Path::new("/env")
     );
     assert_eq!(
         config(&["--data-dir", "cli", "auth", "check"], None, None)
@@ -178,7 +181,4 @@ fn invalid_configuration_is_rejected() {
             .to_string()
             .starts_with("Command arguments must be valid UTF-8")
     );
-    assert!(config(&[], Some(""), Some("/home/me")).is_err());
-    assert!(config(&[], None, None).is_err());
-    assert!(config(&[], None, Some("")).is_err());
 }

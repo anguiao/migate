@@ -5,6 +5,32 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub fn data_dir(
+    value: Option<OsString>,
+    home: Option<PathBuf>,
+    cwd: &Path,
+) -> Result<PathBuf, &'static str> {
+    let path = match value {
+        Some(value) if value.is_empty() => return Err("MIGATE_DATA_DIR cannot be empty"),
+        Some(value) => PathBuf::from(value),
+        None => home
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or("Cannot determine the home directory. Set MIGATE_DATA_DIR")?
+            .join(".migate"),
+    };
+    Ok(cwd.join(path))
+}
+
+pub fn matter_port(value: Option<OsString>) -> Result<u16, &'static str> {
+    match value {
+        None => Ok(rs_matter::MATTER_PORT),
+        Some(value) => value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or("MIGATE_MATTER_PORT must be an integer from 0 to 65535"),
+    }
+}
+
 pub const USAGE: &str = "Usage: migate [--data-dir <PATH>] [attach | auth <login|check|logout> | <command> [arguments...]]";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -128,39 +154,14 @@ impl Config {
                 value.to_string_lossy()
             )));
         }
-        let data_dir = match cli_data_dir.or(env_data_dir) {
-            Some(value) => {
-                if value.is_empty() {
-                    return Err(ConfigError("Data directory cannot be empty".into()));
-                }
-                PathBuf::from(value)
-            }
-            None => {
-                let home = home.filter(|value| !value.is_empty()).ok_or_else(|| {
-                    ConfigError(
-                        "Cannot determine the home directory; use --data-dir or MIGATE_DATA_DIR"
-                            .into(),
-                    )
-                })?;
-                PathBuf::from(home).join(".migate")
-            }
-        };
-        let matter_port = match env_matter_port {
-            Some(value) => value
-                .to_str()
-                .and_then(|value| value.parse::<u16>().ok())
-                .ok_or_else(|| {
-                    ConfigError("MIGATE_MATTER_PORT must be an integer from 0 to 65535".into())
-                })?,
-            None => rs_matter::MATTER_PORT,
-        };
+        if cli_data_dir.as_ref().is_some_and(|value| value.is_empty()) {
+            return Err(ConfigError("Data directory cannot be empty".into()));
+        }
         Ok(Self {
-            data_dir: if data_dir.is_absolute() {
-                data_dir
-            } else {
-                cwd.join(data_dir)
-            },
-            matter_port,
+            data_dir: data_dir(cli_data_dir.or(env_data_dir), home.map(PathBuf::from), cwd)
+                .map_err(|message| ConfigError(message.into()))?,
+            matter_port: matter_port(env_matter_port)
+                .map_err(|message| ConfigError(message.into()))?,
             command,
         })
     }
