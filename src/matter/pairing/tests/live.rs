@@ -58,6 +58,7 @@ fn running_bridge_opens_a_new_window_on_each_unpaired_run() {
                         },
                     ));
                     assert!(poll_once(runner.as_mut()).await.is_none());
+                    assert!(control.listening_port().is_some_and(|port| port != 0));
                     let end = or(
                         async {
                             let status = control.status().await.unwrap();
@@ -83,6 +84,7 @@ fn running_bridge_opens_a_new_window_on_each_unpaired_run() {
                     let mut queued = Box::pin(control.status());
                     assert!(poll_once(queued.as_mut()).await.is_none());
                     drop(runner);
+                    assert_eq!(control.listening_port(), None);
                     assert_eq!(queued.await.unwrap_err().to_string(), "Matter is not ready");
                     assert_eq!(
                         control.open().await.unwrap_err().to_string(),

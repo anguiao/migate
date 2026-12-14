@@ -124,6 +124,7 @@ impl<'a> Bridge<'a> {
         let store = &self.store;
         let socket = advertisement.bind()?;
         let bound_port = advertisement.port;
+        self.pairing.set_bound_port(bound_port);
         let info = basic_info(self.identity);
         let matter = Matter::new(&info, TEST_DEV_COMM, &TEST_DEV_ATT, bound_port);
         let kv = matter.kv(store.clone());

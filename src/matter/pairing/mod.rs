@@ -12,7 +12,7 @@ use rs_matter::{
     utils::timers::{Instant, Timer},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 
@@ -49,9 +49,32 @@ struct Request {
 
 /// Routes requests only to the currently running Matter instance.
 #[derive(Clone, Default)]
-pub(crate) struct PairingControl(Rc<RefCell<Weak<Sender<Request>>>>);
+pub(crate) struct PairingControl(Rc<Runner>);
+
+#[derive(Default)]
+struct Runner {
+    requests: RefCell<Weak<Sender<Request>>>,
+    port: Cell<u16>,
+}
 
 impl PairingControl {
+    pub(super) fn set_bound_port(&self, port: u16) {
+        self.0.port.set(port);
+    }
+
+    pub(crate) fn listening_port(&self) -> Option<u16> {
+        self.0
+            .requests
+            .borrow()
+            .upgrade()
+            .filter(|requests| !requests.is_closed())
+            .map(|_| self.0.port.get())
+    }
+
+    pub(crate) fn same_instance(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) async fn status(&self) -> Result<PairingStatus, RuntimeError> {
         self.request(false).await
     }
@@ -61,7 +84,7 @@ impl PairingControl {
     }
 
     async fn request(&self, open: bool) -> Result<PairingStatus, RuntimeError> {
-        let requests = self.0.borrow().upgrade().ok_or(NOT_READY)?;
+        let requests = self.0.requests.borrow().upgrade().ok_or(NOT_READY)?;
         let (reply, result) = async_channel::bounded(1);
         requests
             .send(Request { open, reply })
@@ -92,7 +115,7 @@ impl PairingControl {
         }
         let (sender, requests) = async_channel::bounded(1);
         let sender = Rc::new(sender);
-        *self.0.borrow_mut() = Rc::downgrade(&sender);
+        *self.0.requests.borrow_mut() = Rc::downgrade(&sender);
 
         let mut last_deadline: Option<Instant> = None;
         let mut request: Option<Request> = None;
