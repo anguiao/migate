@@ -1,3 +1,5 @@
+mod diagnostics;
+
 use super::*;
 use crate::storage::tests::{XiaomiTestFixture, xiaomi_credentials};
 use crate::{
@@ -128,6 +130,20 @@ fn binding_retains_last_reading_until_access_is_revoked() {
     assert!(info.communication.is_some());
     sensor.set_temperature_source_available(true);
     sensor.observe_measurement(27.5, Some(503), 504).unwrap();
+    let active = show(&app, "ac");
+    let bound = active.functions[0].source.as_ref().unwrap();
+    assert!(bound.last_reading.is_none());
+    assert_eq!(bound.communication.as_ref().unwrap().function, bound.key.id);
+    assert_eq!(
+        active.functions[0].ambient,
+        Some(crate::device::AmbientTemperature::Available(
+            crate::device::MeasurementSnapshot {
+                value: Some(27.5),
+                source_time: Some(503),
+                received_at: Some(504),
+            }
+        ))
+    );
     source.forbid("sensor");
     let restricted = show(&app, "ac");
     assert!(restricted.functions[0].source.is_none());
