@@ -75,6 +75,20 @@ pub struct Counts {
     pub not_published: usize,
     pub issues: usize,
 }
+impl Counts {
+    pub(crate) fn include(&mut self, device: &Device) {
+        self.total += 1;
+        self.issues += usize::from(!device.issues.is_empty());
+        match device.status {
+            Status::Available => self.available += 1,
+            Status::Unavailable => self.unavailable += 1,
+            Status::Initializing => self.initializing += 1,
+            Status::Pending => self.pending += 1,
+            Status::NotPublished => self.not_published += 1,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DeviceList {
     pub devices: Vec<Device>,
@@ -319,6 +333,10 @@ impl Catalog {
         }
     }
 
+    pub(crate) fn into_devices(self) -> impl Iterator<Item = Device> {
+        self.devices.into_values()
+    }
+
     pub(crate) fn list(&self, query: Option<&str>, kind: Option<&str>, issues: bool) -> DeviceList {
         let mut list = DeviceList::default();
         for d in self.devices.values().filter(|d| {
@@ -326,16 +344,7 @@ impl Catalog {
                 && query.is_none_or(|q| d.name.contains(q) || d.did.contains(q))
                 && kind.is_none_or(|k| d.functions.iter().any(|f| f.kind == k))
         }) {
-            let counts = &mut list.counts;
-            counts.total += 1;
-            counts.issues += usize::from(!d.issues.is_empty());
-            match d.status {
-                Status::Available => counts.available += 1,
-                Status::Unavailable => counts.unavailable += 1,
-                Status::Initializing => counts.initializing += 1,
-                Status::Pending => counts.pending += 1,
-                Status::NotPublished => counts.not_published += 1,
-            }
+            list.counts.include(d);
             list.devices.push(d.clone());
         }
         list

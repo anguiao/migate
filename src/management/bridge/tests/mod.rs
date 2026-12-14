@@ -21,7 +21,7 @@ fn overview_prioritizes_unavailable_then_pending_devices_in_catalog_order() {
         issues,
         functions: vec![],
     };
-    let issues = summarize_issues(vec![
+    let (counts, issues) = summarize_devices([
         device(
             "a",
             DeviceStatus::Available,
@@ -49,6 +49,17 @@ fn overview_prioritizes_unavailable_then_pending_devices_in_catalog_order() {
             vec![Issue::Unavailable("offline".into())],
         ),
     ]);
+    assert_eq!(
+        counts,
+        Counts {
+            total: 6,
+            available: 3,
+            unavailable: 2,
+            pending: 1,
+            issues: 5,
+            ..Counts::default()
+        }
+    );
     assert_eq!(
         issues
             .iter()

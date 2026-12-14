@@ -62,22 +62,27 @@ pub struct DeviceIssues {
     pub reasons: Vec<Issue>,
 }
 
-fn summarize_issues(mut devices: Vec<Device>) -> Vec<DeviceIssues> {
-    devices.retain(|device| !device.issues.is_empty());
-    // The terminal can show only a prefix. Preserve catalog order within each tier.
-    devices.sort_by_key(|device| match device.status {
-        DeviceStatus::Unavailable => 0,
-        DeviceStatus::Pending => 1,
-        _ => 2,
-    });
-    devices
-        .into_iter()
-        .map(|device| DeviceIssues {
+fn summarize_devices(devices: impl IntoIterator<Item = Device>) -> (Counts, Vec<DeviceIssues>) {
+    let mut counts = Counts::default();
+    // Keep catalog order within each priority without sorting the whole catalog.
+    let mut issues: [Vec<DeviceIssues>; 3] = Default::default();
+    for device in devices {
+        counts.include(&device);
+        if device.issues.is_empty() {
+            continue;
+        }
+        let priority = match device.status {
+            DeviceStatus::Unavailable => 0,
+            DeviceStatus::Pending => 1,
+            _ => 2,
+        };
+        issues[priority].push(DeviceIssues {
             did: device.did,
             name: device.name,
             reasons: device.issues,
-        })
-        .collect()
+        });
+    }
+    (counts, issues.into_iter().flatten().collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -255,9 +260,9 @@ impl Management {
                 pending: app.pending(),
                 failure: app.failure(),
             });
-            let list = catalog.list(None, None, false);
-            status.counts = Some(list.counts);
-            status.issues = summarize_issues(list.devices);
+            let (counts, issues) = summarize_devices(catalog.into_devices());
+            status.counts = Some(counts);
+            status.issues = issues;
         } else {
             if let BridgeAuth::Report(report) = &*self.report.borrow() {
                 status.auth = Some(AccountStatus::at(report, report::now()));
