@@ -96,6 +96,10 @@ fn stale_sensor_measurement_and_diagnostics_use_the_same_snapshot() {
     for report in [&brief, &full] {
         assert!(report.contains("23.5 °C (last known)"), "{report}");
         assert!(report.contains("miaomiaoce.sensor_ht.t6"));
+        assert!(
+            report.contains("last observation source Unknown"),
+            "{report}"
+        );
         assert!(!report.contains('\x1b'));
     }
     assert!(brief.contains("run show sensor -v"));
@@ -235,7 +239,25 @@ fn shared_native_property_has_one_subscription_per_path_and_one_read_problem() {
     };
     let c = details.communication.as_mut().unwrap();
     let f = &mut c.functions[0];
+    use crate::xiaomi::adapter::PathKind;
     let binding = f.properties[0].binding;
+    f.selected_read = Some(PathKind::Cloud);
+    for property in &mut f.properties {
+        property.observation_source = Some(if property.binding == binding {
+            PathKind::Local
+        } else {
+            PathKind::Direct
+        });
+    }
+    let t = terminal();
+    let mut brief = Report::new(&t);
+    brief.function_path(f, false, None);
+    let text = brief.finish();
+    assert!(text.contains("Read cloud"), "{text}");
+    assert!(
+        text.ends_with("last property sources hub, direct"),
+        "{text}"
+    );
     let sub = &f.properties[0].subscriptions[0];
     let subscription = format!("{} {}", sub.source, sub.binding);
     f.read_problem = Some("state timed out".into());
@@ -251,6 +273,8 @@ fn shared_native_property_has_one_subscription_per_path_and_one_read_problem() {
         "Published",
         &subscription,
         "state timed out",
+        "last observation source hub",
+        "last observation source direct",
         "notifications paused",
     ] {
         assert_eq!(text.matches(needle).count(), 1, "{needle} in {text}");

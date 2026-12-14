@@ -13,6 +13,9 @@ use crate::{
 fn path(p: Option<PathKind>) -> String {
     p.map_or_else(|| "None".into(), |p| p.to_string())
 }
+fn observation_source(source: Option<PathKind>) -> String {
+    source.map_or_else(|| "Unknown".into(), |s| s.to_string())
+}
 fn candidates(paths: &[PathKind]) -> String {
     if paths.is_empty() {
         "None".into()
@@ -144,7 +147,7 @@ impl Report<'_> {
             format!(
                 "{} · source {} · {}",
                 v.value,
-                path(v.source),
+                observation_source(v.source),
                 times(v.source_time, v.received_at)
             ),
         );
@@ -156,7 +159,7 @@ impl Report<'_> {
         self.heading("Shared legacy feedback");
         self.field("Read options", candidates(&s.candidates));
         self.field("Selected read", path(s.selected_read));
-        self.field("Last observation", path(s.source));
+        self.field("Last observation", observation_source(s.source));
         self.field("Readback", if s.pending { "Pending" } else { "Settled" });
         if let Some(problem) = &s.read_problem {
             self.field("Read problem", problem)
@@ -196,15 +199,30 @@ impl Report<'_> {
         verbose: bool,
         device_sync: Option<&str>,
     ) {
-        self.field(
-            &f.function,
-            format!(
-                "Read {} · notification {} · last observation {}",
-                path(f.selected_read),
-                path(f.notification_source),
-                path(f.observation_source)
-            ),
+        let mut summary = format!(
+            "Read {} · notification {}",
+            path(f.selected_read),
+            path(f.notification_source)
         );
+        if f.observation_source.is_some() || f.properties.is_empty() {
+            summary.push_str(&format!(
+                " · last observation source {}",
+                observation_source(f.observation_source)
+            ));
+        } else if !verbose {
+            let mut sources = Vec::new();
+            for property in &f.properties {
+                if !sources.contains(&property.observation_source) {
+                    sources.push(property.observation_source);
+                }
+            }
+            let names = sources
+                .into_iter()
+                .map(observation_source)
+                .collect::<Vec<_>>();
+            summary.push_str(&format!(" · last property sources {}", names.join(", ")));
+        }
+        self.field(&f.function, summary);
         if !verbose {
             return;
         }
@@ -267,9 +285,9 @@ impl Report<'_> {
             self.field(
                 &roles,
                 format!(
-                    "Property {} · last observation {} · read {}",
+                    "Property {} · last observation source {} · read {}",
                     binding(p.binding),
-                    path(p.observation_source),
+                    observation_source(p.observation_source),
                     p.read_problem.as_deref().unwrap_or("no reported problem")
                 ),
             );
