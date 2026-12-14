@@ -137,6 +137,24 @@ fn group_records_are_query_only_and_hidden_members_remain_operable() {
 }
 
 #[test]
+fn completion_keeps_identifiers_for_empty_device_and_relay_labels() {
+    let (_directory, _source, app) = apps::split_panel(|channels| {
+        channels[0].label.clear();
+    });
+    app.rename(&fixtures::device_key("panel"), "").unwrap();
+    let catalog = Catalog::new(&app);
+    let devices = catalog.device_candidates(None);
+    assert_eq!(devices[0].name, "");
+    assert_eq!(devices[0].insert, "panel");
+
+    let functions = catalog
+        .function_candidates("panel", Operation::Power)
+        .unwrap();
+    let relay = functions.iter().find(|f| f.name.is_empty()).unwrap();
+    assert_eq!(relay.insert, relay.id);
+}
+
+#[test]
 fn split_record_and_duplicate_functions_require_real_identifiers() {
     let (_directory, _source, app) = apps::split_panel(|channels| {
         for channel in channels {

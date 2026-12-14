@@ -71,13 +71,14 @@ impl Catalog {
                 kinds.push(f.kind.clone());
             }
         }
-        let unique = !self.aliases.contains_key(&d.name)
+        let use_name = !d.name.is_empty()
+            && !self.aliases.contains_key(&d.name)
             && !self.devices.contains_key(&d.name)
             && self.names[&d.name].len() == 1;
         Candidate {
             id: d.did.clone(),
             name: d.name.clone(),
-            insert: if unique { &d.name } else { &d.did }.clone(),
+            insert: if use_name { &d.name } else { &d.did }.clone(),
             kinds,
             state: None,
         }
@@ -209,14 +210,15 @@ impl Catalog {
 
 impl Device {
     fn candidate(&self, f: &FunctionInfo) -> Candidate {
-        let unique = !self
-            .functions
-            .iter()
-            .any(|other| other.id == f.name || (other.id != f.id && other.name == f.name));
+        let use_name = !f.name.is_empty()
+            && !self
+                .functions
+                .iter()
+                .any(|other| other.id == f.name || (other.id != f.id && other.name == f.name));
         Candidate {
             id: f.id.clone(),
             name: f.name.clone(),
-            insert: if unique { &f.name } else { &f.id }.clone(),
+            insert: if use_name { &f.name } else { &f.id }.clone(),
             kinds: vec![f.kind.clone()],
             state: Some(f.state.clone()),
         }
