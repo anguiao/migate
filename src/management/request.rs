@@ -25,13 +25,37 @@ pub enum RelayType {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Status { verbose: bool },
-    List { filter: Filter, expand: bool },
-    Show { device: String, verbose: bool },
-    SetPower { target: Target, on: bool },
-    MapRelay { target: Target, kind: RelayType },
-    Bind { target: Target, source: Target },
-    Unbind { target: Target },
+    Status {
+        verbose: bool,
+    },
+    List {
+        filter: Filter,
+        expand: bool,
+    },
+    Show {
+        device: String,
+        verbose: bool,
+    },
+    SetPower {
+        target: Target,
+        on: bool,
+    },
+    MapRelay {
+        target: Target,
+        kind: RelayType,
+    },
+    Bind {
+        target: Target,
+        source: Target,
+    },
+    Unbind {
+        target: Target,
+    },
+    Candidates {
+        operation_filter: Option<crate::app::catalog::Operation>,
+        device: Option<String>,
+        target: Option<Target>,
+    },
     Login,
     Check,
     Logout,
