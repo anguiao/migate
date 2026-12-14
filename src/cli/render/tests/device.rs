@@ -57,6 +57,51 @@ fn unsupported_device_stays_visible_without_an_error_color() {
 }
 
 #[test]
+fn relay_publication_distinguishes_parent_and_channel_endpoints() {
+    use crate::device::RelayMode;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let mut config = fixtures::planned(
+        &store,
+        vec![SourceFixture::new(
+            "panel",
+            "zimi.switch.dhkg02",
+            serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/miot/zimi-dhkg02-v2.json"
+            ))
+            .unwrap(),
+        )],
+    );
+    config.relay_channels[0].mode = Some(RelayMode::Wired);
+    config.relay_channels[1].mode = Some(RelayMode::Wireless);
+    fixtures::save(&store, &config);
+    let source = AppSource::new(&store, None);
+    source.confirm_all();
+    let app = App::open(source.handle.clone(), store);
+    for verbose in [false, true] {
+        let request = Request::Show {
+            device: "panel".into(),
+            verbose,
+        };
+        let details = block_on(execute(&app, &request)).unwrap();
+        let text = terminal().device(&request, &details);
+        assert!(text.contains("Relay endpoints published 1/2"), "{text}");
+        assert_eq!(text.contains("Parent identity"), verbose);
+        if verbose {
+            assert_eq!(text.matches("Relay identity").count(), 2, "{text}");
+            assert_eq!(text.matches("Endpoint").count(), 3, "{text}");
+            for channel in &config.relay_channels {
+                assert!(
+                    text.contains(&format!("Endpoint {} ·", channel.endpoint)),
+                    "{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn recognition_issues_identify_the_affected_function_once_in_each_view() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();

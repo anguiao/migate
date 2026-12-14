@@ -142,15 +142,27 @@ impl Terminal {
                 msg,
             );
         }
-        if !verbose
-            || d.identity
-                .as_ref()
-                .is_none_or(|id| id.published != dev.published)
-        {
+        let relay_count = d
+            .functions
+            .iter()
+            .filter(|f| matches!(f.state, FunctionState::Relay { .. }))
+            .count();
+        if relay_count > 0 {
+            let published = d
+                .functions
+                .iter()
+                .filter_map(|f| f.relay.as_ref())
+                .filter(|r| r.identity.published)
+                .count();
+            r.field(
+                "Matter",
+                format!("Relay endpoints published {published}/{relay_count}"),
+            );
+        } else if !verbose || d.identity.is_none() {
             r.field("Matter", publication(dev.published));
         }
         if verbose {
-            r.configuration(d)
+            r.configuration(d, relay_count > 0)
         }
         if !dev.functions.is_empty() {
             r.heading("Functions")
@@ -197,9 +209,9 @@ impl Terminal {
     }
 }
 impl Report<'_> {
-    fn identity(&mut self, id: &Identity) {
+    fn identity(&mut self, label: &str, id: &Identity) {
         self.field(
-            "Matter identity",
+            label,
             format!(
                 "Endpoint {} · unique ID {} · configuration version {} · {}",
                 id.endpoint,
@@ -209,7 +221,7 @@ impl Report<'_> {
             ),
         )
     }
-    fn configuration(&mut self, d: &Details) {
+    fn configuration(&mut self, d: &Details, has_relays: bool) {
         self.heading("Recognition and publication");
         self.field("Root version", d.root_version);
         self.field("Configurable", if d.configurable { "Yes" } else { "No" });
@@ -217,7 +229,14 @@ impl Report<'_> {
             self.field("Instance type", instance)
         }
         if let Some(id) = &d.identity {
-            self.identity(id)
+            self.identity(
+                if has_relays {
+                    "Parent identity"
+                } else {
+                    "Matter identity"
+                },
+                id,
+            )
         }
         if let Some(rec) = &d.recognition {
             self.field("Category", rec.category());
@@ -302,7 +321,7 @@ impl Report<'_> {
                     self.field("  On/off", "Operates the physical load in wireless mode")
                 }
                 if verbose {
-                    self.identity(&r.identity);
+                    self.identity("  Relay identity", &r.identity);
                     self.field(
                         "  Power property",
                         format!("{} (read/write/notify)", binding(r.power)),
@@ -357,7 +376,9 @@ impl Report<'_> {
                 },
             );
         }
-        if let Some(id) = f.endpoint {
+        if let Some(id) = f.endpoint
+            && f.relay.as_ref().is_none_or(|r| r.identity.endpoint != id)
+        {
             self.field("  Endpoint", id)
         }
         self.field("  Capabilities", capabilities(&f.capabilities));
