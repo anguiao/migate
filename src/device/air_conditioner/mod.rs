@@ -2,7 +2,7 @@
 
 pub(crate) use super::thermostat::TemperatureGrid;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AirConditionerMode {
     Cool,
     Heat,
@@ -24,7 +24,7 @@ impl AirConditionerMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AirConditionerFanSpeed {
     Auto,
     Low,
@@ -32,7 +32,7 @@ pub enum AirConditionerFanSpeed {
     High,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirConditionerTarget {
     pub mode: Option<AirConditionerMode>,
     pub temperature: Option<i16>,
@@ -53,7 +53,7 @@ impl AirConditionerFanSpeed {
 }
 
 /// Independent source observations; command intent never updates these fields.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AirConditionerSnapshot {
     pub power: super::model::PropertyObservation<bool>,
     pub mode: super::model::PropertyObservation<AirConditionerMode>,

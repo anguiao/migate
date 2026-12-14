@@ -4,7 +4,7 @@ use super::{
     state::RuntimeState,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LightColorTarget {
     Temperature(f64),
     Rgb(Rgb),

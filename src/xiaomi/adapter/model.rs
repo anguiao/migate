@@ -97,7 +97,7 @@ pub(crate) struct PendingDevice {
     pub(crate) name: String,
     pub(crate) reason: String,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PathKind {
     Local,
     Direct,
@@ -112,7 +112,7 @@ impl fmt::Display for PathKind {
         })
     }
 }
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum RecoveryStatus {
     #[default]
     None,
@@ -182,7 +182,7 @@ impl fmt::Display for CommandTarget {
     }
 }
 /// A planned property write and its path once submitted.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommandProperty {
     pub(crate) binding: PropertyBinding,
     pub(crate) value: serde_json::Value,
@@ -212,7 +212,7 @@ pub(crate) struct CommandStatus {
     pub(crate) steps: Vec<CommandStep>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CommandStep {
     pub(crate) binding: PropertyBinding,
     pub(crate) path: PathKind,
@@ -220,7 +220,7 @@ pub(crate) struct CommandStep {
     pub(crate) native: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum StepReceipt {
     Awaiting,
     Accepted,
@@ -290,7 +290,9 @@ pub(crate) struct ChannelCommands {
     pub(crate) inflight: Option<CommandStatus>,
     pub(crate) last: Option<CommandStatus>,
 }
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) enum SubscriptionBinding {
     Property(PropertyBinding),
     Event(EventBinding),
@@ -308,7 +310,7 @@ impl fmt::Display for SubscriptionBinding {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SubscriptionStatus {
     pub(crate) binding: SubscriptionBinding,
     pub(crate) source: PathKind,
@@ -324,7 +326,7 @@ pub(super) struct NativeValueObservation {
 }
 
 /// Several logical properties can share a single native binding.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PropertyRole {
     Power,
     Mode,
@@ -339,7 +341,7 @@ pub(crate) enum PropertyRole {
     CurtainStatus,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ObservedPropertyStatus {
     pub(crate) role: PropertyRole,
     pub(crate) binding: PropertyBinding,
@@ -349,14 +351,14 @@ pub(crate) struct ObservedPropertyStatus {
     pub(crate) source_detail: Option<String>,
     pub(crate) subscriptions: Vec<SubscriptionStatus>,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LowSpeedStatus {
     /// Real operation candidates, never the hub.
     pub(crate) candidates: Vec<PathKind>,
     pub(crate) selected: Option<PathKind>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FunctionStatus {
     pub(crate) function: String,
     pub(crate) selected_read: Option<PathKind>,
@@ -369,7 +371,7 @@ pub(crate) struct FunctionStatus {
     pub(crate) subscriptions: Vec<SubscriptionStatus>,
     pub(crate) properties: Vec<ObservedPropertyStatus>,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum LanState {
     Ineligible,
     MissingCredentials,
@@ -379,7 +381,7 @@ pub(crate) enum LanState {
     Failed,
 }
 pub(crate) use crate::xiaomi::capability::LanProtocol;
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LanStatus {
     pub(crate) protocol: LanProtocol,
     pub(crate) state: LanState,
@@ -388,7 +390,7 @@ pub(crate) struct LanStatus {
     pub(crate) recovery: RecoveryStatus,
 }
 /// One raw diagnostic input with its real source and observation order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DiagnosticObservation {
     pub(crate) value: serde_json::Value,
     pub(crate) source: Option<PathKind>,
@@ -397,7 +399,7 @@ pub(crate) struct DiagnosticObservation {
     pub(crate) reason: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SharedFanSpeedStatus {
     pub(crate) function: String,
     pub(crate) channel: crate::xiaomi::capability::SharedFanChannel,
@@ -408,7 +410,7 @@ pub(crate) struct SharedFanSpeedStatus {
     pub(crate) received_at: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SharedFeedbackStatus {
     /// Current eligible read candidates, independent of the standard path.
     pub(crate) candidates: Vec<PathKind>,

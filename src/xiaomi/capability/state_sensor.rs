@@ -5,7 +5,9 @@ use super::{
 };
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) struct EventBinding {
     pub(crate) siid: u32,
     pub(crate) eiid: u32,

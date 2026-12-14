@@ -12,7 +12,7 @@ use super::{
 };
 
 /// The logical request is kept separately from its quantized native write.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CurtainCommand {
     Target(f64),
     Stop,

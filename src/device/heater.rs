@@ -3,14 +3,14 @@
 use super::model::PropertyObservation;
 use super::{MeasurementSnapshot, TemperatureSourceState};
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum HeaterMode {
     Off,
     Heat,
 }
 
 /// Independent native observations plus the heating-only built-in temperature.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeaterSnapshot {
     pub power: PropertyObservation<bool>,
     pub temperature: PropertyObservation<i16>,

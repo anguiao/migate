@@ -288,7 +288,7 @@ impl fmt::Display for DescriptionError {
 }
 impl Error for DescriptionError {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Power {
     Unknown,
     On,
@@ -358,7 +358,7 @@ impl PartialEq for MeasurementRange {
 }
 impl Eq for MeasurementRange {}
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BatterySnapshot {
     pub value: Option<f64>,
     pub source_time: Option<i64>,
@@ -366,7 +366,7 @@ pub struct BatterySnapshot {
 }
 impl Eq for BatterySnapshot {}
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeasurementSnapshot {
     pub value: Option<f64>,
     pub source_time: Option<i64>,
@@ -377,7 +377,7 @@ impl Eq for MeasurementSnapshot {}
 /// Current eligibility of a temperature function as an ambient source.
 /// `Available` contains an observation obtained while a path was valid;
 /// the ordinary measurement snapshot can retain an older diagnostic value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TemperatureSourceState {
     Unavailable,
     AwaitingReading,
@@ -385,7 +385,7 @@ pub enum TemperatureSourceState {
 }
 
 /// An air conditioner's current ambient temperature projection.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AmbientTemperature {
     Unbound,
     SourceMissing,
@@ -394,7 +394,7 @@ pub enum AmbientTemperature {
     Available(MeasurementSnapshot),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CurtainMotion {
     Opening,
     Closing,
@@ -409,7 +409,7 @@ pub(crate) enum CurtainValue {
 }
 
 /// A native property and its independent observation metadata.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PropertyObservation<T> {
     pub value: Option<T>,
     pub source_time: Option<i64>,
@@ -437,14 +437,14 @@ impl<T: PartialEq> PropertyObservation<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CurtainSnapshot {
     pub current_position: PropertyObservation<u32>,
     pub target_position: PropertyObservation<u32>,
     pub status: PropertyObservation<CurtainMotion>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FanSnapshot {
     pub power: PropertyObservation<bool>,
     pub speed: PropertyObservation<u8>,
@@ -459,14 +459,14 @@ pub(crate) enum FanValue {
 }
 
 /// The native input participating in the latest binary-state observation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum StateInput {
     Property(serde_json::Value),
     Event { siid: u32, eiid: u32 },
 }
 
 /// Active means open, motion detected, or occupied for the respective kind.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StateSnapshot {
     pub active: Option<bool>,
     pub input: Option<StateInput>,
@@ -483,7 +483,7 @@ pub struct FunctionSnapshot {
     pub(super) ambient_temperature: Option<AmbientTemperature>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionState {
     Outlet {
         power: Power,
@@ -642,7 +642,7 @@ impl FunctionSnapshot {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CommandError {
     Unsupported,
     Unavailable(String),

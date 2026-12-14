@@ -58,7 +58,7 @@ pub(crate) fn validate_brightness(percent: f64) -> Result<(), CommandError> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rgb {
     pub red: u8,
     pub green: u8,
@@ -76,12 +76,12 @@ impl Rgb {
         (self.red as u32) << 16 | (self.green as u32) << 8 | self.blue as u32
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LightMode {
     Temperature,
     Rgb,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LightSnapshot {
     pub brightness_percent: Option<f64>,
     pub temperature_kelvin: Option<u32>,

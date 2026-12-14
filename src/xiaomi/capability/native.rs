@@ -8,7 +8,7 @@ use crate::xiaomi::capability::PropertyBinding;
 use crate::xiaomi::legacy_miio::Mapping;
 
 /// The direct protocol selected from validated native control semantics.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum LanProtocol {
     Miot,
     MiotLegacyShared,

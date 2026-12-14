@@ -11,7 +11,7 @@ use super::{
     step_command::{self, StepAction, StepCommand, StepCoordinator, StepRequest, StepSubmission},
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AirConditionerCommand {
     Power(bool),
     Mode(AirConditionerMode),
