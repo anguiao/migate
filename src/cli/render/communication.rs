@@ -4,7 +4,7 @@ use crate::{
     xiaomi::{
         adapter::{
             DiagnosticObservation, FunctionStatus, LanProtocol, LanState, PathKind, PropertyRole,
-            RecoveryStatus, SharedFeedbackStatus,
+            RecoveryStatus, SharedFeedbackStatus, SubscriptionStatus,
         },
         capability::SharedFanChannel,
     },
@@ -254,20 +254,7 @@ impl Report<'_> {
         {
             self.field("  Read problem", problem)
         }
-        for sub in &f.subscriptions {
-            self.field(
-                "  Subscription",
-                format!(
-                    "{} {} · {}",
-                    sub.source,
-                    sub.binding,
-                    if sub.ready { "Ready" } else { "Not ready" }
-                ),
-            );
-            if let Some(problem) = &sub.problem {
-                self.field("    Problem", problem)
-            }
-        }
+        self.subscriptions(&f.subscriptions);
         // A single native state property can drive several logical controls.
         for (index, p) in f.properties.iter().enumerate() {
             if f.properties[..index]
@@ -305,19 +292,19 @@ impl Report<'_> {
             if let Some(detail) = &p.source_detail {
                 self.field("  Source details", detail)
             }
-            for sub in &p.subscriptions {
-                self.field(
-                    "  Subscription",
-                    format!(
-                        "{} {} · {}",
-                        sub.source,
-                        sub.binding,
-                        if sub.ready { "Ready" } else { "Not ready" }
-                    ),
-                );
-                if let Some(problem) = &sub.problem {
-                    self.field("    Problem", problem)
-                }
+            self.subscriptions(&p.subscriptions);
+        }
+    }
+
+    fn subscriptions(&mut self, subscriptions: &[SubscriptionStatus]) {
+        for sub in subscriptions {
+            let state = if sub.ready { "Ready" } else { "Not ready" };
+            self.field(
+                "  Subscription",
+                format!("{} {} · {state}", sub.source, sub.binding),
+            );
+            if let Some(problem) = &sub.problem {
+                self.field("    Problem", problem)
             }
         }
     }
