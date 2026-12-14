@@ -15,6 +15,7 @@ pub(super) async fn run(context: Rc<Context>, discovery: Discovery) -> Result<()
     let mut backoff = Backoff::new(1, 30);
     let mut reconnect = Backoff::new(6, 60);
     let mut first_deadline = Some(context.clock.now() + Duration::from_secs(30));
+    let mut rediscover_at = None;
     loop {
         let scope = if context.configuration.borrow().waiting_for_home {
             None
@@ -26,11 +27,14 @@ pub(super) async fn run(context: Rc<Context>, discovery: Discovery) -> Result<()
             .map(|scope| discovery.snapshot().routes(&scope.group_id(), None))
             .unwrap_or_default();
         if routes.is_empty() {
-            if first_deadline.is_some() {
+            let deadline = if let Some(deadline) = first_deadline {
                 context.set_gateway(GatewayStatus::Discovering);
-            }
+                deadline
+            } else {
+                // Unrelated adapter and discovery events must not advance the backoff.
+                *rediscover_at.get_or_insert_with(|| context.clock.now() + backoff.failed())
+            };
             let listener = context.changed.listen();
-            let deadline = first_deadline.unwrap_or_else(|| context.clock.now() + backoff.failed());
             future::or(
                 async {
                     changes.changed().await?;
@@ -54,6 +58,7 @@ pub(super) async fn run(context: Rc<Context>, discovery: Discovery) -> Result<()
                             AdapterError::NoLocalGateway.to_string(),
                         ));
                         first_deadline = None;
+                        rediscover_at = None;
                         Ok(())
                     },
                 ),
@@ -61,6 +66,7 @@ pub(super) async fn run(context: Rc<Context>, discovery: Discovery) -> Result<()
             .await?;
             continue;
         }
+        rediscover_at = None;
         // Continue after the failed session in stable candidate order.
         if let Some(previous) = route.as_ref()
             && let Some(index) = routes.iter().position(|candidate| candidate == previous)

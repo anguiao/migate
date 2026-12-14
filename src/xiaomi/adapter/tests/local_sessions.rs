@@ -86,6 +86,49 @@ fn discovery_timeout_keeps_its_reason_and_diagnostic_wakes_do_not_skip_retry() {
 }
 
 #[test]
+fn gateway_rediscovery_keeps_its_deadlines_until_a_matching_hub_appears() {
+    block_on(async {
+        let rig = Rig::new(true, &[]);
+        let context = &rig.source.context;
+        let mut local = std::pin::pin!(super::super::local::run(context.clone(), rig.discovery));
+        let mut driver = std::pin::pin!(rig.driver.run());
+        let address = rig.listener.get_ref().local_addr().unwrap();
+        assert!(poll_once(local.as_mut()).await.is_none());
+
+        // Wake the adapter throughout the initial wait and the capped retry schedule.
+        for seconds in [30, 31, 33, 37, 45, 61, 91, 121] {
+            let deadline = Duration::from_secs(seconds);
+            while rig.clock.now() < deadline {
+                assert_eq!(rig.clock.deadlines.lock().unwrap().last(), Some(&deadline));
+                rig.clock.advance(Duration::from_millis(500));
+                context.changed.notify(usize::MAX);
+                assert!(poll_once(local.as_mut()).await.is_none());
+            }
+        }
+
+        rig.clock.advance(Duration::from_secs(10));
+        rig.events
+            .send(announcement(address, "other-account", "foreign", 456))
+            .unwrap();
+        assert!(poll_once(driver.as_mut()).await.is_none());
+        assert!(poll_once(local.as_mut()).await.is_none());
+        assert_eq!(
+            rig.clock.deadlines.lock().unwrap().last(),
+            Some(&Duration::from_secs(151))
+        );
+        rig.events
+            .send(announcement(address, &rig.uid, "current", 123))
+            .unwrap();
+        assert!(poll_once(driver.as_mut()).await.is_none());
+        assert!(poll_once(local.as_mut()).await.is_none());
+        assert_eq!(
+            context.diagnostics().gateway,
+            GatewayStatus::Connecting("123".into())
+        );
+    });
+}
+
+#[test]
 fn whole_gateway_list_failures_preserve_confirmed_access_and_availability() {
     for timeout in [false, true] {
         let rig = Rig::new(true, &["one", "multi"]);
