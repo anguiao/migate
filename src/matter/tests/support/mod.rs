@@ -1,5 +1,3 @@
-pub(super) use crate::terminal::bridge::tests::support::terminal_command;
-
 impl Bridge<'_> {
     /// Test convenience over the real advertisement lifecycle.
     pub(super) async fn run(

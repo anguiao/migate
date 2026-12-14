@@ -1,8 +1,7 @@
-use super::{outlet, status, support::assert_one_settings_write};
+use super::{outlet, support::assert_one_settings_write};
 use crate::storage::tests::database::open_database;
 use crate::{
-    app::App, storage::Store, terminal::bridge::Context,
-    xiaomi::adapter::tests::app_source::AppSource,
+    app::App, app::catalog::Catalog, storage::Store, xiaomi::adapter::tests::app_source::AppSource,
 };
 use diesel::connection::SimpleConnection;
 use futures_lite::future::{block_on, poll_once};
@@ -17,13 +16,12 @@ fn empty_saved_name_survives_restart_and_later_directory_names() {
     let app = Rc::new(App::open(source.handle.clone(), store.clone()));
     let before = app.current().configuration.device(&key).unwrap().clone();
     let physical = source.physical.as_ref().unwrap();
-    let status = status(&store);
-    let terminal = Context::committed(app.clone(), &status);
     assert!(
-        block_on(terminal.handle_line("list"))
-            .unwrap()
-            .unwrap()
-            .contains("Test Outlet")
+        Catalog::new(&app)
+            .list(None, None, false)
+            .devices
+            .iter()
+            .any(|d| d.name == "Test Outlet")
     );
 
     app.rename(&key, "").unwrap();
@@ -48,10 +46,11 @@ fn empty_saved_name_survives_restart_and_later_directory_names() {
         ""
     );
     assert!(
-        !block_on(terminal.handle_line("list"))
-            .unwrap()
-            .unwrap()
-            .contains("Test Outlet")
+        !Catalog::new(&app)
+            .list(None, None, false)
+            .devices
+            .iter()
+            .any(|d| d.name == "Test Outlet")
     );
     source.directory_name(&key, "Directory rename");
     let plan = app.plan().unwrap().unwrap();
@@ -63,7 +62,6 @@ fn empty_saved_name_survives_restart_and_later_directory_names() {
     assert_eq!(renamed.unique_id, before.unique_id);
     assert_eq!(renamed.endpoint, before.endpoint);
     assert_eq!(renamed.configuration_version, before.configuration_version);
-    drop(terminal);
     drop(app);
     drop(source);
     drop(store);
@@ -131,13 +129,12 @@ fn failed_name_commit_keeps_the_saved_and_served_name() {
         source.physical.as_ref().unwrap().description().label(),
         "Test Outlet"
     );
-    let status = status(&store);
-    let terminal = Context::committed(app, &status);
     assert!(
-        block_on(terminal.handle_line("list"))
-            .unwrap()
-            .unwrap()
-            .contains("Test Outlet")
+        Catalog::new(&app)
+            .list(None, None, false)
+            .devices
+            .iter()
+            .any(|d| d.name == "Test Outlet")
     );
 }
 

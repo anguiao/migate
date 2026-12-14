@@ -207,7 +207,7 @@ fn source_to_matter_relays_keep_identity_and_reject_stale_home_commands() {
             assert!(model.power(ep3).await.unwrap());
             assert!(!model.power(ep4).await.unwrap());
 
-            // The Home request is already queued behind an explicit terminal
+            // The Home request is already queued behind an explicit management
             // request when a new mode arrives, before publication can commit.
             peer.state.borrow_mut().hold_writes = true;
             let relay = function(&control.context, "one", "relay:3");
@@ -236,8 +236,7 @@ fn source_to_matter_relays_keep_identity_and_reject_stale_home_commands() {
             control.publication.apply(control.publication.prepare(plan)).unwrap();
             assert_eq!(control.publication.matter_configuration().entries.len(), 2);
             assert!(model.invoke(ep3, 0).await.is_err());
-            let terminal = control.terminal();
-            assert!(terminal.handle_line("off one relay:3").await.unwrap().unwrap().contains("command accepted"));
+            control.assert_power("one", "relay:3", false).await;
             assert_eq!(peer.count("rpcReq", "one", 3), 3);
 
             for siid in [2, 4] { peer.notify_value("one", binding(siid, 2), json!(1), false); }
@@ -268,7 +267,7 @@ fn source_to_matter_relays_keep_identity_and_reject_stale_home_commands() {
 }
 
 #[test]
-fn terminal_maps_a_relay_to_light_and_persists_its_identity() {
+fn management_maps_a_relay_to_light_and_persists_its_identity() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
@@ -292,13 +291,25 @@ fn terminal_maps_a_relay_to_light_and_persists_its_identity() {
                         .apply(control.publication.prepare(plan))
                         .unwrap();
                     let before = control.publication.current().configuration.clone();
-                    let terminal = control.terminal();
-                    let result = terminal
-                        .handle_line("map-type one relay:3 light")
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    assert!(result.contains("mapped to light"), "{result}");
+                    use crate::management::{RelayType, device::Change};
+                    let target = Target {
+                        device: "one".into(),
+                        function: Some("relay:3".into()),
+                    };
+                    assert!(matches!(
+                        execute(
+                            &control.publication,
+                            &Request::MapRelay {
+                                target: target.clone(),
+                                kind: RelayType::Light
+                            }
+                        )
+                        .await,
+                        Ok(DeviceResult::Configured {
+                            change: Change::Pending,
+                            ..
+                        })
+                    ));
                     let after = control.publication.current().configuration.clone();
                     let find = |config: &crate::configuration::CommittedConfiguration| {
                         config
@@ -324,15 +335,25 @@ fn terminal_maps_a_relay_to_light_and_persists_its_identity() {
                         *after
                     );
                     assert!(control.publication.plan().unwrap().unwrap().rebuild);
-                    let list = terminal.handle_line("list").await.unwrap().unwrap();
-                    assert!(list.contains("mode wired; mapping light"), "{list}");
-                    let details = terminal.handle_line("status one").await.unwrap().unwrap();
-                    assert!(details.contains("on 3.1 (read/write/notify)"), "{details}");
-                    assert!(details.contains("mode 3.2 (read/notify)"), "{details}");
-                    assert!(
-                        details.contains(&format!("unique ID {}", original.unique_id)),
-                        "{details}"
-                    );
+                    let details = control.show("one").await;
+                    let channel = details
+                        .functions
+                        .iter()
+                        .find(|f| f.id == "relay:3")
+                        .unwrap();
+                    assert!(matches!(
+                        channel.state,
+                        FunctionState::Relay {
+                            mode: Some(RelayMode::Wired),
+                            ..
+                        }
+                    ));
+                    let relay = channel.relay.as_ref().unwrap();
+                    assert_eq!(relay.mapping, crate::configuration::RelayType::Light);
+                    assert_eq!(relay.power, binding(3, 1));
+                    assert_eq!(relay.mode, binding(3, 2));
+                    assert!(relay.mode_notify);
+                    assert_eq!(relay.identity.unique_id, original.unique_id);
                     let plan = control.publication.plan().unwrap().unwrap();
                     control
                         .publication
@@ -372,14 +393,20 @@ fn terminal_maps_a_relay_to_light_and_persists_its_identity() {
                     .await;
                     assert!(model.power(mapped.endpoint).await.unwrap());
                     assert!(!model.power(other.endpoint).await.unwrap());
-                    assert!(
-                        terminal
-                            .handle_line("map-type one relay:3 switch")
-                            .await
-                            .unwrap()
-                            .unwrap()
-                            .contains("mapped to switch")
-                    );
+                    assert!(matches!(
+                        execute(
+                            &control.publication,
+                            &Request::MapRelay {
+                                target,
+                                kind: RelayType::Switch
+                            }
+                        )
+                        .await,
+                        Ok(DeviceResult::Configured {
+                            change: Change::Pending,
+                            ..
+                        })
+                    ));
                     let plan = control.publication.plan().unwrap().unwrap();
                     control
                         .publication

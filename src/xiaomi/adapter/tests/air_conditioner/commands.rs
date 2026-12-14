@@ -111,13 +111,12 @@ fn local_standard_reads_notifications_and_ordered_writes_keep_receipts_separate(
 }
 
 #[test]
-fn terminal_reports_automatic_fan_speed_and_routes_air_conditioner_power() {
+fn management_reports_automatic_fan_speed_and_routes_air_conditioner_power() {
     block_on(rig().run(|c| async move {
         c.announce();
         let control = &c;
         c.peer(peer(), |peer| async move {
             until(|| work(control).function_observer(ID).is_some()).await;
-            let terminal = control.terminal();
             peer.notify_value_at("one", POWER, json!(true), Some(702), false);
             peer.notify_value_at("one", SPEED, json!(0), Some(703), false);
             until(|| {
@@ -125,27 +124,15 @@ fn terminal_reports_automatic_fan_speed_and_routes_air_conditioner_power() {
                     && snapshot(control).speed.value == Some(Speed::Auto)
             })
             .await;
-            let text = terminal.handle_line("status one").await.unwrap().unwrap();
-            assert!(
-                text.contains("Current fan level: unknown (automatic speed)"),
-                "{text}"
-            );
-            assert_eq!(
-                terminal
-                    .handle_line("off one air-conditioner:2")
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                "one: command accepted"
-            );
-            assert_eq!(
-                terminal
-                    .handle_line("on one air-conditioner:2")
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                "one: command accepted"
-            );
+            let details = control.show("one").await;
+            let ac = details.functions.iter().find(|f| f.id == ID).unwrap();
+            let FunctionState::AirConditioner { air_conditioner } = &ac.state else {
+                panic!()
+            };
+            assert_eq!(air_conditioner.speed.value, Some(Speed::Auto));
+            for on in [false, true] {
+                control.assert_power("one", ID, on).await;
+            }
             assert_eq!(
                 writes(&peer),
                 [

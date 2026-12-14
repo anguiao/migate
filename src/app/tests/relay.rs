@@ -8,6 +8,13 @@ use crate::{
     storage::{Store, tests::fixtures},
     xiaomi::adapter::tests::app_source::AppSource,
 };
+use crate::{
+    app::catalog::{Hidden, SelectionError},
+    management::{
+        RelayType as Mapping, Request, Target,
+        device::{Change, DeviceError, DeviceResult, execute},
+    },
+};
 use diesel::connection::SimpleConnection;
 use futures_lite::future::{block_on, poll_once};
 use std::rc::Rc;
@@ -62,8 +69,21 @@ fn cold_restored_wired_relay_preserves_issuing_scope_before_new_mode_and_power_r
         .unwrap();
 }
 
+async fn map(app: &App, did: &str, id: &str, kind: Mapping) -> Result<DeviceResult, DeviceError> {
+    execute(
+        app,
+        &Request::MapRelay {
+            target: Target {
+                device: did.into(),
+                function: Some(id.into()),
+            },
+            kind,
+        },
+    )
+    .await
+}
 #[test]
-fn terminal_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_retry() {
+fn management_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_retry() {
     block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
@@ -71,25 +91,22 @@ fn terminal_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_
         let source = AppSource::new(&store, None);
         source.confirm_all();
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-        let status = super::status(&store);
-        let terminal = crate::terminal::bridge::Context::committed(app.clone(), &status);
-        let query =
-            |command: &'static str| async { terminal.handle_line(command).await.unwrap().unwrap() };
         let mut database = open_database(store.path());
         database.batch_execute("CREATE TRIGGER fail_mapping BEFORE UPDATE OF settings_json ON home_configuration BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
         let before = app.current();
         let committed = app.committed.listen();
         let changed = app.listen();
-        assert!(
-            query("map-type panel relay:2 switch")
-                .await
-                .contains("already mapped")
-        );
-        assert!(
-            query("map-type panel relay:2 light")
-                .await
-                .contains("Mapping failed")
-        );
+        assert!(matches!(
+            map(&app, "panel", "relay:2", Mapping::Switch).await,
+            Ok(DeviceResult::Configured {
+                change: Change::Unchanged,
+                ..
+            })
+        ));
+        assert!(matches!(
+            map(&app, "panel", "relay:2", Mapping::Light).await,
+            Err(DeviceError::Configuration { .. })
+        ));
         assert_eq!(*app.current().configuration, configuration);
         assert_eq!(store.devices().load_configuration().unwrap(), configuration);
         assert!(Rc::ptr_eq(&app.current(), &before));
@@ -98,42 +115,42 @@ fn terminal_mapping_checks_authority_before_duplicates_and_failed_writes_do_not_
         assert!(!app.pending());
         assert!(app.plan().unwrap().is_none());
         source.forbid("panel");
-        assert!(
-            query("map-type panel relay:2 switch")
-                .await
-                .contains("no current access")
-        );
-        assert!(
-            query("status panel")
-                .await
-                .contains("hidden (current access unavailable)")
-        );
+        assert!(matches!(
+            map(&app, "panel", "relay:2", Mapping::Switch).await,
+            Err(DeviceError::Selection(SelectionError::AccessDenied { .. }))
+        ));
+        let DeviceResult::Show(panel) = execute(
+            &app,
+            &Request::Show {
+                device: "panel".into(),
+                verbose: true,
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert!(!panel.configurable);
         source.allow("panel");
         source.describe(super::outlet());
         let plan = app.plan().unwrap().unwrap();
         database.batch_execute("DROP TRIGGER fail_mapping").unwrap();
         app.apply(app.prepare(plan)).unwrap();
         source.confirm_all();
-        assert!(
-            query("map-type test-outlet outlet:2 light")
-                .await
-                .contains("Function is not a relay")
-        );
-        assert!(
-            query("map-type missing relay:2 switch")
-                .await
-                .contains("current home")
-        );
-        assert!(
-            query("map-type panel relay:99 switch")
-                .await
-                .contains("Function does not exist")
-        );
-        assert!(
-            query("map-type panel relay:2 dimmer")
-                .await
-                .contains("Unknown mapping type")
-        );
+        assert!(matches!(
+            map(&app, "test-outlet", "outlet:2", Mapping::Light).await,
+            Err(DeviceError::Selection(SelectionError::Unsupported { .. }))
+        ));
+        assert!(matches!(
+            map(&app, "missing", "relay:2", Mapping::Switch).await,
+            Err(DeviceError::Selection(SelectionError::UnknownDevice(_)))
+        ));
+        assert!(matches!(
+            map(&app, "panel", "relay:99", Mapping::Switch).await,
+            Err(DeviceError::Selection(
+                SelectionError::UnknownFunction { .. }
+            ))
+        ));
     });
 }
 
@@ -146,15 +163,13 @@ fn a_hidden_relay_mapping_is_persisted_and_published_when_it_becomes_wired() {
         let source = AppSource::new(&store, None);
         source.confirm_all();
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-        let status = super::status(&store);
-        let terminal = crate::terminal::bridge::Context::committed(app.clone(), &status);
-        let query =
-            |command: &'static str| async { terminal.handle_line(command).await.unwrap().unwrap() };
-        assert!(
-            query("map-type panel relay:2 light")
-                .await
-                .contains("mapped to light")
-        );
+        assert!(matches!(
+            map(&app, "panel", "relay:2", Mapping::Light).await,
+            Ok(DeviceResult::Configured {
+                change: Change::Changed,
+                ..
+            })
+        ));
         let after = app.current().configuration.clone();
         assert_eq!(
             after.relay_channels[0].device_type,
@@ -167,22 +182,34 @@ fn a_hidden_relay_mapping_is_persisted_and_published_when_it_becomes_wired() {
         assert_eq!(after.root_version, configuration.root_version);
         assert!(!app.pending());
         assert!(app.plan().unwrap().is_none());
-        let list = query("list").await;
-        assert!(
-            list.contains("mode unknown (saved wireless); mapping light"),
-            "{list}"
-        );
-        assert!(
-            list.contains("hidden (saved wireless mode; awaiting current reading)"),
-            "{list}"
-        );
+        let DeviceResult::Show(details) = execute(
+            &app,
+            &Request::Show {
+                device: "panel".into(),
+                verbose: true,
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(details.device.functions[0].hidden, Some(Hidden::Wireless));
+        let relay = details.functions[0].relay.as_ref().unwrap();
+        assert_eq!(relay.saved_mode, Some(RelayMode::Wireless));
+        assert_eq!(relay.mapping, RelayType::Light);
+        assert!(matches!(
+            details.functions[0].state,
+            crate::device::FunctionState::Relay { mode: None, .. }
+        ));
         let reopened = Store::open(directory.path()).unwrap();
         assert_eq!(reopened.devices().load_configuration().unwrap(), *after);
-        assert!(
-            query("map-type panel relay:2 light")
-                .await
-                .contains("already mapped")
-        );
+        assert!(matches!(
+            map(&app, "panel", "relay:2", Mapping::Light).await,
+            Ok(DeviceResult::Configured {
+                change: Change::Unchanged,
+                ..
+            })
+        ));
         source
             .physical
             .as_ref()

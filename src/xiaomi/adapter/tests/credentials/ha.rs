@@ -577,14 +577,8 @@ fn successful_certificate_does_not_hide_failed_or_inflight_token_refresh() {
 
 #[test]
 fn online_check_uses_the_refresh_already_running_in_the_adapter() {
-    use crate::{
-        config::AuthCommand,
-        terminal::{
-            auth::OnlineAuth,
-            management::{Output, Session},
-        },
-    };
-    use std::{cell::Cell, path::Path};
+    use crate::management::bridge::{AuthOperation, AuthOutcome, Management, Session};
+    use std::cell::Cell;
 
     let rig = Rig::new(true, &["one"]);
     rig.clock
@@ -628,15 +622,13 @@ fn online_check_uses_the_refresh_already_running_in_the_adapter() {
     block_on(rig.run(|c| async move {
         until(|| c.cloud.lock().unwrap().tokens == 1).await;
         let directory = c.store.path().parent().unwrap();
-        let online = OnlineAuth::new(&auth, Path::new("migate"), directory);
-        let session = Session::default();
-        let mut rendered = Vec::new();
-        let mut output = Output::terminal(&mut rendered);
+        let online = Management::new(c.context.diagnostics().auth, directory.into(), 5540);
         let adopted = Cell::new(false);
-        let mut checking = Box::pin(online.execute(
-            AuthCommand::Check,
-            &session,
-            &mut output,
+        let mut checking = Box::pin(online.authenticate(
+            &auth,
+            AuthOperation::Check,
+            future::pending(),
+            async |_| panic!("unexpected challenge"),
             || {
                 let record = c.store.xiaomi().load().unwrap().unwrap();
                 assert_eq!(record.ha.authorization.tokens.access_token, "fresh-access");
@@ -647,11 +639,12 @@ fn online_check_uses_the_refresh_already_running_in_the_adapter() {
         assert!(poll_once(checking.as_mut()).await.is_none());
         assert!(!adopted.get());
         release.send(()).unwrap();
-        assert!(checking.await.unwrap());
+        let AuthOutcome::Report(report) = checking.await.unwrap() else {
+            panic!()
+        };
         assert!(adopted.get());
-        let rendered = String::from_utf8(rendered).unwrap();
-        assert!(rendered.contains("Mijia session: available."), "{rendered}");
-        assert!(rendered.contains("HA OAuth: available."), "{rendered}");
+        assert_eq!(report.mijia, Session::Authenticated);
+        assert_eq!(report.ha, Session::Authenticated);
         let seen: Vec<_> = requests.try_iter().collect();
         assert!(
             seen.iter()

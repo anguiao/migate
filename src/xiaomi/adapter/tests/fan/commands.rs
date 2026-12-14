@@ -76,7 +76,13 @@ fn off_waits_for_sent_step_and_new_speed_reopens_after_stale_on() {
         c.announce();
         let control = &c;
         c.peer(peer(), |peer| async move {
-            until(|| fan(control).power.value == Some(true) && fan(control).speed.value == Some(40) && fan(control).swing.value == Some(false) && work(control).function_observer("fan:2").is_some()).await;
+            until(|| {
+                fan(control).power.value == Some(true)
+                    && fan(control).speed.value == Some(40)
+                    && fan(control).swing.value == Some(false)
+                    && work(control).function_observer("fan:2").is_some()
+            })
+            .await;
             let function = function(&control.context, "one", "fan:2");
             let before = function.snapshot();
             peer.state.borrow_mut().hold_writes = true;
@@ -93,11 +99,20 @@ fn off_waits_for_sent_step_and_new_speed_reopens_after_stale_on() {
             assert_eq!(latest.accepted().await, Err(CommandError::Superseded));
             assert_eq!(old.accepted().await, Err(CommandError::Superseded));
             let after = function.begin_fan(FanCommand::Speed(80)).unwrap();
-            for _ in 0..30 { future::yield_now().await; }
+            for _ in 0..30 {
+                future::yield_now().await;
+            }
             assert_eq!(writes(&peer).len(), 1);
-            let terminal = control.terminal();
-            let text = terminal.handle_line("status one").await.unwrap().unwrap();
-            assert!(text.contains("queued fan commands: swing on, power off, speed level 80."), "{text}");
+            let details = control.show("one").await;
+            assert_eq!(
+                details.functions[0].pending,
+                [
+                    FanCommand::Swing(true),
+                    FanCommand::Power(false),
+                    FanCommand::Speed(80)
+                ]
+                .map(Intent::Fan)
+            );
             accept(&peer, MODE).await;
             until(|| writes(&peer).len() == 2).await;
             assert_eq!(writes(&peer)[1], (json!(2), json!(4), json!(true)));
@@ -116,9 +131,21 @@ fn off_waits_for_sent_step_and_new_speed_reopens_after_stale_on() {
             accept(&peer, SPEED).await;
             after.accepted().await.unwrap();
             assert_eq!(function.snapshot(), before);
-            let text = terminal.handle_line("status one").await.unwrap().unwrap();
-            assert!(text.contains("target speed level 80; properties 2.1=true (hub), 2.3=0 (hub), 8.1=80 (hub); actual path hub; accepted."), "{text}");
-        }).await;
+            let communication = control.show("one").await.communication.unwrap();
+            let last = communication.commands[0].last.as_ref().unwrap();
+            assert_eq!(last.target, Intent::Fan(FanCommand::Speed(80)));
+            assert_eq!(last.actual_path, Some(PathKind::Local));
+            assert_eq!(last.result, Some(Ok(())));
+            assert_eq!(
+                last.properties
+                    .iter()
+                    .map(|p| (p.binding, p.value.clone(), p.path))
+                    .collect::<Vec<_>>(),
+                [(POWER, json!(true)), (MODE, json!(0)), (SPEED, json!(80))]
+                    .map(|(binding, value)| (binding, value, Some(PathKind::Local)))
+            );
+        })
+        .await;
     }));
 }
 
@@ -154,7 +181,7 @@ fn external_notification_does_not_interrupt_started_speed() {
 }
 
 #[test]
-fn terminal_power_zero_speed_and_swing_write_only_their_own_properties() {
+fn management_power_zero_speed_and_swing_write_only_their_own_properties() {
     block_on(rig().run(|c| async move {
         c.announce();
         let control = &c;
@@ -168,19 +195,9 @@ fn terminal_power_zero_speed_and_swing_write_only_their_own_properties() {
             .await;
             let function = function(&control.context, "one", "fan:2");
             let before = function.snapshot().fan();
-            let terminal = control.terminal();
-            assert_eq!(
-                terminal
-                    .handle_line("off one fan:2")
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                "one: command accepted"
-            );
-            assert_eq!(
-                terminal.handle_line("on one fan:2").await.unwrap().unwrap(),
-                "one: command accepted"
-            );
+            for on in [false, true] {
+                control.assert_power("one", "fan:2", on).await;
+            }
             function
                 .begin_fan(FanCommand::Swing(true))
                 .unwrap()

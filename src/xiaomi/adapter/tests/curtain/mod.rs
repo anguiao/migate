@@ -69,10 +69,6 @@ fn cloud_rig() -> (Rig, Async<TcpListener>, Rc<CloudPeer>) {
     (rig, listener, Rc::new(CloudPeer::default()))
 }
 
-async fn terminal(c: &Control, command: &str) -> String {
-    c.terminal().handle_line(command).await.unwrap().unwrap()
-}
-
 mod cloud_batch;
 mod commands;
 mod diagnostics;

@@ -166,18 +166,25 @@ fn rejected_mode_subscription_keeps_power_notifications_and_polls_mode() {
                     && relay.snapshot().relay_mode() == Some(RelayMode::Wired)
             })
             .await;
-            let terminal = control.terminal();
-            let details = terminal.handle_line("status one").await.unwrap().unwrap();
-            let mode = details
-                .lines()
-                .find(|line| line.contains("Mode: property 3.2"))
+            let communication = control.show("one").await.communication.unwrap();
+            let status = communication
+                .functions
+                .iter()
+                .find(|s| s.function == "relay:3")
                 .unwrap();
-            assert!(mode.contains("hub subscription not ready"), "{mode}");
-            let power = details
-                .lines()
-                .find(|line| line.contains("Power: property 3.1"))
-                .unwrap();
-            assert!(power.contains("hub subscription ready"), "{power}");
+            for (piid, ready) in [(2, false), (1, true)] {
+                let property = status
+                    .properties
+                    .iter()
+                    .find(|p| p.binding == binding(3, piid))
+                    .unwrap();
+                assert!(
+                    property
+                        .subscriptions
+                        .iter()
+                        .any(|s| s.source == PathKind::Local && s.ready == ready)
+                );
+            }
             assert!(!work.test_local_subscribed_contains(binding(3, 2)));
             peer.value("one", binding(3, 1), json!(true));
             peer.notify_value("one", binding(3, 1), json!(true), false);
@@ -327,7 +334,7 @@ fn relay_mode_is_reread_when_its_usable_path_changes_without_device_unavailabili
 }
 
 #[test]
-fn relay_power_read_reports_its_real_source_in_terminal_status() {
+fn relay_power_read_reports_its_real_source_in_management_diagnostics() {
     let rig = rig();
     block_on(rig.run(|c| async move {
         c.announce();
@@ -343,22 +350,22 @@ fn relay_power_read_reports_its_real_source_in_terminal_status() {
                     && work.property_source("relay:3", binding(3, 1)) == Some(PathKind::Local)
             })
             .await;
-            let terminal = control.terminal();
-            let details = terminal.handle_line("status one").await.unwrap().unwrap();
-            let relay = details
-                .split("  relay:3 (")
-                .nth(1)
-                .unwrap()
-                .split("  relay:4 (")
-                .next()
+            let communication = control.show("one").await.communication.unwrap();
+            let status = communication
+                .functions
+                .iter()
+                .find(|s| s.function == "relay:3")
                 .unwrap();
-            assert!(
-                relay.contains("Power: property 3.1; observation source hub"),
-                "{relay}"
-            );
-            assert!(
-                relay.contains("notification source hub; observation source hub"),
-                "{relay}"
+            assert_eq!(status.notification_source, Some(PathKind::Local));
+            assert_eq!(status.observation_source, Some(PathKind::Local));
+            assert_eq!(
+                status
+                    .properties
+                    .iter()
+                    .find(|p| p.binding == binding(3, 1))
+                    .unwrap()
+                    .observation_source,
+                Some(PathKind::Local)
             );
         })
         .await;
@@ -433,22 +440,22 @@ fn relay_power_live_notification_records_source_without_accepting_retained_or_in
                 work.property_source("relay:2", binding(2, 1)),
                 Some(PathKind::Local)
             );
-            let terminal = control.terminal();
-            let details = terminal.handle_line("status one").await.unwrap().unwrap();
-            let section = details
-                .split("  relay:2 (")
-                .nth(1)
-                .unwrap()
-                .split("  relay:3 (")
-                .next()
+            let communication = control.show("one").await.communication.unwrap();
+            let status = communication
+                .functions
+                .iter()
+                .find(|s| s.function == "relay:2")
                 .unwrap();
-            assert!(
-                section.contains("Power: property 2.1; observation source hub"),
-                "{section}"
-            );
-            assert!(
-                section.contains("notification source hub; observation source hub"),
-                "{section}"
+            assert_eq!(status.notification_source, Some(PathKind::Local));
+            assert_eq!(status.observation_source, Some(PathKind::Local));
+            assert_eq!(
+                status
+                    .properties
+                    .iter()
+                    .find(|p| p.binding == binding(2, 1))
+                    .unwrap()
+                    .observation_source,
+                Some(PathKind::Local)
             );
             control.context.property_value_event(
                 &source,

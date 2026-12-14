@@ -30,7 +30,7 @@ fn restart_after_logout(rig: &mut Rig) {
 }
 
 fn log_out(store: &Store) {
-    crate::terminal::auth::logout(&store.xiaomi(), std::io::sink()).unwrap();
+    store.xiaomi().logout().unwrap();
 }
 
 fn log_in(store: &Store, record: &XiaomiRecord) {

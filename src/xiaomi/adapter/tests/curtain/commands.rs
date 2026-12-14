@@ -28,13 +28,14 @@ fn curtain_local_commands_write_one_quantized_property_without_refresh() {
                     .await
                     .unwrap();
             }
-            for line in ["list", "status one"] {
-                let output = terminal(control, line).await;
-                assert!(
-                    output.contains("target 27.4%; properties 2.4=27; actual path hub; accepted."),
-                    "{output}"
-                );
-            }
+            let details = control.show("one").await;
+            let communication = details.communication.unwrap();
+            let record = communication.commands[0].last.as_ref().unwrap();
+            assert_eq!(record.target, Intent::Curtain(CurtainCommand::Target(27.4)));
+            assert_eq!(record.actual_path, Some(PathKind::Local));
+            assert_eq!(record.result, Some(Ok(())));
+            assert_eq!(record.properties[0].binding, TARGET);
+            assert_eq!(record.properties[0].value, json!(27));
             function
                 .begin_curtain(CurtainCommand::Stop)
                 .unwrap()
@@ -203,19 +204,18 @@ fn curtain_local_stop_waits_for_old_receipt_and_other_device_is_independent() {
             let other = two.begin_curtain(CurtainCommand::Target(55.0)).unwrap();
             until(|| peer.count("rpcReq", "two", 0) == 1).await;
             assert_eq!(peer.count("rpcReq", "one", 0), 1);
-            for line in ["list", "status one"] {
-                let output = terminal(control, line).await;
-                assert!(
-                    output.contains("queued curtain commands: stop, 90%."),
-                    "{output}"
-                );
-                assert!(
-                    output.contains(
-                        "target 10%; properties 2.4=10; actual path hub; awaiting result."
-                    ),
-                    "{output}"
-                );
-            }
+            let details = control.show("one").await;
+            assert_eq!(
+                details.functions[0].pending,
+                [CurtainCommand::Stop, CurtainCommand::Target(90.0)].map(Intent::Curtain)
+            );
+            let communication = details.communication.unwrap();
+            let record = communication.commands[0].inflight.as_ref().unwrap();
+            assert_eq!(record.target, Intent::Curtain(CurtainCommand::Target(10.0)));
+            assert_eq!(record.actual_path, Some(PathKind::Local));
+            assert_eq!(record.result, None);
+            assert_eq!(record.properties[0].binding, TARGET);
+            assert_eq!(record.properties[0].value, json!(10));
             peer.release_property(
                 "two",
                 TARGET,

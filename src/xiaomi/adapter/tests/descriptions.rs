@@ -76,18 +76,19 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
         let catalogs = c.cloud.lock().unwrap().catalogs;
         until(|| c.cloud.lock().unwrap().catalogs > catalogs).await;
         assert_eq!(c.cloud.lock().unwrap().instance_reads[&urn], reads);
-        let terminal = c.terminal();
-        let list = terminal.handle_line("list").await.unwrap().unwrap();
-        assert!(
-            list.contains("gateway") && list.contains("unsupported MIoT device type"),
-            "{list}"
+        let detail = c.show("gateway").await;
+        assert!(detail.device.issues.iter().any(|issue| {
+            let Issue::Recognition(reason) = issue else {
+                return false;
+            };
+            reason.contains("unsupported MIoT device type")
+        }));
+        assert_eq!(
+            Catalog::new(&c.publication)
+                .list(Some("gateway"), None, true)
+                .devices,
+            [detail.device]
         );
-        let detail = terminal
-            .handle_line("status gateway")
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(detail.contains("recognition issue"), "{detail}");
         c.cloud.lock().unwrap().members.clear();
         c.context.request_sync();
         until(|| {
@@ -348,27 +349,22 @@ fn endpoint_exhaustion_is_pending_and_does_not_stop_cached_devices() {
                     .cloned()
                     .is_none()
             );
-            let status = crate::terminal::AuthStatus::new(
-                crate::xiaomi::auth::AuthReport::for_test(
-                    crate::xiaomi::auth::AuthenticationState::NotSignedIn,
-                    None,
-                    crate::xiaomi::auth::CertificateUpdate::NotNeeded,
-                    0,
-                ),
-                "/bin/migate".into(),
-                "/data".into(),
+            let detail = control.show("multi").await;
+            assert_eq!(detail.device.name, "Study power strip");
+            assert_eq!(detail.device.status, DeviceStatusKind::Pending);
+            assert!(
+                detail
+                    .device
+                    .issues
+                    .iter()
+                    .any(|i| matches!(i,Issue::Pending(reason) if reason.contains("exhausted")))
             );
-            let terminal =
-                crate::terminal::bridge::Context::committed(control.publication.clone(), &status);
-            let list = terminal.handle_line("list").await.unwrap().unwrap();
-            let pending = list
-                .lines()
-                .find(|line| line.starts_with("multi (") && line.contains(": pending ("))
-                .unwrap_or_else(|| panic!("missing pending device: {list}"));
-            assert!(pending.contains("exhausted"), "{pending}");
-            assert!(pending.contains("Study power strip"), "{pending}");
-            let detail = terminal.handle_line("status multi").await.unwrap().unwrap();
-            assert_eq!(detail, pending);
+            assert_eq!(
+                Catalog::new(&control.publication)
+                    .list(Some("multi"), None, true)
+                    .devices,
+                [detail.device]
+            );
 
             function(&control.context, "one", "outlet:2")
                 .execute(Command::On)

@@ -7,6 +7,16 @@ pub(super) use crate::xiaomi::{
     discovery::SERVICE_TYPE,
 };
 pub(super) use crate::{
+    app::catalog::{
+        Catalog, Hidden, Issue, SelectionError, State as CatalogState, Status as DeviceStatusKind,
+    },
+    device::FunctionState,
+    management::{
+        Request, Target,
+        device::{Capabilities, Details, DeviceError, DeviceResult, Intent, execute},
+    },
+};
+pub(super) use crate::{
     configuration::Scope,
     device::{Availability, DeviceKey, Power},
     storage::Store,
@@ -58,6 +68,21 @@ pub(super) use network::TestNetwork;
 pub(super) use peer::{Peer, peer_run, response, topic_key};
 pub(super) use rig::{Control, Rig};
 
+pub(super) async fn show_device(app: &crate::app::App, did: &str) -> Box<Details> {
+    let DeviceResult::Show(details) = execute(
+        app,
+        &Request::Show {
+            device: did.into(),
+            verbose: true,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!("expected device details")
+    };
+    details
+}
+
 pub(super) async fn assert_cloud_subscription_fallback(
     control: &Control,
     did: &str,
@@ -88,12 +113,16 @@ pub(super) async fn assert_cloud_subscription_fallback(
         })
         .collect::<Vec<_>>();
     assert_eq!(subscriptions.len(), 2, "{function:?}");
-    let text = control
-        .terminal()
-        .handle_line(&format!("status {did}"))
-        .await
-        .unwrap()
-        .unwrap();
+    let details = control.show(did).await;
+    assert_eq!(
+        details
+            .communication
+            .unwrap()
+            .functions
+            .iter()
+            .find(|f| f.function == function.function),
+        Some(function)
+    );
     for (source, ready) in [
         (super::PathKind::Local, false),
         (super::PathKind::Cloud, true),
@@ -104,13 +133,6 @@ pub(super) async fn assert_cloud_subscription_fallback(
             .unwrap();
         assert_eq!(subscription.ready, ready);
         assert_eq!(subscription.problem.is_some(), !ready);
-        let expected = format!(
-            "{source} property {}.{}: {}",
-            binding.siid,
-            binding.piid,
-            if ready { "ready" } else { "not ready" }
-        );
-        assert_eq!(text.matches(&expected).count(), 1, "{text}");
     }
 }
 

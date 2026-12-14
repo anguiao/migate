@@ -1,13 +1,18 @@
-use super::{status, support::assert_one_settings_write};
+use super::support::assert_one_settings_write;
 use crate::storage::tests::database::open_database;
 use crate::{
     app::App,
+    app::catalog::{Operation, SelectionError},
+    device::AmbientTemperature,
     device::{
         DeviceKey, FunctionDescription, FunctionKey, FunctionKind, MeasurementRange,
         PhysicalDeviceDescription, TemperatureGrid,
     },
+    management::{
+        Request, Target,
+        device::{Change, DeviceError, DeviceResult, FunctionDetails, execute},
+    },
     storage::{Store, tests::fixtures},
-    terminal::bridge::Context,
     xiaomi::{adapter::tests::app_source::AppSource, capability::tests::model_fixture::native_for},
 };
 use diesel::connection::SimpleConnection;
@@ -104,14 +109,12 @@ fn changing_a_temperature_binding_saves_one_home_row_and_no_device_descriptions(
 }
 
 #[test]
-fn terminal_binding_persists_without_changing_published_endpoints() {
+fn management_binding_persists_without_changing_published_endpoints() {
     block_on(async {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
         let source = setup(&store);
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-        let status = status(&store);
-        let terminal = Context::committed(app.clone(), &status);
         let before = app.current().configuration.clone();
         let source_event = app.listen();
         let committed_event = app.committed.listen();
@@ -121,15 +124,7 @@ fn terminal_binding_persists_without_changing_published_endpoints() {
             .into_iter()
             .find(|entry| entry.device.key().id == "ac")
             .unwrap();
-        let help = run(&terminal, "help").await;
-        assert!(help.contains("bind-sensor TARGET_DID TARGET_FUNCTION SENSOR_DID SENSOR_FUNCTION"));
-        assert!(help.contains("unbind-sensor TARGET_DID TARGET_FUNCTION"));
-        let output = terminal
-            .handle_line("bind-sensor ac air-conditioner:3 sensor temperature:3:1001")
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(output.contains("bound"), "{output}");
+        configure(&app, "ac", Some("sensor"), Change::Changed).await;
         assert!(
             futures_lite::future::poll_once(committed_event)
                 .await
@@ -158,12 +153,7 @@ fn terminal_binding_persists_without_changing_published_endpoints() {
             store.devices().load_configuration().unwrap(),
             *app.current().configuration
         );
-        let repeated = terminal
-            .handle_line("bind-sensor ac air-conditioner:3 sensor temperature:3:1001")
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(repeated.contains("already bound"), "{repeated}");
+        configure(&app, "ac", Some("sensor"), Change::Unchanged).await;
     });
 }
 
@@ -174,8 +164,6 @@ fn binding_projects_the_source_into_the_already_published_air_conditioner() {
         let store = Store::open(directory.path()).unwrap();
         let source = setup(&store);
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-        let status = status(&store);
-        let terminal = Context::committed(app.clone(), &status);
         let published = app
             .matter_configuration()
             .entries
@@ -185,16 +173,14 @@ fn binding_projects_the_source_into_the_already_published_air_conditioner() {
         let sensor = function(&app, "sensor", "temperature:3:1001");
         sensor.set_temperature_source_available(true);
         sensor.observe_measurement(21.5, Some(100), 200).unwrap();
-        run(
-            &terminal,
-            "bind-sensor ac air-conditioner:3 sensor temperature:3:1001",
-        )
-        .await;
-        let output = terminal.handle_line("status ac").await.unwrap().unwrap();
-        assert!(output.contains("Target temperature"), "{output}");
-        assert!(output.contains("Ambient temperature: 21.50 °C"), "{output}");
-        assert!(output.contains("sensor/temperature:3:1001"), "{output}");
-        assert!(output.contains("upstream time 100"), "{output}");
+        configure(&app, "ac", Some("sensor"), Change::Changed).await;
+        assert_eq!(
+            ac(&app, "ac").await.source.unwrap().key,
+            FunctionKey::new(DeviceKey::new("xiaomi", "sensor"), "temperature:3:1001")
+        );
+        assert!(
+            matches!(ac(&app,"ac").await.ambient,Some(AmbientTemperature::Available(reading)) if reading.value==Some(21.5)&&reading.source_time==Some(100))
+        );
         assert!(matches!(
             published
                 .device
@@ -217,8 +203,51 @@ fn function(app: &App, did: &str, id: &str) -> crate::device::Function {
         .unwrap()
 }
 
-async fn run(terminal: &Context<'_>, line: &str) -> String {
-    terminal.handle_line(line).await.unwrap().unwrap()
+fn target(did: &str, id: &str) -> Target {
+    Target {
+        device: did.into(),
+        function: Some(id.into()),
+    }
+}
+fn binding(did: &str, sensor: Option<&str>) -> Request {
+    let target_ac = target(did, "air-conditioner:3");
+    match sensor {
+        Some(sensor) => Request::Bind {
+            target: target_ac,
+            source: target(sensor, "temperature:3:1001"),
+        },
+        None => Request::Unbind { target: target_ac },
+    }
+}
+async fn configure(app: &App, did: &str, sensor: Option<&str>, expected: Change) {
+    let DeviceResult::Configured { change, target, .. } =
+        execute(app, &binding(did, sensor)).await.unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(change, expected);
+    assert_eq!(
+        target,
+        FunctionKey::new(DeviceKey::new("xiaomi", did), "air-conditioner:3")
+    );
+}
+async fn ac(app: &App, did: &str) -> FunctionDetails {
+    let DeviceResult::Show(details) = execute(
+        app,
+        &Request::Show {
+            device: did.into(),
+            verbose: true,
+        },
+    )
+    .await
+    .unwrap() else {
+        panic!()
+    };
+    details
+        .functions
+        .into_iter()
+        .find(|f| f.id == "air-conditioner:3")
+        .unwrap()
 }
 
 #[test]
@@ -228,81 +257,74 @@ fn validation_multiple_targets_and_failed_saves_preserve_existing_projections() 
         let store = Store::open(directory.path()).unwrap();
         let source = setup(&store);
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-        let status = status(&store);
-        let terminal = Context::committed(app.clone(), &status);
         let sensor = function(&app, "sensor", "temperature:3:1001");
         let second = function(&app, "sensor2", "temperature:3:1001");
         sensor.set_temperature_source_available(true);
         second.set_temperature_source_available(true);
         sensor.observe_measurement(21.0, Some(1), 2).unwrap();
         second.observe_measurement(25.0, Some(3), 4).unwrap();
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac air-conditioner:3 sensor temperature:3:1001"
-            )
-            .await
-            .contains("bound")
-        );
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac2 air-conditioner:3 sensor temperature:3:1001"
-            )
-            .await
-            .contains("bound")
-        );
+        configure(&app, "ac", Some("sensor"), Change::Changed).await;
+        configure(&app, "ac2", Some("sensor"), Change::Changed).await;
         let saved = store.devices().load_configuration().unwrap();
-        for (line, reason) in [
+        let missing = |did: &str| SelectionError::UnknownDevice(did.into());
+        let missing_function = |did: &str| SelectionError::UnknownFunction {
+            did: did.into(),
+            function: "missing".into(),
+        };
+        let unsupported = |operation| SelectionError::Unsupported {
+            did: "outlet".into(),
+            function: Some("outlet:2".into()),
+            operation,
+        };
+        for (target, error) in [
+            (target("missing", "air-conditioner:3"), missing("missing")),
+            (target("ac", "missing"), missing_function("ac")),
             (
-                "bind-sensor missing air-conditioner:3 sensor temperature:3:1001",
-                "Target device is not in the current home or has no current access.",
-            ),
-            (
-                "bind-sensor ac missing sensor temperature:3:1001",
-                "Target function does not exist.",
-            ),
-            (
-                "bind-sensor outlet outlet:2 sensor temperature:3:1001",
-                "Target function is not an air conditioner.",
-            ),
-            (
-                "bind-sensor ac air-conditioner:3 missing temperature:3:1001",
-                "Sensor device is not in the current home or has no current access.",
-            ),
-            (
-                "bind-sensor ac air-conditioner:3 sensor missing",
-                "Sensor function does not exist.",
-            ),
-            (
-                "bind-sensor ac air-conditioner:3 outlet outlet:2",
-                "Sensor function is not an environmental temperature function.",
-            ),
-            (
-                "unbind-sensor missing air-conditioner:3",
-                "Target device does not exist.",
-            ),
-            (
-                "unbind-sensor ac missing",
-                "Target function does not exist.",
-            ),
-            (
-                "unbind-sensor outlet outlet:2",
-                "Target function is not an air conditioner.",
+                target("outlet", "outlet:2"),
+                unsupported(Operation::SensorTarget),
             ),
         ] {
-            let response = run(&terminal, line).await;
-            assert!(response.contains(reason), "{line}: {response}");
+            for request in [
+                Request::Bind {
+                    target: target.clone(),
+                    source: Target {
+                        device: "sensor".into(),
+                        function: None,
+                    },
+                },
+                Request::Unbind { target },
+            ] {
+                assert_eq!(
+                    execute(&app, &request).await,
+                    Err(DeviceError::Selection(error.clone()))
+                );
+                assert_eq!(store.devices().load_configuration().unwrap(), saved);
+            }
+        }
+        for (source, error) in [
+            (target("missing", "temperature:3:1001"), missing("missing")),
+            (target("sensor", "missing"), missing_function("sensor")),
+            (
+                target("outlet", "outlet:2"),
+                unsupported(Operation::SensorSource),
+            ),
+        ] {
+            let request = Request::Bind {
+                target: target("ac", "air-conditioner:3"),
+                source,
+            };
+            assert_eq!(
+                execute(&app, &request).await,
+                Err(DeviceError::Selection(error))
+            );
             assert_eq!(store.devices().load_configuration().unwrap(), saved);
         }
         source.forbid("sensor2");
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac air-conditioner:3 sensor2 temperature:3:1001"
-            )
-            .await
-            .contains("no current access")
+        assert_eq!(
+            execute(&app, &binding("ac", Some("sensor2"))).await,
+            Err(DeviceError::Selection(SelectionError::AccessDenied {
+                did: "sensor2".into()
+            }))
         );
         assert_eq!(store.devices().load_configuration().unwrap(), saved);
         source.allow("sensor2");
@@ -313,35 +335,22 @@ fn validation_multiple_targets_and_failed_saves_preserve_existing_projections() 
         let before = app.current();
         let committed = app.committed.listen();
         let changed = app.listen();
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac air-conditioner:3 sensor temperature:3:1001"
-            )
-            .await
-            .contains("already bound")
-        );
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac air-conditioner:3 sensor2 temperature:3:1001"
-            )
-            .await
-            .contains("failed")
-        );
-        assert!(
-            run(&terminal, "unbind-sensor ac air-conditioner:3")
-                .await
-                .contains("failed")
-        );
+        configure(&app, "ac", Some("sensor"), Change::Unchanged).await;
+        for sensor in [Some("sensor2"), None] {
+            assert!(matches!(
+                execute(&app, &binding("ac", sensor)).await,
+                Err(DeviceError::Configuration { .. })
+            ));
+        }
         assert_eq!(store.devices().load_configuration().unwrap(), saved);
         assert!(Rc::ptr_eq(&app.current(), &before));
         assert!(futures_lite::future::poll_once(committed).await.is_none());
         assert!(futures_lite::future::poll_once(changed).await.is_none());
         sensor.observe_measurement(22.0, Some(5), 6).unwrap();
         for did in ["ac", "ac2"] {
-            let output = run(&terminal, &format!("status {did}")).await;
-            assert!(output.contains("Ambient temperature: 22.00 °C"), "{output}");
+            assert!(
+                matches!(ac(&app,did).await.ambient,Some(AmbientTemperature::Available(reading)) if reading.value==Some(22.0))
+            );
             assert!(
                 function(&app, did, "air-conditioner:3")
                     .pending_air_conditioner_commands()
@@ -358,54 +367,29 @@ fn removing_and_readmitting_the_bound_sensor_requires_a_new_binding() {
         let store = Store::open(directory.path()).unwrap();
         let source = setup(&store);
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-        let status = status(&store);
-        let terminal = Context::committed(app.clone(), &status);
         let first = function(&app, "sensor", "temperature:3:1001");
         let second = function(&app, "sensor2", "temperature:3:1001");
         first.set_temperature_source_available(true);
         first.observe_measurement(20.0, Some(10), 11).unwrap();
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac air-conditioner:3 sensor temperature:3:1001"
-            )
-            .await
-            .contains("bound")
-        );
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac air-conditioner:3 sensor2 temperature:3:1001"
-            )
-            .await
-            .contains("bound")
-        );
-        let output = run(&terminal, "status ac").await;
-        assert!(
-            output.contains("unknown (temperature source unavailable)"),
-            "{output}"
+        configure(&app, "ac", Some("sensor"), Change::Changed).await;
+        configure(&app, "ac", Some("sensor2"), Change::Changed).await;
+        assert_eq!(
+            ac(&app, "ac").await.ambient,
+            Some(AmbientTemperature::SourceUnavailable)
         );
         second.set_temperature_source_available(true);
         second.observe_measurement(24.0, Some(12), 13).unwrap();
         assert!(
-            run(&terminal, "status ac")
-                .await
-                .contains("Ambient temperature: 24.00 °C")
+            matches!(ac(&app,"ac").await.ambient,Some(AmbientTemperature::Available(reading)) if reading.value==Some(24.0))
         );
         second.set_temperature_source_available(false);
-        let output = run(&terminal, "status ac").await;
-        assert!(
-            output.contains("unknown (temperature source unavailable)"),
-            "{output}"
+        assert_eq!(
+            ac(&app, "ac").await.ambient,
+            Some(AmbientTemperature::SourceUnavailable)
         );
-        assert!(
-            output.contains("Last reading (diagnostic only): 24.00 °C"),
-            "{output}"
-        );
-        assert!(
-            output.contains("Ambient source synchronization:"),
-            "{output}"
-        );
+        let source_detail = ac(&app, "ac").await.source.unwrap();
+        assert_eq!(source_detail.last_reading.unwrap().value, Some(24.0));
+        assert!(source_detail.communication.is_some());
         let key = DeviceKey::new("xiaomi", "sensor2");
         let before = store.devices().load_configuration().unwrap();
         source.remove("sensor2").unwrap();
@@ -418,8 +402,10 @@ fn removing_and_readmitting_the_bound_sensor_requires_a_new_binding() {
                 .device(&key)
                 .is_none()
         );
-        let output = run(&terminal, "status ac").await;
-        assert!(output.contains("unknown (not bound)"), "{output}");
+        assert_eq!(
+            ac(&app, "ac").await.ambient,
+            Some(AmbientTemperature::Unbound)
+        );
         source.describe(description(
             "sensor2",
             FunctionKind::Temperature(MeasurementRange::new(-30.0, 100.0).unwrap()),
@@ -434,52 +420,32 @@ fn removing_and_readmitting_the_bound_sensor_requires_a_new_binding() {
             before.device(&key).unwrap().unique_id
         );
         assert!(after.sensor_bindings.is_empty());
-        assert!(
-            run(&terminal, "status ac")
-                .await
-                .contains("unknown (not bound)")
+        assert_eq!(
+            ac(&app, "ac").await.ambient,
+            Some(AmbientTemperature::Unbound)
         );
-        assert!(
-            run(
-                &terminal,
-                "bind-sensor ac air-conditioner:3 sensor2 temperature:3:1001"
-            )
-            .await
-            .contains("bound")
-        );
+        configure(&app, "ac", Some("sensor2"), Change::Changed).await;
         let restored = function(&app, "sensor2", "temperature:3:1001");
         restored.set_temperature_source_available(true);
-        let output = run(&terminal, "status ac").await;
-        assert!(
-            output.contains("awaiting a valid temperature reading"),
-            "{output}"
+        assert_eq!(
+            ac(&app, "ac").await.ambient,
+            Some(AmbientTemperature::AwaitingReading)
         );
         restored.observe_measurement(26.0, Some(15), 16).unwrap();
         assert!(
-            run(&terminal, "status ac")
-                .await
-                .contains("Ambient temperature: 26.00 °C")
+            matches!(ac(&app,"ac").await.ambient,Some(AmbientTemperature::Available(reading)) if reading.value==Some(26.0))
         );
-        assert!(
-            run(&terminal, "unbind-sensor ac air-conditioner:3")
-                .await
-                .contains("unbound")
-        );
+        configure(&app, "ac", None, Change::Changed).await;
         open_database(store.path()).batch_execute(
             "CREATE TRIGGER reject_repeat AFTER UPDATE ON home_configuration BEGIN SELECT RAISE(ABORT, 'unexpected write'); END;"
         ).unwrap();
-        assert!(
-            run(&terminal, "unbind-sensor ac air-conditioner:3")
-                .await
-                .contains("already unbound")
-        );
+        configure(&app, "ac", None, Change::Unchanged).await;
         open_database(store.path())
             .batch_execute("DROP TRIGGER reject_repeat;")
             .unwrap();
-        assert!(
-            run(&terminal, "status ac")
-                .await
-                .contains("unknown (not bound)")
+        assert_eq!(
+            ac(&app, "ac").await.ambient,
+            Some(AmbientTemperature::Unbound)
         );
     });
 }
@@ -491,11 +457,8 @@ fn removal_clears_the_bound_target_or_all_bindings_to_a_shared_sensor() {
         let store = Store::open(directory.path()).unwrap();
         let source = setup(&store);
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-        let status = status(&store);
-        let terminal = Context::committed(app.clone(), &status);
-        let bind = |did| format!("bind-sensor {did} air-conditioner:3 sensor temperature:3:1001");
         for did in ["ac", "ac2"] {
-            assert!(run(&terminal, &bind(did)).await.contains("bound"));
+            configure(&app, did, Some("sensor"), Change::Changed).await;
         }
         source.remove("ac").unwrap();
         let saved = store.devices().load_configuration().unwrap();
@@ -507,15 +470,15 @@ fn removal_clears_the_bound_target_or_all_bindings_to_a_shared_sensor() {
                 .collect::<Vec<_>>(),
             ["ac2"]
         );
-        assert!(
-            run(&terminal, "status ac2")
-                .await
-                .contains("sensor/temperature:3:1001")
+        assert_eq!(
+            ac(&app, "ac2").await.source.unwrap().key,
+            FunctionKey::new(DeviceKey::new("xiaomi", "sensor"), "temperature:3:1001")
         );
-        assert!(
-            run(&terminal, "unbind-sensor ac air-conditioner:3")
-                .await
-                .contains("Target device does not exist.")
+        assert_eq!(
+            execute(&app, &binding("ac", None)).await,
+            Err(DeviceError::Selection(SelectionError::UnknownDevice(
+                "ac".into()
+            )))
         );
 
         source.describe(description(
@@ -529,12 +492,11 @@ fn removal_clears_the_bound_target_or_all_bindings_to_a_shared_sensor() {
         source.confirm_all();
         app.apply(app.prepare(app.plan().unwrap().unwrap()))
             .unwrap();
-        assert!(
-            run(&terminal, "status ac")
-                .await
-                .contains("unknown (not bound)")
+        assert_eq!(
+            ac(&app, "ac").await.ambient,
+            Some(AmbientTemperature::Unbound)
         );
-        assert!(run(&terminal, &bind("ac")).await.contains("bound"));
+        configure(&app, "ac", Some("sensor"), Change::Changed).await;
         assert_eq!(
             store
                 .devices()
@@ -555,16 +517,11 @@ fn removal_clears_the_bound_target_or_all_bindings_to_a_shared_sensor() {
         );
         assert!(app.current().configuration.sensor_bindings.is_empty());
         for did in ["ac", "ac2"] {
-            assert!(
-                run(&terminal, &format!("status {did}"))
-                    .await
-                    .contains("unknown (not bound)")
+            assert_eq!(
+                ac(&app, did).await.ambient,
+                Some(AmbientTemperature::Unbound)
             );
-            assert!(
-                run(&terminal, &format!("unbind-sensor {did} air-conditioner:3"))
-                    .await
-                    .contains("already unbound")
-            );
+            configure(&app, did, None, Change::Unchanged).await;
         }
     });
 }
@@ -612,16 +569,10 @@ fn bindings_survive_restart_and_directory_changes_but_not_a_scope_change() {
         let store = Store::open(directory.path()).unwrap();
         let source = setup(&store);
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-        let status = status(&store);
-        let terminal = Context::committed(app.clone(), &status);
         let sensor = function(&app, "sensor", "temperature:3:1001");
         sensor.set_temperature_source_available(true);
         sensor.observe_measurement(18.0, Some(20), 21).unwrap();
-        run(
-            &terminal,
-            "bind-sensor ac air-conditioner:3 sensor temperature:3:1001",
-        )
-        .await;
+        configure(&app, "ac", Some("sensor"), Change::Changed).await;
         let saved = store.devices().load_configuration().unwrap();
         let target = saved.sensor_bindings.keys().next().unwrap().clone();
         let identity = saved.device(&target.device).unwrap().clone();
@@ -637,7 +588,6 @@ fn bindings_survive_restart_and_directory_changes_but_not_a_scope_change() {
             app.current().configuration.device(&target.device).unwrap(),
             &identity
         );
-        drop(terminal);
         drop(app);
         drop(source);
         drop(store);
@@ -646,15 +596,24 @@ fn bindings_survive_restart_and_directory_changes_but_not_a_scope_change() {
         let source = AppSource::new(&store, None);
         source.confirm_all();
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
-        let status = super::status(&store);
-        let terminal = Context::committed(app.clone(), &status);
-        let output = run(&terminal, "status ac").await;
-        assert!(output.contains("sensor/temperature:3:1001"), "{output}");
-        assert!(
-            output.contains("unknown (temperature source unavailable)"),
-            "{output}"
+        assert_eq!(
+            ac(&app, "ac").await.source.unwrap().key,
+            FunctionKey::new(DeviceKey::new("xiaomi", "sensor"), "temperature:3:1001")
         );
-        assert!(!output.contains("18.00 °C"), "{output}");
+        assert_eq!(
+            ac(&app, "ac").await.ambient,
+            Some(AmbientTemperature::SourceUnavailable)
+        );
+        assert_eq!(
+            ac(&app, "ac")
+                .await
+                .source
+                .unwrap()
+                .last_reading
+                .unwrap()
+                .value,
+            None
+        );
         for scope in [
             crate::configuration::Scope {
                 uid: "account".into(),

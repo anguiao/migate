@@ -29,24 +29,18 @@ fn degraded_hub_remains_a_candidate_without_sending_automatic_sensor_reads() {
                 .clock
                 .automatic
                 .store(false, std::sync::atomic::Ordering::Relaxed);
-            let terminal = control.terminal();
             control.context.hub.borrow_mut().degrade();
             control.context.update_device_availability("sensor");
-            let details = terminal
-                .handle_line("status sensor")
-                .await
-                .unwrap()
-                .unwrap();
-            let routing = details.split_once("sensor routing:\n").unwrap().1;
-            for expected in [
-                "  Usable read paths: hub.",
-                "  Selected read: none.",
-                "  Notification source: hub.",
-                "  temperature:3:1001: selected read none; notification source hub.",
-            ] {
-                assert!(routing.lines().any(|line| line == expected), "{details}");
-            }
-            let status = battery_status(&control.context, "sensor");
+            let status = control.show("sensor").await.communication.unwrap();
+            assert_eq!(
+                status
+                    .functions
+                    .iter()
+                    .find(|f| f.function == ID)
+                    .unwrap()
+                    .notification_source,
+                Some(PathKind::Local)
+            );
             assert_eq!(status.usable_read_paths, [PathKind::Local]);
             assert_eq!(
                 status.selected_read, None,

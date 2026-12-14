@@ -174,9 +174,11 @@ fn transport_failure_after_fan_bytes_is_reported_as_uncertain() {
                 let last = status.devices[0].commands[0].last.as_ref().unwrap();
                 assert_eq!(last.actual_path, Some(PathKind::Local));
                 assert!(matches!(last.steps[0].receipt, StepReceipt::Uncertain(_)));
-                let terminal = c.terminal();
-                let text = terminal.handle_line("status one").await.unwrap().unwrap();
-                assert!(text.contains("result uncertain"), "{text}");
+                let communication = c.show("one").await.communication.unwrap();
+                assert_eq!(
+                    communication.commands[0].last.as_ref().unwrap().steps,
+                    last.steps
+                );
                 assert_eq!(wire.written.borrow().len(), 1);
             },
         )

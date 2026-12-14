@@ -535,22 +535,29 @@ fn diagnostics_show_shared_current_path_apart_from_the_last_observed_source() {
                     .is_some_and(|heater| heater.current_temperature.value == Some(26.5))
         })
         .await;
-        let text = status_text(&c);
-        assert!(
-            text.contains(
-                "Legacy feedback group: candidates direct; selected read direct; last observed direct; settled; pending false."
-            ),
-            "{text}"
-        );
+        let details = c.show(DID).await;
+        let feedback = details.communication.unwrap().shared_feedback.unwrap();
+        assert_eq!(feedback.candidates, [PathKind::Direct]);
+        assert_eq!(feedback.selected_read, Some(PathKind::Direct));
+        assert_eq!(feedback.source, Some(PathKind::Direct));
+        assert!(!feedback.pending);
+        assert!(feedback.read_problem.is_none());
+        assert_eq!(feedback.temperature.unwrap().value, json!(26.5));
 
         // Remove both eligible group paths without yielding to a background
         // re-authentication: the current availability must still be visible.
-        let direct = c.context
+        let direct = c
+            .context
             .directory
             .borrow_mut()
             .devices
             .get_mut(DID)
-            .unwrap().work.as_ref().unwrap().lan.borrow_mut()
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap()
+            .lan
+            .borrow_mut()
             .active
             .take();
         c.context.credentials.borrow_mut().pause_http();
@@ -559,37 +566,46 @@ fn diagnostics_show_shared_current_path_apart_from_the_last_observed_source() {
             heater.snapshot().heater().unwrap().temperature_source,
             TemperatureSourceState::Unavailable
         );
-        let text = status_text(&c);
-        assert!(
-            text.contains(
-                "Legacy feedback group: candidates none; selected read none; last observed direct; settled; pending false."
-            ),
-            "{text}"
+        let details = c.show(DID).await;
+        let feedback = details.communication.unwrap().shared_feedback.unwrap();
+        assert!(feedback.candidates.is_empty());
+        assert_eq!(feedback.selected_read, None);
+        assert_eq!(feedback.source, Some(PathKind::Direct));
+        assert!(!feedback.pending);
+        assert!(feedback.read_problem.is_none());
+        assert_eq!(feedback.temperature.unwrap().value, json!(26.5));
+        let heater_info = details.functions.iter().find(|f| f.id == HEATER).unwrap();
+        let FunctionState::Heater { heater: current } = &heater_info.state else {
+            panic!()
+        };
+        assert_eq!(
+            current.temperature_source,
+            TemperatureSourceState::Unavailable
         );
-        assert!(
-            text.contains("Current temperature: unknown (built-in source unavailable)"),
-            "{text}"
-        );
-        assert!(text.contains("Last reading (diagnostic only): 26.50 °C"), "{text}");
-        assert!(text.contains("temperature: raw 26.5."), "{text}");
+        assert_eq!(current.current_temperature.value, Some(26.5));
 
         c.context
             .directory
             .borrow_mut()
             .devices
             .get_mut(DID)
-            .unwrap().work.as_ref().unwrap().lan.borrow_mut()
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap()
+            .lan
+            .borrow_mut()
             .active = direct;
         c.context.credentials.borrow_mut().resume_http();
         work(&c).reconcile_state_reads(&c.context.device_routes(DID));
-        let text = status_text(&c);
-        assert!(
-            text.contains(
-                "Legacy feedback group: candidates direct; selected read direct; last observed direct; settled; pending false."
-            ),
-            "{text}"
-        );
-        assert!(text.contains("temperature: raw 26.5."), "{text}");
+        let details = c.show(DID).await;
+        let feedback = details.communication.unwrap().shared_feedback.unwrap();
+        assert_eq!(feedback.candidates, [PathKind::Direct]);
+        assert_eq!(feedback.selected_read, Some(PathKind::Direct));
+        assert_eq!(feedback.source, Some(PathKind::Direct));
+        assert!(!feedback.pending);
+        assert!(feedback.read_problem.is_none());
+        assert_eq!(feedback.temperature.unwrap().value, json!(26.5));
     }));
 }
 

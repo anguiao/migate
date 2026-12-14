@@ -172,13 +172,7 @@ fn invalid_or_unavailable_new_urn_keeps_the_committed_light_controllable() {
         let physical = c.context.physical(&key).unwrap();
         let matter = PublishedLightModel::new(&c.publication, &c.store);
         let attributes = matter.read(committed.endpoint).await;
-        let terminal = c.terminal();
-        let before = terminal.handle_line("status one").await.unwrap().unwrap();
-        let old_capabilities = before
-            .lines()
-            .find(|line| line.trim_start().starts_with("Capabilities:"))
-            .unwrap()
-            .to_string();
+        let before = c.show("one").await;
         for (urn, http_status, diagnostic) in [
             (
                 "urn:miot-spec-v2:device:light:0000A001:urn-update:1",
@@ -216,15 +210,12 @@ fn invalid_or_unavailable_new_urn_keeps_the_committed_light_controllable() {
                     .is_some_and(|reason| reason.contains(diagnostic))
             })
             .await;
-            let after = terminal.handle_line("status one").await.unwrap().unwrap();
-            assert!(
-                after.contains(&format!(
-                    "Configuration: root version {}.",
-                    app_before.configuration.root_version
-                )),
-                "{after}"
+            let after = c.show("one").await;
+            assert_eq!(after.root_version, app_before.configuration.root_version);
+            assert_eq!(
+                after.functions[0].capabilities,
+                before.functions[0].capabilities
             );
-            assert!(after.contains(&old_capabilities), "{after}");
             let saved = c.store.devices().load_configuration().unwrap();
             assert_eq!(saved, *app_before.configuration);
             let served = matter.read(committed.endpoint).await;
@@ -242,14 +233,7 @@ fn invalid_or_unavailable_new_urn_keeps_the_committed_light_controllable() {
             );
             assert!(physical.same_instance(&c.context.physical(&key).unwrap()));
             let writes = c.cloud.lock().unwrap().numeric_writes.len();
-            assert_eq!(
-                terminal
-                    .handle_line("off one light:2")
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                "one: command accepted"
-            );
+            c.assert_power("one", "light:2", false).await;
             until(|| c.cloud.lock().unwrap().numeric_writes.len() > writes).await;
         }
     }));
@@ -398,8 +382,17 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_added_color_
         .await;
         let retained = c.publication.matter_configuration();
         assert_eq!(retained.entries.len(), 1);
-        assert!(retained.entries[0].device.same_instance(&old_matter.entries[0].device));
-        assert!(function(&c.context, "one","light:2").description().temperature_interval().is_none());
+        assert!(
+            retained.entries[0]
+                .device
+                .same_instance(&old_matter.entries[0].device)
+        );
+        assert!(
+            function(&c.context, "one", "light:2")
+                .description()
+                .temperature_interval()
+                .is_none()
+        );
         assert_eq!(
             c.publication.current().configuration.root_version,
             root_before
@@ -408,17 +401,15 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_added_color_
             c.store.devices().load_configuration().unwrap().device(&key),
             Some(&committed)
         );
-        let terminal = c.terminal();
-        let status_line = terminal.handle_line("status one").await.unwrap().unwrap();
-        assert!(!status_line.contains("temperature 1700–6500 K"));
-        assert_eq!(
-            terminal
-                .handle_line("off one light:2")
-                .await
-                .unwrap()
-                .unwrap(),
-            "one: command accepted"
-        );
+        let details = c.show("one").await;
+        assert!(!matches!(
+            details.functions[0].capabilities,
+            Capabilities::Light {
+                temperature_kelvin: Some((1700, 6500)),
+                ..
+            }
+        ));
+        c.assert_power("one", "light:2", false).await;
         db.batch_execute("DROP TRIGGER fail_urn_commit").unwrap();
         c.context.request_sync();
         until(|| {
@@ -451,16 +442,21 @@ fn new_urn_commit_failure_keeps_old_views_then_applies_and_restores_added_color_
         })
         .await;
 
-        let terminal = c.terminal();
-        let report = terminal.handle_line("status one").await.unwrap().unwrap();
-        assert!(
-            report.contains("temperature 1700–6500 K"),
-            "terminal status does not show the new temperature range:\n{report}"
-        );
-        assert!(
-            report.contains("temperature: 6000 K"),
-            "terminal status does not show real feedback inside the new temperature range:\n{report}"
-        );
+        let details = c.show("one").await;
+        assert!(matches!(
+            details.functions[0].capabilities,
+            Capabilities::Light {
+                temperature_kelvin: Some((1700, 6500)),
+                ..
+            }
+        ));
+        assert!(matches!(
+            details.device.functions[0].state,
+            CatalogState::Light {
+                temperature_kelvin: Some(6000),
+                ..
+            }
+        ));
 
         let saved = c
             .store

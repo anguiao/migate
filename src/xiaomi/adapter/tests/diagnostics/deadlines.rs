@@ -190,17 +190,23 @@ fn expired_hub_snapshot_is_read_only_and_maintenance_publishes_the_same_change_o
                     .unwrap();
                 let before = control.context.diagnostics();
                 assert_eq!(before.devices[0].selected_control, Some(PathKind::Local));
-                let auth = crate::terminal::AuthStatus::new(
+                use crate::management::bridge::{Management, Validity};
+                let management = Management::new(
                     before.auth.clone(),
-                    "/bin/migate".into(),
-                    "/data".into(),
+                    control.store.path().parent().unwrap().into(),
+                    5540,
                 );
-                let terminal =
-                    crate::terminal::bridge::Context::committed(control.publication.clone(), &auth);
-                let report = terminal.handle_line("status").await.unwrap().unwrap();
-                assert!(
-                    report.contains("Gateway certificate: valid until"),
-                    "{report}"
+                management.publish(control.publication.clone());
+                assert_eq!(
+                    management
+                        .status()
+                        .await
+                        .auth
+                        .unwrap()
+                        .certificate
+                        .unwrap()
+                        .status,
+                    Validity::RenewalDue
                 );
                 // A separate directory authentication after the clock jump may update completed_at.
                 let (_release, directory) = flume::bounded(1);
@@ -262,10 +268,16 @@ fn expired_hub_snapshot_is_read_only_and_maintenance_publishes_the_same_change_o
                 assert!(poll_once(refresh_changed).await.is_none());
                 assert!(poll_once(credentials_changed).await.is_none());
 
-                let report = terminal.handle_line("status").await.unwrap().unwrap();
-                assert!(
-                    report.contains("Gateway certificate: expired at"),
-                    "{report}"
+                assert_eq!(
+                    management
+                        .status()
+                        .await
+                        .auth
+                        .unwrap()
+                        .certificate
+                        .unwrap()
+                        .status,
+                    Validity::Expired
                 );
 
                 until(|| {

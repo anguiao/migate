@@ -111,23 +111,23 @@ fn mcn04_range_controls_commands_and_invalid_reports_preserve_last_valid_range()
                     .unwrap()
                     .contains("directs")
             );
-            let terminal = control.terminal();
-            let output = terminal.handle_line("status one").await.unwrap().unwrap();
+            let details = control.show("one").await;
+            let communication = details.communication.unwrap();
+            let properties = &communication
+                .functions
+                .iter()
+                .find(|f| f.function == MCN_ID)
+                .unwrap()
+                .properties;
+            use crate::xiaomi::adapter::model::PropertyRole;
             assert!(
-                output
-                    .lines()
-                    .any(|line| line.trim_start().starts_with("Target temperature:")
-                        && line.contains("property 8.7")),
-                "{output}"
+                properties
+                    .iter()
+                    .any(|p| p.binding == MCN_STATE && p.role == PropertyRole::TargetTemperature)
             );
-            assert!(
-                output
-                    .lines()
-                    .any(|line| line.contains("Control range source: property 8.6")
-                        && line.contains("ac-ctrl-range")
-                        && line.contains("directs")),
-                "{output}"
-            );
+            let range = properties.iter().find(|p| p.binding == MCN_RANGE).unwrap();
+            assert_eq!(range.role, PropertyRole::ControlRange);
+            assert!(range.source_detail.as_ref().unwrap().contains("directs"));
             peer.notify_value_at("one", MCN_STATE, json!("P0_M2_T24_S1_D1"), Some(901), false);
             until(|| mcn04_snapshot(control).mode.value == Some(Mode::Auto)).await;
             assert_eq!(

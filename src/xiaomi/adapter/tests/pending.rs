@@ -15,27 +15,21 @@ fn pending<'a>(status: &'a AdapterStatus, did: &str) -> &'a PendingDevice {
     entries[0]
 }
 
-async fn terminal_detail_with_pending(control: &Control, did: &str) -> String {
-    let terminal = control.terminal();
-    let list = terminal.handle_line("list").await.unwrap().unwrap();
-    let prefix = format!("{did} (");
-    let row = list
-        .lines()
-        .find(|line| line.starts_with(&prefix) && line.contains("): pending ("))
-        .unwrap();
-    let detail = terminal
-        .handle_line(&format!("status {did}"))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        detail
-            .lines()
-            .filter(|line| line.contains("): pending ("))
-            .collect::<Vec<_>>(),
-        [row]
+async fn detail_with_pending(control: &Control, did: &str) -> Box<Details> {
+    let details = control.show(did).await;
+    assert!(
+        details
+            .device
+            .issues
+            .iter()
+            .any(|i| matches!(i, Issue::Pending(_)))
     );
-    detail
+    let list = Catalog::new(&control.publication).list(None, None, true);
+    assert_eq!(
+        list.devices.iter().find(|d| d.did == did),
+        Some(&details.device)
+    );
+    details
 }
 
 fn assert_reasons(status: &AdapterStatus, did: &str, reasons: &[&str]) {
@@ -150,9 +144,14 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                 })
                 .await;
 
-                let detail = terminal_detail_with_pending(control, "one").await;
-                assert!(detail.contains("503") && detail.contains("one read 2.2"));
-                assert!(detail.contains("light:2"));
+                let detail = detail_with_pending(control, "one").await;
+                assert!(detail.device.issues.iter().any(|issue| {
+                    let Issue::Pending(reason) = issue else {
+                        return false;
+                    };
+                    reason.contains("503") && reason.contains("one read 2.2")
+                }));
+                assert!(detail.functions.iter().any(|f| f.id == "light:2"));
                 let check_recovery = async |cleared: &str, remaining: &[&str]| {
                     until(|| {
                         statuses.borrow().last().is_some_and(|status| {
@@ -291,9 +290,17 @@ fn pending_first_description_keeps_the_confirmed_home_catalog_name() {
         assert_eq!(pending(&status, "two").name, "name two");
         assert_eq!(status.pending.len(), 2);
         assert!(!c.context.directory.borrow().devices.contains_key("foreign"));
-        let detail = terminal_detail_with_pending(&c, "one").await;
-        assert_eq!(detail.lines().count(), 1);
-        assert!(detail.starts_with("one (Living room light): pending (") && detail.contains("503"));
+        let detail = detail_with_pending(&c, "one").await;
+        assert_eq!(detail.device.status, DeviceStatusKind::Pending);
+        assert_eq!(detail.device.name, "Living room light");
+        assert!(detail.functions.is_empty());
+        assert!(
+            detail
+                .device
+                .issues
+                .iter()
+                .any(|i| matches!(i,Issue::Pending(reason) if reason.contains("503")))
+        );
     }));
 }
 

@@ -33,13 +33,15 @@ fn recreated_mesh_group_waits_for_its_own_description_and_gets_a_new_identity() 
         }
         c.context.request_sync();
         until(|| c.cloud.lock().unwrap().instance_reads.contains_key(urn)).await;
-        let list = c.terminal().handle_line("list").await.unwrap().unwrap();
+        let group = c.show("group.new").await;
+        assert!(!group.device.published);
+        assert!(group.group.unwrap().relation.is_physical);
         assert!(
-            list.contains(concat!(
-                "Group group.new (physical): not published ",
-                "(waiting for a usable native description)"
-            )),
-            "{list}"
+            group
+                .device
+                .issues
+                .iter()
+                .any(|i| matches!(i, Issue::Pending(_)))
         );
         assert!(c.context.physical(&new).is_none());
         assert!(
@@ -206,10 +208,15 @@ fn native_group_publication_preserves_complete_configuration_on_storage_failure(
         })
         .await;
         until(|| c.publication.failure().is_some()).await;
-        let terminal = c.terminal();
-        let report = terminal.handle_line("status").await.unwrap().unwrap();
-        assert!(report.contains("pending application"));
-        assert!(report.contains("Configuration apply failed:"));
+        let management = crate::management::bridge::Management::new(
+            c.context.diagnostics().auth,
+            c.store.path().parent().unwrap().into(),
+            5540,
+        );
+        management.publish(c.publication.clone());
+        let configuration = management.status().await.configuration.unwrap();
+        assert!(configuration.pending);
+        assert_eq!(configuration.failure, c.publication.failure());
         assert_eq!(c.context.graph.borrow().rules, derived.rules);
         assert!(c.publication.current().published_device(&added).is_some());
         assert_eq!(c.store.devices().load_configuration().unwrap(), old);

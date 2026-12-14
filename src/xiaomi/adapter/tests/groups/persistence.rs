@@ -171,36 +171,26 @@ fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
             assert!(c.publication.current().published_device(member).is_none());
         }
 
-        // Terminal renders the effective hidden member and its membership.
-        let status = crate::terminal::AuthStatus::new(
-            crate::xiaomi::auth::AuthReport::for_test(
-                crate::xiaomi::auth::AuthenticationState::NotSignedIn,
-                None,
-                crate::xiaomi::auth::CertificateUpdate::NotNeeded,
-                0,
-            ),
-            "/bin/migate".into(),
-            "/data".into(),
-        );
-        let terminal = crate::terminal::bridge::Context::committed(c.publication.clone(), &status);
-        let list = terminal.handle_line("list").await.unwrap().unwrap();
-        let help = terminal.handle_line("help").await.unwrap().unwrap();
-        assert!(help.contains(&format!(
-            "Configuration: root version {}.",
+        let detail = c.show("one").await;
+        assert_eq!(
+            detail.root_version,
             c.publication.current().configuration.root_version
-        )));
-        // The installed entries keep every real source ref; a hidden member
-        // is a normal row marked hidden with its confirmed memberships.
-        assert!(list.contains("one (name one):"), "{list}");
-        assert!(list.contains("Matter: hidden or reserved;"), "{list}");
-        assert!(
-            list.contains("Group group-1 (virtual): published."),
-            "{list}"
         );
-        let detail = terminal.handle_line("status one").await.unwrap().unwrap();
+        assert_eq!(detail.device.name, "name one");
+        assert!(!detail.device.published);
+        assert_eq!(
+            detail.device.functions[0].hidden,
+            Some(Hidden::GroupMember(vec!["group-1".into()]))
+        );
         assert!(
-            detail.contains("Group group-1 (virtual): published."),
-            "{detail}"
+            detail
+                .memberships
+                .iter()
+                .any(|m| m.did == "group-1" && !m.physical && m.published)
+        );
+        assert_eq!(
+            Catalog::new(&c.publication).lookup("one").unwrap().0,
+            &detail.device
         );
 
         // Withdraw the confirmed relation (record present, empty membership);
@@ -233,10 +223,13 @@ fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
             group_before.configuration_version + 1
         );
         until(|| c.publication.current().published_device(&one).is_some()).await;
-        let list = terminal.handle_line("list").await.unwrap().unwrap();
+        let catalog = Catalog::new(&c.publication);
+        let group_row = catalog.lookup("group-1").unwrap().0;
+        assert!(!group_row.published);
         assert!(
-            list.contains("group-1 (native group): not published (confirmed empty relation)."),
-            "{list}"
+            group_row
+                .issues
+                .contains(&Issue::Publication("confirmed empty relation".into()))
         );
 
         // A fresh restart restores the withdrawn relation, the published member
@@ -289,21 +282,13 @@ fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
             assert_eq!(restored.endpoint, original.endpoint);
             assert!(opened.current().published_device(member).is_some());
         }
-        let status = crate::terminal::AuthStatus::new(
-            crate::xiaomi::auth::AuthReport::for_test(
-                crate::xiaomi::auth::AuthenticationState::NotSignedIn,
-                None,
-                crate::xiaomi::auth::CertificateUpdate::NotNeeded,
-                0,
-            ),
-            "/bin/migate".into(),
-            "/data".into(),
-        );
-        let terminal = crate::terminal::bridge::Context::committed(Rc::new(opened), &status);
-        let list = terminal.handle_line("list").await.unwrap().unwrap();
+        let catalog = Catalog::new(&opened);
+        let group_row = catalog.lookup("group-1").unwrap().0;
+        assert!(!group_row.published);
         assert!(
-            list.contains("group-1 (native group): not published (confirmed empty relation)."),
-            "{list}"
+            group_row
+                .issues
+                .contains(&Issue::Publication("confirmed empty relation".into()))
         );
 
         c.cloud.lock().unwrap().catalog_groups.clear();
@@ -325,14 +310,9 @@ fn restart_restores_group_and_hidden_member_identity_and_effective_status() {
         assert!(!deleted.admitted(&group));
         assert_eq!(deleted.root_version, root_after);
         assert_eq!(deleted.max_endpoint, saved.max_endpoint);
-        assert!(
-            c.terminal()
-                .handle_line("list")
-                .await
-                .unwrap()
-                .unwrap()
-                .lines()
-                .all(|line| !line.contains("group-1"))
-        );
+        assert!(matches!(
+            Catalog::new(&c.publication).lookup("group-1"),
+            Err(SelectionError::UnknownDevice(_))
+        ));
     }));
 }

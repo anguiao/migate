@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn terminal_lists_each_curtain_value_source_and_subscription() {
+fn management_lists_each_curtain_value_source_and_subscription() {
     block_on(rig().run(|c| async move {
         c.announce();
         let control = &c;
@@ -15,33 +15,37 @@ fn terminal_lists_each_curtain_value_source_and_subscription() {
             .await;
             peer.notify_value_at("one", CURRENT, json!(38), Some(201), false);
             until(|| curtain(control).current_position.source_time == Some(201)).await;
-            for command in ["list", "status one"] {
-                let text = terminal(control, command).await;
-                for (label, property) in [
-                    ("Current position: 38%", "property 2.3"),
-                    ("Target position: 80%", "property 2.4"),
-                    ("Status: opening", "property 2.2"),
-                ] {
-                    let line = text.lines().find(|line| line.contains(label)).unwrap();
-                    for expected in [
-                        property,
-                        "received at",
-                        "observation source hub",
-                        "hub subscription ready",
-                    ] {
-                        assert!(line.contains(expected), "missing {expected}: {line}");
-                    }
-                    if property == "property 2.3" {
-                        assert!(line.contains("upstream time 201"), "{line}");
-                    }
-                }
-            }
-            for command in ["on one curtain:2", "off one curtain:2"] {
-                let text = terminal(control, command).await;
+            let details = control.show("one").await;
+            let FunctionState::Curtain { curtain: current } = &details.functions[0].state else {
+                panic!()
+            };
+            assert_eq!(current, &curtain(control));
+            assert_eq!(current.current_position.value, Some(38));
+            assert!(
+                current.current_position.received_at.is_some()
+                    && current.target_position.received_at.is_some()
+                    && current.status.received_at.is_some()
+            );
+            let communication = details.communication.unwrap();
+            for binding in [CURRENT, TARGET, STATUS] {
+                let property = communication.functions[0]
+                    .properties
+                    .iter()
+                    .find(|p| p.binding == binding)
+                    .unwrap();
+                assert_eq!(property.observation_source, Some(PathKind::Local));
                 assert!(
-                    text.contains("device does not support this command"),
-                    "{text}"
+                    property
+                        .subscriptions
+                        .iter()
+                        .any(|s| s.source == PathKind::Local && s.ready)
                 );
+            }
+            for on in [true, false] {
+                assert!(matches!(
+                    control.power("one", "curtain:2", on).await,
+                    Err(DeviceError::Selection(SelectionError::Unsupported { .. }))
+                ));
             }
             assert_eq!(peer.count("rpcReq", "one", 0), 0);
         })
@@ -71,22 +75,27 @@ fn curtain_unknown_and_individual_read_failure_are_visible_and_clear_on_recovery
             })
             .await;
             assert_eq!(curtain(control).target_position.value, None);
-            for command in ["list", "status one"] {
-                let text = terminal(control, command).await;
-                let target = text
-                    .lines()
-                    .find(|line| line.contains("Target position: unknown"))
-                    .unwrap();
-                for expected in [
-                    "upstream time unknown",
-                    "received at unknown",
-                    "observation source unknown",
-                    "property 2.4",
-                    "read: one read 2.4",
-                ] {
-                    assert!(target.contains(expected), "missing {expected}: {text}");
-                }
-            }
+            let details = control.show("one").await;
+            let FunctionState::Curtain { curtain: current } = &details.functions[0].state else {
+                panic!()
+            };
+            assert_eq!(current.target_position.value, None);
+            assert_eq!(current.target_position.received_at, None);
+            assert_eq!(current.target_position.source_time, None);
+            let communication = details.communication.unwrap();
+            let target = communication.functions[0]
+                .properties
+                .iter()
+                .find(|p| p.binding == TARGET)
+                .unwrap();
+            assert_eq!(target.observation_source, None);
+            assert!(
+                target
+                    .read_problem
+                    .as_ref()
+                    .unwrap()
+                    .contains("one read 2.4")
+            );
             peer.state.borrow_mut().read_fail.clear();
             work(control).refresh_property("curtain:2", TARGET);
             until(|| {

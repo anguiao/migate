@@ -135,13 +135,16 @@ fn run_boot(directory: &Path, boot: u16, previous_subscription: Option<u32>) -> 
             if boot > 1 {
                 group_request(&client, false).await;
             }
-            for (command, power) in if initial {
-                [("off", false), ("on", true)]
-            } else {
-                [("on", true), ("off", false)]
-            } {
+            for power in [!initial, initial] {
                 wait_committed(&state).await;
-                super::super::terminal_command(&device, command).await;
+                device.functions()[0]
+                    .execute(if power {
+                        crate::device::Command::On
+                    } else {
+                        crate::device::Command::Off
+                    })
+                    .await
+                    .unwrap();
                 expect_report(&client, id, Some(power), None).await.unwrap();
             }
             wait_committed(&state).await;
@@ -166,7 +169,14 @@ fn run_boot(directory: &Path, boot: u16, previous_subscription: Option<u32>) -> 
                 .power()
                 .and_then(crate::device::Power::value)
                 .unwrap();
-            super::super::terminal_command(&device, if final_power { "on" } else { "off" }).await;
+            device.functions()[0]
+                .execute(if final_power {
+                    crate::device::Command::On
+                } else {
+                    crate::device::Command::Off
+                })
+                .await
+                .unwrap();
             expect_report(&client, id, Some(final_power), None)
                 .await
                 .unwrap();
@@ -199,7 +209,7 @@ fn run_boot(directory: &Path, boot: u16, previous_subscription: Option<u32>) -> 
 }
 
 #[test]
-fn test_fabric_groups_and_subscription_survive_restarts_and_report_terminal_changes() {
+fn test_fabric_groups_and_subscription_survive_restarts_and_report_external_changes() {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {

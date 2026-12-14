@@ -16,7 +16,7 @@ use crate::{
 };
 
 impl SourceEntry {
-    /// Build a source view for terminal tests; group views come from the real
+    /// Build a source view for tests; group views come from the real
     /// source install path, never from this helper.
     pub(crate) fn for_test(native: NativeDescription, physical: PhysicalDevice) -> Self {
         Self { native, physical }

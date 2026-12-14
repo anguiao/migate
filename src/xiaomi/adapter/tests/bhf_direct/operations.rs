@@ -273,23 +273,21 @@ fn diagnostics_show_low_speed_and_shared_candidates_without_hub() {
                         && work(control).shared_feedback().source == Some(PathKind::Direct)
                 })
                 .await;
-                let text = status_text(control);
-                assert!(
-                    text.contains(
-                        "Low-speed control: candidates direct, cloud; selected direct."
-                    ),
-                    "{text}"
-                );
-                assert!(
-                    text.contains(
-                        "Legacy feedback group: candidates direct, cloud; selected read direct; last observed direct;"
-                    ),
-                    "{text}"
-                );
-                assert!(
-                    !text.contains("Low-speed control: candidates hub"),
-                    "{text}"
-                );
+                let communication = control.show(DID).await.communication.unwrap();
+                let low = communication
+                    .functions
+                    .iter()
+                    .find(|f| f.function == BLOW)
+                    .unwrap()
+                    .low_speed
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(low.candidates, [PathKind::Direct, PathKind::Cloud]);
+                assert_eq!(low.selected, Some(PathKind::Direct));
+                let feedback = communication.shared_feedback.unwrap();
+                assert_eq!(feedback.candidates, low.candidates);
+                assert_eq!(feedback.selected_read, low.selected);
+                assert_eq!(feedback.source, Some(PathKind::Direct));
             })
             .await;
         })
@@ -313,14 +311,19 @@ fn low_speed_diagnostics_use_cloud_when_direct_is_unavailable() {
                     .is_some_and(|fan| fan.power.value.is_some())
         })
         .await;
-        let text = status_text(&c);
-        assert!(
-            text.contains("Low-speed control: candidates cloud; selected cloud."),
-            "{text}"
-        );
-        assert!(
-            text.contains("Legacy feedback group: candidates cloud; selected read cloud;"),
-            "{text}"
-        );
+        let communication = c.show(DID).await.communication.unwrap();
+        let low = communication
+            .functions
+            .iter()
+            .find(|f| f.function == BLOW)
+            .unwrap()
+            .low_speed
+            .as_ref()
+            .unwrap();
+        assert_eq!(low.candidates, [PathKind::Cloud]);
+        assert_eq!(low.selected, Some(PathKind::Cloud));
+        let feedback = communication.shared_feedback.unwrap();
+        assert_eq!(feedback.candidates, low.candidates);
+        assert_eq!(feedback.selected_read, low.selected);
     }));
 }

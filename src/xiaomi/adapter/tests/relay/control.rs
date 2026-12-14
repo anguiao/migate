@@ -37,13 +37,7 @@ fn unpublished_relays_are_read_and_controlled_per_channel_without_optimism() {
             })
             .await;
             let mut changes = two.subscribe();
-            let terminal = control.terminal();
-            let result = terminal
-                .handle_line("on one relay:3")
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(result.contains("command accepted"), "{result}");
+            control.assert_power("one", "relay:3", true).await;
             assert_eq!(two.snapshot().power(), Some(Power::Off));
             assert_eq!(peer.count("rpcReq", "one", 3), 1);
             assert_eq!(peer.count("rpcReq", "one", 2), 0);
@@ -63,12 +57,7 @@ fn unpublished_relays_are_read_and_controlled_per_channel_without_optimism() {
             assert_eq!(changes.changed().await.power(), Some(Power::On));
             assert_eq!(one.snapshot().power(), Some(Power::Off));
             assert_eq!(three.snapshot().power(), Some(Power::Off));
-            let result = terminal
-                .handle_line("off one relay:3")
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(result.contains("command accepted"), "{result}");
+            control.assert_power("one", "relay:3", false).await;
             assert_eq!(two.snapshot().power(), Some(Power::On));
             assert_eq!(peer.count("rpcReq", "one", 3), 2);
         })

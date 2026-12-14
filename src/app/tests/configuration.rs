@@ -1,11 +1,9 @@
-use super::{outlet, status};
+use super::outlet;
 use crate::storage::tests::database::open_database;
 use crate::{
-    app::App, storage::Store, terminal::bridge::Context,
-    xiaomi::adapter::tests::app_source::AppSource,
+    app::App, app::catalog::Catalog, storage::Store, xiaomi::adapter::tests::app_source::AppSource,
 };
 use diesel::{connection::SimpleConnection, prelude::*, sql_query, sql_types::Text};
-use futures_lite::future::block_on;
 use std::rc::Rc;
 
 #[test]
@@ -105,19 +103,8 @@ fn startup_restores_the_independently_committed_removal_and_versions() {
         store.matter().get(subscription).unwrap().unwrap(),
         b"home subscription"
     );
-    let status = status(&store);
-    let terminal = Context::committed(app, &status);
-    let output = block_on(terminal.handle_line("status")).unwrap().unwrap();
-    assert!(
-        output.contains(&format!("root version {}", saved.root_version)),
-        "{output}"
-    );
-    assert!(
-        !block_on(terminal.handle_line("list"))
-            .unwrap()
-            .unwrap()
-            .contains("Test Outlet")
-    );
+    assert_eq!(app.current().configuration.root_version, saved.root_version);
+    assert!(Catalog::new(&app).lookup("test-outlet").is_err());
 }
 
 #[test]
@@ -202,12 +189,10 @@ fn descriptions_from_the_previous_home_are_not_visible_for_the_same_did() {
             .descriptions
             .is_empty()
     );
-    let status = status(&store);
-    let terminal = Context::committed(app, &status);
-    let list = block_on(terminal.handle_line("list")).unwrap().unwrap();
-    assert!(!list.contains("Test Outlet"), "{list}");
-    let detail = block_on(terminal.handle_line("status test-outlet"))
-        .unwrap()
-        .unwrap();
-    assert!(detail.starts_with("Unknown device DID."), "{detail}");
+    let catalog = Catalog::new(&app);
+    assert!(catalog.list(None, None, false).devices.is_empty());
+    assert!(matches!(
+        catalog.lookup("test-outlet"),
+        Err(crate::app::catalog::SelectionError::UnknownDevice(_))
+    ));
 }

@@ -111,7 +111,6 @@ pub(in super::super) struct Rig {
 pub(in super::super) struct Control {
     pub(in super::super) uid: String,
     pub(in super::super) publication: Rc<crate::app::App>,
-    terminal_status: crate::terminal::AuthStatus,
     pub(in super::super) ready: Option<TopologyReady>,
     pub(in super::super) store: Store,
     pub(in super::super) context: Rc<crate::xiaomi::adapter::state::Context>,
@@ -903,16 +902,10 @@ impl Rig {
             self.driver.run().await?;
             future::pending::<Result<(), AdapterError>>().await
         };
-        let terminal_status = crate::terminal::AuthStatus::new(
-            context.credentials.borrow().report(clock.wall()),
-            "/bin/migate".into(),
-            "/data".into(),
-        );
         let testing = test(Control {
             uid: self.uid.clone(),
             ready: Some(self.ready),
             publication: publication.clone(),
-            terminal_status,
             cloud_client: self.source.cloud.clone(),
             store: self.store,
             context,
@@ -955,8 +948,35 @@ impl Rig {
     }
 }
 impl Control {
-    pub(in super::super) fn terminal(&self) -> crate::terminal::bridge::Context<'_> {
-        crate::terminal::bridge::Context::committed(self.publication.clone(), &self.terminal_status)
+    pub(in super::super) async fn show(&self, did: &str) -> Box<Details> {
+        show_device(&self.publication, did).await
+    }
+    pub(in super::super) async fn power(
+        &self,
+        did: &str,
+        id: &str,
+        on: bool,
+    ) -> Result<DeviceResult, DeviceError> {
+        execute(
+            &self.publication,
+            &Request::SetPower {
+                target: Target {
+                    device: did.into(),
+                    function: Some(id.into()),
+                },
+                on,
+            },
+        )
+        .await
+    }
+    pub(in super::super) async fn assert_power(&self, did: &str, id: &str, on: bool) {
+        assert_eq!(
+            self.power(did, id, on).await,
+            Ok(DeviceResult::Accepted(crate::device::FunctionKey::new(
+                DeviceKey::new("xiaomi", did),
+                id
+            )))
+        );
     }
 
     pub(in super::super) fn reopen_adapter(&self) -> (XiaomiAdapter, TopologyReady) {

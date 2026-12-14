@@ -290,7 +290,7 @@ fn fan_pushless_device_keeps_local_reads_and_uses_cloud_notifications() {
 }
 
 #[test]
-fn fan_partial_baseline_and_terminal_show_per_property_diagnostics() {
+fn fan_partial_baseline_and_management_show_per_property_diagnostics() {
     block_on(rig().run(|c| async move {
         c.announce();
         let peer = peer();
@@ -311,28 +311,36 @@ fn fan_partial_baseline_and_terminal_show_per_property_diagnostics() {
             .await;
             assert_eq!(fan(control).speed.value, None);
             assert_eq!(fan(control).swing.value, None);
-            let result = control
-                .terminal()
-                .handle_line("status one")
-                .await
-                .unwrap()
-                .unwrap();
-            for (value, binding) in [
-                ("Power: on;", "property 2.1"),
-                ("Native mode: 1;", "property 2.3"),
-                ("Speed: unknown;", "property 8.1"),
-                ("Horizontal swing: unknown;", "property 2.4"),
-            ] {
-                assert!(
-                    result
-                        .lines()
-                        .any(|line| line.trim_start().starts_with(value) && line.contains(binding)),
-                    "missing {binding} on {value} line: {result}"
-                );
+            let details = control.show("one").await;
+            let recognition = details.recognition.unwrap();
+            assert_eq!(recognition.category, "fan");
+            assert!(recognition.core.iter().any(|id| id == "fan:2"));
+            assert!(
+                recognition
+                    .patches
+                    .iter()
+                    .any(|p| p.id == "dmaker.fan.straight-wind")
+            );
+            assert_eq!(
+                details.functions[0].state,
+                FunctionState::Fan { fan: fan(control) }
+            );
+            let communication = details.communication.unwrap();
+            let properties = &communication.functions[0].properties;
+            for binding in [POWER, MODE, SPEED, SWING] {
+                assert!(properties.iter().any(|p| p.binding == binding));
             }
-            for expected in ["Category: fan", "fan:2: core", "dmaker.fan.straight-wind"] {
-                assert!(result.contains(expected), "missing {expected}: {result}");
-            }
+            assert_eq!(
+                properties
+                    .iter()
+                    .find(|p| p.binding == MODE)
+                    .unwrap()
+                    .native_mode
+                    .as_ref()
+                    .unwrap()
+                    .value,
+                Some(1)
+            );
             peer.release_property("one", SPEED, json!({"value": 40, "updateTime": 30}))
                 .await;
             until(|| {
@@ -435,33 +443,38 @@ fn fan_first_failed_read_is_reported_until_automatic_retry_succeeds() {
                     .property_problem("fan:2", MODE)
                     .is_none()
             );
-            let status = crate::terminal::AuthStatus::new(
-                control.context.diagnostics().auth.clone(),
-                "/bin/migate".into(),
-                "/data".into(),
-            );
-            for command in ["list", "status one"] {
-                let text = crate::terminal::bridge::Context::committed(
-                    control.publication.clone(),
-                    &status,
-                )
-                .handle_line(command)
-                .await
-                .unwrap()
-                .unwrap();
-                let line = text
-                    .lines()
-                    .find(|line| line.contains("Speed: level 40/100"))
-                    .unwrap();
-                for expected in [
-                    "property 8.1",
-                    "observation source hub",
-                    "read: one read 8.1",
-                    "hub subscription ready",
-                ] {
-                    assert!(line.contains(expected), "missing {expected}: {line}");
+            let details = control.show("one").await;
+            let info = &details.functions[0];
+            assert!(matches!(
+                info.capabilities,
+                Capabilities::Fan {
+                    speed_count: 100,
+                    ..
                 }
-            }
+            ));
+            assert!(
+                matches!(&info.state, FunctionState::Fan { fan } if fan.speed.value == Some(40))
+            );
+            let communication = details.communication.unwrap();
+            let speed = communication.functions[0]
+                .properties
+                .iter()
+                .find(|p| p.binding == SPEED)
+                .unwrap();
+            assert_eq!(speed.observation_source, Some(PathKind::Local));
+            assert!(
+                speed
+                    .read_problem
+                    .as_ref()
+                    .unwrap()
+                    .contains("one read 8.1")
+            );
+            assert!(
+                speed
+                    .subscriptions
+                    .iter()
+                    .any(|s| s.source == PathKind::Local && s.ready)
+            );
             peer.state.borrow_mut().read_fail.clear();
             until(|| {
                 let recovered = work(control)

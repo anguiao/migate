@@ -28,7 +28,7 @@ fn fan_light_peer(power: bool) -> Rc<Peer> {
 }
 
 #[test]
-fn terminal_describes_optional_recognition_failure_separately_from_connectivity() {
+fn management_describes_optional_recognition_failure_separately_from_connectivity() {
     block_on(Rig::light("yeelink.light.strip6").run(|c| async move {
         c.announce();
         let peer = Rc::new(Peer::default());
@@ -37,18 +37,16 @@ fn terminal_describes_optional_recognition_failure_separately_from_connectivity(
         let control = &c;
         c.peer(peer, |_peer| async move {
             until(|| control.context.active_notification("one") == Some(PathKind::Local)).await;
-            let text = control
-                .terminal()
-                .handle_line("status one")
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                text.contains("Recognition issue light:2: RGB") && text.contains("range"),
-                "{text}"
+            let details = control.show("one").await;
+            let recognition = details.recognition.unwrap();
+            assert!(recognition.diagnostics.iter().any(|d| d.target == "light:2"
+                && d.reason.contains("RGB")
+                && d.reason.contains("range")));
+            assert!(details.device.functions.iter().any(|f| f.id == "light:2"));
+            assert_eq!(
+                details.communication.unwrap().notification_source,
+                Some(PathKind::Local)
             );
-            assert!(!text.contains("Not connected light:2"), "{text}");
-            assert!(text.contains("Notification source: hub"), "{text}");
         })
         .await;
     }));
@@ -68,17 +66,8 @@ fn fan_light_routes_commands_and_feedback_to_their_own_bindings() {
                     && fan.snapshot().fan().unwrap().speed.value == Some(1)
             })
             .await;
-            let terminal = control.terminal();
-            for command in ["on one light:2", "off one fan:3"] {
-                assert!(
-                    terminal
-                        .handle_line(command)
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .contains("command accepted")
-                );
-            }
+            control.assert_power("one", "light:2", true).await;
+            control.assert_power("one", "fan:3", false).await;
             let writes = peer
                 .state
                 .borrow()

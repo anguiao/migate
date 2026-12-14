@@ -52,25 +52,28 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
         None,
     );
     context.pending_description("one", "new admission awaiting description".into());
-    let status = crate::terminal::AuthStatus::new(
-        context.diagnostics().auth,
-        "/bin/migate".into(),
-        "/data".into(),
-    );
-    let terminal = crate::terminal::bridge::Context::committed(app.clone(), &status);
-    let detail = block_on(terminal.handle_line("status one"))
-        .unwrap()
+    let detail = block_on(show_device(&app, "one"));
+    assert_eq!(detail.device.status, DeviceStatusKind::Pending);
+    let pending = context
+        .diagnostics()
+        .pending
+        .into_iter()
+        .find(|p| p.did == "one")
         .unwrap();
     assert!(
-        detail.lines().count() == 1 && detail.contains("new admission awaiting description"),
-        "{detail}"
+        pending
+            .reason
+            .contains("new admission awaiting description")
     );
-    let list = block_on(terminal.handle_line("list")).unwrap().unwrap();
+    assert!(
+        detail
+            .device
+            .issues
+            .contains(&Issue::Pending(pending.reason))
+    );
     assert_eq!(
-        list.lines()
-            .filter(|line| line.starts_with("one ("))
-            .collect::<Vec<_>>(),
-        [detail.as_str()]
+        Catalog::new(&app).list(Some("one"), None, false).devices,
+        [detail.device]
     );
 
     // A new admission remains pending while the retained neighbor awaits its description.
@@ -118,15 +121,15 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
     let saved = rig.store.devices().load_configuration().unwrap();
     assert!(saved.admitted(&key));
     assert!(saved.device(&key).unwrap().endpoint > before.max_endpoint);
-    for command in ["list", "status one"] {
-        let text = block_on(terminal.handle_line(command)).unwrap().unwrap();
-        assert!(
-            text.lines()
-                .any(|line| line.starts_with("one (") && !line.contains("pending (")),
-            "{text}"
-        );
-        assert!(!text.contains("source retired"), "{text}");
-    }
+    let detail = block_on(show_device(&app, "one"));
+    assert_ne!(detail.device.status, DeviceStatusKind::Pending);
+    assert!(!detail.device.issues.iter().any(
+        |issue| matches!(issue,Issue::Unavailable(reason) if reason.contains("source retired"))
+    ));
+    assert_eq!(
+        Catalog::new(&app).list(Some("one"), None, false).devices,
+        [detail.device]
+    );
 }
 
 /// A group whose native control description is unchanged must keep its

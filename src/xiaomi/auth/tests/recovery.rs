@@ -434,16 +434,11 @@ fn stopped_recovery_does_not_invalidate_a_working_saved_session() {
     let (auth, account, _, _) = recovery_service(&store, RecoveryResponse::Rejected);
     let report = block_on(auth.check()).unwrap();
     assert!(report.is_success(), "{report:?}");
-    let output = crate::terminal::format_report(
-        &report,
-        NOW,
-        std::path::Path::new("migate"),
-        std::path::Path::new("/data"),
+    assert!(matches!(report.mijia, AuthenticationState::Authenticated));
+    assert_eq!(
+        report.recovery_stop,
+        Some(RecoveryStop::VerificationRequired)
     );
-    assert!(output.contains("Mijia session: available."));
-    assert!(output.contains("Account recovery: stopped"));
-    assert!(output.contains("https://www.mi.com/"));
-    assert!(output.contains("auth login"));
     assert_eq!(account.try_iter().count(), 0);
     assert_eq!(store.xiaomi().load().unwrap(), Some(original));
 }

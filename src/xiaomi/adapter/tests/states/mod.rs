@@ -187,7 +187,7 @@ fn cloud_reads(c: &Control, binding: PropertyBinding) -> usize {
 
 mod baseline;
 mod catalog;
+mod diagnostics;
 mod observations;
 mod ordering;
 mod sources;
-mod terminal;

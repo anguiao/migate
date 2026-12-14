@@ -319,13 +319,11 @@ fn invalid_legacy_ack_is_shown_as_uncertain_by_the_command_diagnostics() {
             let last = device.commands[0].last.as_ref().unwrap();
             assert_eq!(last.actual_path, Some(PathKind::Direct));
             assert!(matches!(last.steps[0].receipt, StepReceipt::Uncertain(_)));
-            let terminal = control.terminal();
-            let text = terminal
-                .handle_line(&format!("status {did}"))
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(text.contains("result uncertain"), "{text}");
+            let communication = control.show(did).await.communication.unwrap();
+            assert_eq!(
+                communication.commands[0].last.as_ref().unwrap().steps,
+                last.steps
+            );
             assert_eq!(
                 peer.requests
                     .lock()
