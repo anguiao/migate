@@ -12,7 +12,7 @@ use crate::{
     app::catalog::{Alias, Operation, SelectionError},
     device::FunctionKey,
     management::{
-        RelayType, Request,
+        Request,
         device::{Change, DeviceError, DeviceResult, Setting},
     },
 };
@@ -120,8 +120,7 @@ impl Terminal {
                 change,
             } => {
                 let value = match setting {
-                    Setting::Relay(RelayType::Light) => "Home mapping: light".into(),
-                    Setting::Relay(RelayType::Switch) => "Home mapping: switch".into(),
+                    Setting::Relay(kind) => format!("Home mapping: {}", kind.as_str()),
                     Setting::Sensor(Some(k)) => format!("Temperature source: {}", key(k)),
                     Setting::Sensor(None) => "Temperature source: unbound".into(),
                 };

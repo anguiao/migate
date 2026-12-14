@@ -9,7 +9,6 @@ use crate::{
         App,
         catalog::{Alias, Catalog, DeviceList, Operation, SelectionError},
     },
-    configuration,
     device::{Command, CommandError, FunctionKey},
 };
 use serde::{Deserialize, Serialize};
@@ -99,13 +98,7 @@ pub(crate) async fn execute(app: &App, request: &Request) -> Result<DeviceResult
         Request::MapRelay { target, kind } => {
             let key = select(target, Operation::Relay)?.key;
             let pending = catalog.current.derived.published_relays.contains(&key);
-            let change = app.map_relay_type(
-                &key,
-                match kind {
-                    RelayType::Switch => configuration::RelayType::Switch,
-                    RelayType::Light => configuration::RelayType::Light,
-                },
-            );
+            let change = app.map_relay_type(&key, *kind);
             (key, Setting::Relay(*kind), change, pending)
         }
         Request::Bind { target, source } => {

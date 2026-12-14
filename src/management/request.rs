@@ -1,3 +1,4 @@
+use super::RelayType;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -13,13 +14,6 @@ pub struct Filter {
     pub query: Option<String>,
     pub kind: Option<String>,
     pub issues: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RelayType {
-    Switch,
-    Light,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

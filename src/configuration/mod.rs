@@ -110,7 +110,7 @@ pub(crate) struct RelayChannel {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RelayType {
+pub enum RelayType {
     Switch,
     Light,
 }

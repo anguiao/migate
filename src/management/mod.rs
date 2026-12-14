@@ -3,6 +3,7 @@ pub mod device;
 pub(crate) mod local;
 mod request;
 
+pub use crate::configuration::RelayType;
 use crate::{
     app::catalog::{Candidate, Catalog, Operation},
     xiaomi::auth::AuthService,
@@ -12,7 +13,7 @@ use bridge::{
     Phase, Status,
 };
 use device::{DeviceError, DeviceResult};
-pub use request::{Filter, RelayType, Request, Target};
+pub use request::{Filter, Request, Target};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]

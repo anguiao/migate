@@ -1,6 +1,7 @@
 mod diagnostics;
 
 use super::*;
+use crate::configuration;
 use crate::storage::tests::{XiaomiTestFixture, xiaomi_credentials};
 use crate::{
     storage::{Store, tests::fixtures},
@@ -227,7 +228,7 @@ fn split_alias_and_ambiguous_panel_do_not_change_relay_mapping() {
     );
     assert_eq!(
         before.functions[0].relay.as_ref().unwrap().mapping,
-        configuration::RelayType::Switch
+        RelayType::Switch
     );
     let t = Target {
         function: Some("relay:2".into()),
@@ -251,7 +252,7 @@ fn split_alias_and_ambiguous_panel_do_not_change_relay_mapping() {
     assert_eq!(after.root_version, before.root_version + 1);
     let relay = after.functions[0].relay.as_ref().unwrap();
     assert_eq!(relay.saved_mode, Some(RelayMode::Wired));
-    assert_eq!(relay.mapping, configuration::RelayType::Light);
+    assert_eq!(relay.mapping, RelayType::Light);
     assert_eq!(relay.identity.unique_id, config.relay_channels[0].unique_id);
     source.scope(configuration::Scope {
         home_id: "new".into(),
