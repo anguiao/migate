@@ -38,6 +38,7 @@ fn unsupported_device_stays_visible_without_an_error_color() {
         recognition: None,
         battery: None,
         battery_binding: None,
+        battery_service_missing: false,
         refresh_trigger: None,
         functions: vec![],
         communication: None,
@@ -101,24 +102,57 @@ fn relay_publication_distinguishes_parent_and_channel_endpoints() {
     }
 }
 
-fn contact_app() -> (tempfile::TempDir, AppSource, App) {
+fn sensor_app(model: &str, description: &str) -> (tempfile::TempDir, AppSource, App) {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
     fixtures::planned(
         &store,
         vec![SourceFixture::new(
             "sensor",
-            "isa.magnet.dw2hl",
-            serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/isa-dw2hl-v1.json"
-            ))
-            .unwrap(),
+            model,
+            serde_json::from_str(description).unwrap(),
         )],
     );
     let source = AppSource::new(&store, None);
     source.confirm_all();
     let app = App::open(source.handle.clone(), store);
     (directory, source, app)
+}
+
+fn contact_app() -> (tempfile::TempDir, AppSource, App) {
+    sensor_app(
+        "isa.magnet.dw2hl",
+        include_str!("../../../../tests/fixtures/miot/isa-dw2hl-v1.json"),
+    )
+}
+
+#[test]
+fn absent_optional_battery_service_is_only_reported_in_verbose_details() {
+    let (_directory, _source, app) = sensor_app(
+        "lumi.sensor_ht.gl02",
+        include_str!("../../../../tests/fixtures/miot/lumi-gl02-v1.json"),
+    );
+    app.current().entries[0]
+        .physical
+        .set_availability(crate::device::Availability::Available);
+    let catalog = Catalog::new(&app);
+    // The offline fixture still has a real notification sync problem.
+    let affected = catalog.list(None, None, true);
+    assert_eq!(affected.counts.issues, 1);
+    assert!(matches!(
+        affected.devices[0].issues.as_slice(),
+        [crate::app::catalog::Issue::Sync(_)]
+    ));
+    for verbose in [false, true] {
+        let request = Request::Show {
+            device: "sensor".into(),
+            verbose,
+        };
+        let data = block_on(execute(&app, &request)).unwrap();
+        let text = terminal().device(&request, &data);
+        assert_eq!(text.contains("No battery service"), verbose, "{text}");
+        assert!(!text.contains("Battery problem"), "{text}");
+    }
 }
 
 #[test]
@@ -200,22 +234,10 @@ fn recognition_issues_identify_the_affected_function_once_in_each_view() {
 
 #[test]
 fn stale_sensor_measurement_and_diagnostics_use_the_same_snapshot() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    fixtures::planned(
-        &store,
-        vec![SourceFixture::new(
-            "sensor",
-            "miaomiaoce.sensor_ht.t6",
-            serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"
-            ))
-            .unwrap(),
-        )],
+    let (_directory, _source, app) = sensor_app(
+        "miaomiaoce.sensor_ht.t6",
+        include_str!("../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"),
     );
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
     let sensor = Catalog::new(&app)
         .select("sensor", None, Operation::SensorSource)
         .unwrap()

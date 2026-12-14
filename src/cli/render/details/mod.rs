@@ -256,6 +256,8 @@ impl Report<'_> {
         }
         if let Some(b) = d.battery_binding {
             self.field("Battery property", binding(b))
+        } else if d.battery_service_missing {
+            self.field("Battery", "No battery service")
         }
         if let Some(b) = d.refresh_trigger {
             self.field("Refresh trigger", binding(b))

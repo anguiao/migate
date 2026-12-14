@@ -255,6 +255,13 @@ impl ParsedDevice {
     pub(crate) fn battery_issue(&self) -> Option<&str> {
         self.battery_issue.as_deref()
     }
+    pub(crate) fn battery_service_missing(&self) -> bool {
+        self.battery_issue() == Some(super::super::MISSING_BATTERY_SERVICE)
+    }
+    pub(crate) fn battery_problem(&self) -> Option<&str> {
+        self.battery_issue()
+            .filter(|_| !self.battery_service_missing())
+    }
     pub(crate) fn is_read_only(&self) -> bool {
         !self.functions.is_empty()
             && self

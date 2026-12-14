@@ -34,6 +34,8 @@ pub(crate) use native::{NativeDescription, ReadInput, RelatedScope, SHARED_FEEDB
 pub(crate) use repair::{RepairPlan, compose_group_light};
 pub(crate) use source::{RawDescription, SourceDescription, SourceDiagnostic};
 
+const MISSING_BATTERY_SERVICE: &str = "battery service is missing";
+
 pub(crate) fn is_load_panel_type(value: &str) -> bool {
     description::Urn::parse(value).is_ok_and(|urn| is_load_panel_urn(&urn))
 }
@@ -190,7 +192,7 @@ fn recognize_device(
         });
     }
     let (battery, mut battery_issue) = sensor::battery(&description);
-    if battery_issue.as_deref() == Some("battery service is missing")
+    if battery_issue.as_deref() == Some(MISSING_BATTERY_SERVICE)
         && functions
             .iter()
             .all(|function| !function.kind().is_read_only())

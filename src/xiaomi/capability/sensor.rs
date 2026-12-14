@@ -127,7 +127,7 @@ pub(super) fn battery(instance: &Description<'_>) -> (Option<BatteryBinding>, Op
         .filter(|service| service.urn.standard("service", "battery", BATTERY_SERVICE))
         .collect::<Vec<_>>();
     let service = match services.as_slice() {
-        [] => return (None, Some("battery service is missing".into())),
+        [] => return (None, Some(super::MISSING_BATTERY_SERVICE.into())),
         [service] => *service,
         _ => return (None, Some("multiple battery services".into())),
     };

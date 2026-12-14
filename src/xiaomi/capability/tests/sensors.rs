@@ -348,8 +348,13 @@ fn absent_invalid_or_non_notifying_battery_is_diagnosed_and_omitted() {
                 .as_str()
                 .is_some_and(|urn| urn.contains("service:battery:"))
         });
+    let device = parse_device(sensor_key(), &missing).unwrap();
+    assert!(device.battery().is_none());
+    assert!(device.battery_service_missing());
+    assert!(device.battery_problem().is_none());
+    assert_eq!(device.functions().len(), 2);
+    assert!(device.is_read_only());
     for (description, expected) in [
-        (missing, "battery"),
         {
             let mut value = sensor_description();
             battery_property_mut(&mut value)["access"] = json!(["read"]);
@@ -373,7 +378,8 @@ fn absent_invalid_or_non_notifying_battery_is_diagnosed_and_omitted() {
     ] {
         let device = parse_device(sensor_key(), &description).unwrap();
         assert!(device.battery().is_none());
-        let issue = device.battery_issue().expect("battery diagnosis");
+        assert!(!device.battery_service_missing());
+        let issue = device.battery_problem().expect("battery diagnosis");
         assert!(
             issue.to_ascii_lowercase().contains(expected),
             "{expected}: {issue}"

@@ -24,6 +24,7 @@ pub(crate) struct Details {
     pub recognition: Option<RecognitionMetadata>,
     pub battery: Option<BatterySnapshot>,
     pub battery_binding: Option<PropertyBinding>,
+    pub battery_service_missing: bool,
     pub refresh_trigger: Option<PropertyBinding>,
     pub functions: Vec<FunctionDetails>,
     pub communication: Option<Communication>,
@@ -276,6 +277,7 @@ impl Details {
             recognition,
             battery: entry.and_then(|e| e.physical.battery_snapshot()),
             battery_binding: native.and_then(|n| n.battery()).map(|b| b.property()),
+            battery_service_missing: native.is_some_and(|n| n.battery_service_missing()),
             refresh_trigger: native.and_then(|n| n.refresh_trigger()),
             functions,
             communication: catalog

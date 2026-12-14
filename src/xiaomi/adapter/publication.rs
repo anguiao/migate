@@ -616,7 +616,7 @@ impl SourceHandle {
                 device
                     .native
                     .as_ref()
-                    .and_then(|native| native.device().battery_issue()),
+                    .and_then(|native| native.device().battery_problem()),
             );
         }
         // Install the configuration and graph together before starting consumers

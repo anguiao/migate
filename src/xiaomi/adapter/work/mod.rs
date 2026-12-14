@@ -93,7 +93,7 @@ impl DeviceWork {
     ) -> Self {
         sink.initialize(&native);
         let key = native.device().key().clone();
-        let battery_issue = native.device().battery_issue().map(str::to_owned);
+        let battery_issue = native.device().battery_problem().map(str::to_owned);
         Self {
             key,
             native,

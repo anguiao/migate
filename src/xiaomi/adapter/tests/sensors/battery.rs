@@ -549,7 +549,7 @@ fn battery_read_and_subscription_diagnostics_remain_independent() {
 }
 
 #[test]
-fn a_restored_sensor_without_battery_still_reports_why_capability_is_missing() {
+fn a_restored_sensor_without_battery_has_no_battery_failure() {
     block_on(
         Rig::custom_lights(&[(
             "sensor",
@@ -570,13 +570,7 @@ fn a_restored_sensor_without_battery_still_reports_why_capability_is_missing() {
             })
             .await;
             let status = battery_status(&c.context, "sensor");
-            assert!(
-                status
-                    .battery_problem
-                    .as_deref()
-                    .is_some_and(|problem| problem.contains("battery service is missing")),
-                "{status:?}"
-            );
+            assert!(status.battery_problem.is_none(), "{status:?}");
             assert_eq!(battery(&c.context, "sensor"), None);
         }),
     );
