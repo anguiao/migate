@@ -47,6 +47,9 @@ md-5 = "0.11"
 async-lock = "3"
 if-addrs = "0.15"
 tempfile = "3"
+reedline = "0.53.0"
+crossterm = "0.29.0"
+unicode-width = "0.2.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rs-matter = { version = "0.5.1", features = ["astro-dnssd", "groups", "persistent-subscriptions"] }
@@ -55,6 +58,7 @@ rs-matter = { version = "0.5.1", features = ["astro-dnssd", "groups", "persisten
 rs-matter = { version = "0.5.1", features = ["groups", "persistent-subscriptions", "zbus"] }
 
 [dev-dependencies]
+nix = { version = "0.31", features = ["term", "poll"] }
 flume = { version = "0.12", default-features = false, features = ["async"] }
 rcgen = { version = "0.14", features = ["x509-parser"] }
 x509-parser = { version = "0.18", features = ["verify"] }

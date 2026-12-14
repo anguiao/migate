@@ -1,5 +1,6 @@
-//! Local command grammar and offline output. No socket or filesystem access.
+//! Local command grammar, output and interactive input.
 mod definition;
+pub mod editor;
 mod parse;
 mod words;
 
