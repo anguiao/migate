@@ -1,6 +1,9 @@
+#[path = "support/pty.rs"]
+mod pty;
 mod support;
 
 use migate::management::{Request, Target};
+use pty::Terminal;
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
@@ -496,4 +499,188 @@ fn interrupting_a_pending_login_releases_authentication_and_keeps_other_sessions
     bridge.stop("-TERM");
     let store = migate::storage::Store::open(dir).unwrap();
     assert!(store.xiaomi().load().unwrap().is_none());
+}
+
+const ACCEPTED: &str = r#"{"success":{"Device":{"Accepted":{"device":{"source":"xiaomi","id":"123"},"id":"light:2"}}}}"#;
+const STATUS: Request = Request::Status { verbose: false };
+
+fn status_reply(socket: &mut BufReader<UnixStream>) {
+    let status = serde_json::json!({"success": {"Status": {
+        "version": "test", "uptime_seconds": 10, "data_dir": "/tmp/test",
+        "configured_port": 5577, "phase": "WaitingForLogin", "issues": []
+    }}});
+    writeln!(socket.get_mut(), "{status}").unwrap();
+}
+
+fn session(peer: &Peer) -> (Terminal, BufReader<UnixStream>) {
+    let mut terminal = Terminal::start(peer.directory.path());
+    let mut socket = peer.receive(STATUS);
+    status_reply(&mut socket);
+    let welcome = terminal.prompt("Connected");
+    assert!(
+        welcome.contains("Waiting for login. Run auth login."),
+        "{welcome}"
+    );
+    (terminal, socket)
+}
+
+fn menu(terminal: &mut Terminal, socket: &mut BufReader<UnixStream>) {
+    use migate::app::catalog::{Candidate, Operation};
+    terminal.send("on \t");
+    expect_request(
+        socket,
+        Request::Candidates {
+            operation_filter: Some(Operation::Power),
+            device: None,
+            target: None,
+        },
+    );
+    let candidates = ["Room A", "Room B", "厨房"]
+        .into_iter()
+        .enumerate()
+        .map(|(id, name)| Candidate {
+            id: id.to_string(),
+            name: name.into(),
+            insert: name.into(),
+            kinds: vec!["light".into()],
+            state: None,
+        })
+        .collect::<Vec<_>>();
+    let reply = serde_json::json!({"success": {"Candidates": candidates}});
+    writeln!(socket.get_mut(), "{reply}").unwrap();
+    terminal.expect("Room A", "↑↓ select");
+}
+
+fn expect_on(socket: &mut BufReader<UnixStream>, device: &str) {
+    expect_request(
+        socket,
+        Request::SetPower {
+            on: true,
+            target: Target {
+                device: device.into(),
+                function: None,
+            },
+        },
+    );
+}
+
+#[test]
+fn interrupt_after_submission_discards_the_connection_and_resumes_input() {
+    let peer = Peer::new();
+    let (mut terminal, mut socket) = session(&peer);
+    menu(&mut terminal, &mut socket);
+    terminal.send("R\t\r");
+    terminal.expect("migate> on \"Room B\"", "");
+    // Editing the accepted text must change the first submitted request.
+    terminal.send("\x7f!\r");
+    expect_on(&mut socket, "Room B!");
+    terminal.interrupt();
+    let output = terminal.prompt("Result unknown");
+    assert!(output.contains("Check with show 'Room B!'."), "{output}");
+    assert!(socket.fill_buf().unwrap().is_empty());
+    assert_eq!(
+        peer.listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    terminal.send("status\r");
+    let mut next = peer.receive(STATUS);
+    // The old peer may already get a broken pipe when sending its late receipt.
+    let _ = writeln!(socket.get_mut(), "{ACCEPTED}");
+    status_reply(&mut next);
+    let output = terminal.prompt(SIGNED_OUT);
+    assert!(!output.contains("Command accepted"), "{output}");
+    terminal.exit("exit\r", true);
+    assert!(next.fill_buf().unwrap().is_empty());
+}
+
+#[test]
+fn interactive_history_is_shared_live_and_cleared_only_in_its_directory() {
+    let peer = Peer::new();
+    let (mut a, mut first) = session(&peer);
+    let (mut b, mut second) = session(&peer);
+    let other = Peer::new();
+    let (mut c, mut third) = session(&other);
+    for (terminal, socket, keys) in [
+        (&mut a, &mut first, "sta\t\r"),
+        (&mut b, &mut second, "\x1b[A\r"),
+        (&mut c, &mut third, "status\r"),
+    ] {
+        terminal.send(keys);
+        expect_request(socket, STATUS);
+        status_reply(socket);
+        terminal.prompt(SIGNED_OUT);
+    }
+    a.send("auth logout\r");
+    expect_request(&mut first, Request::Logout);
+    writeln!(first.get_mut(), "{LOGGED_OUT}").unwrap();
+    a.prompt("Signed out");
+    b.send("history clear\r");
+    b.expect("Clear all command history? [y/N]", "");
+    b.send("\r");
+    b.prompt("\r\n");
+    b.send("\x12stat\r");
+    expect_request(&mut second, STATUS);
+    status_reply(&mut second);
+    b.prompt(SIGNED_OUT);
+    b.send("history\r");
+    b.prompt("3  status");
+    b.send("history clear\r");
+    b.expect("Clear all command history? [y/N]", "");
+    b.send("y\r");
+    b.prompt("History cleared.");
+    a.send("\x1b[A\r");
+    a.prompt("\r\n");
+    a.exit("\x04", true);
+    b.exit("exit\r", true);
+    c.exit("exit\r", true);
+    assert_eq!(
+        fs::read_to_string(peer.directory.path().join("history")).unwrap(),
+        ""
+    );
+    assert_eq!(
+        fs::read_to_string(other.directory.path().join("history")).unwrap(),
+        "status\n"
+    );
+}
+
+#[test]
+fn menu_navigation_cancel_and_cursor_editing_submit_only_confirmed_lines() {
+    let peer = Peer::new();
+    let (mut terminal, mut socket) = session(&peer);
+    for (keys, name) in [("\x1b[Z\r\r", "厨房"), ("\x1b[B\x1b[A\r\r", "Room A")] {
+        menu(&mut terminal, &mut socket);
+        terminal.send(keys);
+        expect_on(&mut socket, name);
+        writeln!(socket.get_mut(), "{ACCEPTED}").unwrap();
+        terminal.prompt("Command accepted");
+    }
+    menu(&mut terminal, &mut socket);
+    terminal.send("\x1b");
+    terminal.expect("migate> on ", "");
+    terminal.send("厨房\r");
+    expect_on(&mut socket, "厨房");
+    writeln!(socket.get_mut(), "{ACCEPTED}").unwrap();
+    terminal.prompt("Command accepted");
+    terminal.send("\t\x1b[Z");
+    terminal.expect("› help", "");
+    terminal.send("abc\x03");
+    terminal.prompt("abc\r\n");
+    terminal.send("sttus\x1b[D\x1b[D\x1b[Da\r");
+    expect_request(&mut socket, STATUS);
+    status_reply(&mut socket);
+    terminal.prompt(SIGNED_OUT);
+    terminal.exit("\x04", true);
+    assert_eq!(
+        fs::read_to_string(peer.directory.path().join("history")).unwrap(),
+        "on 厨房 \non \"Room A\" \non 厨房\nstatus\n"
+    );
+}
+
+#[test]
+fn failed_interactive_connection_does_not_create_history() {
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let mut terminal = Terminal::start(directory.path());
+    terminal.expect("Bridge not running", "migate run");
+    terminal.exit("", false);
+    assert!(!directory.path().join("history").exists());
 }
