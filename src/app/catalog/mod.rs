@@ -185,7 +185,16 @@ impl Catalog {
                     d.issues
                         .push(Issue::Publication("missing group instance type".into()));
                 }
-                if current.derived.member_issues.contains_key(did) {
+                if current
+                    .derived
+                    .member_issues
+                    .get(did)
+                    .is_some_and(|issues| {
+                        issues
+                            .iter()
+                            .any(|issue| access.can_view_group_issue(issue))
+                    })
+                {
                     d.issues
                         .push(Issue::Publication("unresolved group members".into()));
                 }

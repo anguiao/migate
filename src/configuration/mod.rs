@@ -7,7 +7,9 @@
 
 use crate::{
     device::{DeviceKey, FunctionKey, PhysicalDeviceDescription, RelayMode},
-    xiaomi::capability::{NativeDescription, RawDescription, RepairPlan, SourceDescription},
+    xiaomi::capability::{
+        GroupIssue, NativeDescription, RawDescription, RepairPlan, SourceDescription,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -156,7 +158,7 @@ impl Default for CommittedConfiguration {
 pub(crate) struct ServedDevice {
     pub description: PhysicalDeviceDescription,
     pub repair: Option<RepairPlan>,
-    pub repair_reason: Option<String>,
+    pub repair_reason: Option<GroupIssue>,
 }
 
 /// One derived picture of a configuration: served logical descriptions, the
@@ -170,7 +172,7 @@ pub(crate) struct DerivedConfiguration {
     pub published_relays: BTreeSet<FunctionKey>,
     pub groups: BTreeMap<String, GroupRelation>,
     pub memberships: BTreeMap<FunctionKey, BTreeSet<String>>,
-    pub member_issues: BTreeMap<String, Vec<String>>,
+    pub member_issues: BTreeMap<String, Vec<GroupIssue>>,
     pub rules: BTreeMap<String, GroupRule>,
 }
 

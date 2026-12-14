@@ -63,6 +63,28 @@ pub(crate) fn confirmed(devices: Vec<SourceFixture>) -> (TempDir, AppSource, App
     (directory, source, app)
 }
 
+pub(crate) fn light_group() -> (TempDir, AppSource, App) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let group = fixture(
+        "group",
+        "mijia.light.group3",
+        include_str!("../../../../tests/fixtures/miot/mijia-group3-v3.json"),
+    );
+    let mut relation = fixtures::relation("group", &["member", "other"], true, true);
+    relation.model = group.model().into();
+    relation.instance_type = Some(group.instance_type().into());
+    let mut configuration = fixtures::planned(&store, vec![light("member"), light("other"), group]);
+    configuration.groups.push(relation);
+    store
+        .xiaomi()
+        .fixture_replace(&xiaomi_credentials("account"))
+        .unwrap();
+    fixtures::save(&store, &configuration);
+    let (source, app) = open_confirmed(store);
+    (directory, source, app)
+}
+
 pub(crate) fn split_panel(
     configure: impl FnOnce(&mut [RelayChannel]),
 ) -> (TempDir, AppSource, App) {

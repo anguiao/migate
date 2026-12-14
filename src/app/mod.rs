@@ -25,6 +25,7 @@ use crate::{
     matter,
     storage::{Identity, StorageError, Store},
     xiaomi::adapter::publication::{PreparedSources, SourceEntry, SourceHandle},
+    xiaomi::capability::GroupIssue,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -50,6 +51,15 @@ pub(crate) struct ConfigurationAccess {
     pub(crate) descriptions: BTreeSet<DeviceKey>,
     pub(crate) groups: BTreeSet<String>,
     pub(crate) configurable_devices: BTreeSet<DeviceKey>,
+}
+
+impl ConfigurationAccess {
+    pub(crate) fn can_view_group_issue(&self, issue: &GroupIssue) -> bool {
+        match issue {
+            GroupIssue::Group(_) => true,
+            GroupIssue::Member(key, _) => self.descriptions.contains(key),
+        }
+    }
 }
 
 /// A complete, not yet committed plan together with its owned activation

@@ -112,24 +112,7 @@ fn pending_records_preserve_runtime_and_count_each_did_once() {
 
 #[test]
 fn group_records_are_query_only_and_hidden_members_remain_operable() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    let group = fixture(
-        "group",
-        "mijia.light.group3",
-        include_str!("../../../../tests/fixtures/miot/mijia-group3-v3.json"),
-    );
-    let mut relation = fixtures::relation("group", &["member", "other"], true, true);
-    relation.model = group.model().into();
-    relation.instance_type = Some(group.instance_type().into());
-    let mut configuration = fixtures::planned(&store, vec![light("member"), light("other"), group]);
-    configuration.groups.push(relation);
-    store
-        .xiaomi()
-        .fixture_replace(&xiaomi_credentials("account"))
-        .unwrap();
-    fixtures::save(&store, &configuration);
-    let (_source, app) = apps::open_confirmed(store);
+    let (_directory, _source, app) = apps::light_group();
     let catalog = Catalog::new(&app);
     assert_eq!(catalog.list(None, None, false).counts.total, 3);
     assert_eq!(catalog.lookup("record-group").unwrap().0.did, "group");

@@ -1,7 +1,7 @@
 use super::{CommittedConfiguration, DerivedConfiguration, GroupRelation, GroupRule, ServedDevice};
 use crate::{
     device::{DeviceKey, FunctionDescription, FunctionKey},
-    xiaomi::capability::NativeDescription,
+    xiaomi::capability::{GroupIssue, NativeDescription},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,7 +75,7 @@ struct DerivationDevice<'a> {
 /// candidate configuration. Unresolved members never claim a function.
 struct ResolvedMembers {
     members: Vec<FunctionKey>,
-    issues: Vec<String>,
+    issues: Vec<GroupIssue>,
 }
 
 fn resolve_members(
@@ -85,8 +85,9 @@ fn resolve_members(
     let mut members = Vec::new();
     let mut issues = Vec::new();
     for did in &group.members {
+        let issue = |reason: &str| GroupIssue::Member(DeviceKey::new("xiaomi", did), reason.into());
         let Some(native) = natives.get(did) else {
-            issues.push(format!("member {did} description is missing"));
+            issues.push(issue("description is missing"));
             continue;
         };
         let lights = native
@@ -100,8 +101,8 @@ fn resolve_members(
                 native.device().key().clone(),
                 function.id(),
             )),
-            [] => issues.push(format!("member {did} has no valid light function")),
-            _ => issues.push(format!("member {did} light function is ambiguous")),
+            [] => issues.push(issue("has no valid light function")),
+            _ => issues.push(issue("light function is ambiguous")),
         }
     }
     ResolvedMembers { members, issues }
@@ -233,11 +234,8 @@ fn derive_served(
             (key, function)
         })
         .collect::<Vec<_>>();
-    let composed = crate::xiaomi::capability::compose_group_light(
-        function,
-        &members,
-        resolved.issues.first().map(String::as_str),
-    );
+    let composed =
+        crate::xiaomi::capability::compose_group_light(function, &members, resolved.issues.first());
     ServedDevice {
         description: description.with_light_profile(function.id(), composed.profile),
         repair: composed.repair,

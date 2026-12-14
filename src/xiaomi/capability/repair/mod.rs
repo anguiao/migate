@@ -5,13 +5,29 @@
 
 use super::ParsedFunction;
 
-use crate::device::{FunctionKey, LightProfile, TemperatureInterval};
+use crate::device::{DeviceKey, FunctionKey, LightProfile, TemperatureInterval};
 
 /// The committed RGB repair inputs for one native group.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RepairPlan {
     /// Exact effective member functions in the order carried by the relation.
     pub(crate) members: Vec<FunctionKey>,
+}
+
+/// Keep the affected member separate until the caller checks its visibility.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum GroupIssue {
+    Group(&'static str),
+    Member(DeviceKey, String),
+}
+
+impl std::fmt::Display for GroupIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Group(reason) => f.write_str(reason),
+            Self::Member(key, reason) => write!(f, "member {} {reason}", key.id),
+        }
+    }
 }
 
 /// The logical published color-temperature interval.
@@ -44,13 +60,13 @@ fn effective_temperature_range(
 pub(crate) struct GroupLight {
     pub(crate) profile: LightProfile,
     pub(crate) repair: Option<RepairPlan>,
-    pub(crate) reason: Option<String>,
+    pub(crate) reason: Option<GroupIssue>,
 }
 
 pub(crate) fn compose_group_light(
     group: &ParsedFunction,
     members: &[(&FunctionKey, &ParsedFunction)],
-    unresolved: Option<&str>,
+    unresolved: Option<&GroupIssue>,
 ) -> GroupLight {
     let light = group
         .lighting()
@@ -78,9 +94,11 @@ pub(crate) fn compose_group_light(
     let plan = if light.color().is_some() {
         Ok(None)
     } else if !matches!(profile, LightProfile::ColorTemperature(_)) {
-        Err("native group cannot be extended with RGB".into())
+        Err(GroupIssue::Group(
+            "native group cannot be extended with RGB",
+        ))
     } else if let Some(reason) = unresolved {
-        Err(reason.to_owned())
+        Err(reason.clone())
     } else {
         rgb_members(members).map(Some)
     };
@@ -103,9 +121,9 @@ pub(crate) fn compose_group_light(
     }
 }
 
-fn rgb_members(members: &[(&FunctionKey, &ParsedFunction)]) -> Result<RepairPlan, String> {
+fn rgb_members(members: &[(&FunctionKey, &ParsedFunction)]) -> Result<RepairPlan, GroupIssue> {
     if members.is_empty() {
-        return Err("native group has no effective members".into());
+        return Err(GroupIssue::Group("native group has no effective members"));
     }
     let mut keys = Vec::with_capacity(members.len());
     for (key, function) in members {
@@ -115,9 +133,9 @@ fn rgb_members(members: &[(&FunctionKey, &ParsedFunction)]) -> Result<RepairPlan
             .color()
             .is_none()
         {
-            return Err(format!(
-                "member {} {} lacks the RGB light contract",
-                key.device.id, key.id
+            return Err(GroupIssue::Member(
+                key.device.clone(),
+                format!("{} lacks the RGB light contract", key.id),
             ));
         }
         keys.push((*key).clone());

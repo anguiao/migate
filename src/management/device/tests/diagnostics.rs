@@ -5,6 +5,30 @@ use crate::device::{
 };
 
 #[test]
+fn group_diagnostics_exclude_departed_members_before_the_catalog_refreshes() {
+    let (_dir, source, app) = apps::light_group();
+    assert!(
+        show(&app, "group")
+            .group
+            .unwrap()
+            .relation
+            .members
+            .iter()
+            .any(|m| m == "other")
+    );
+    source.remove("other").unwrap();
+    let details = show(&app, "group");
+    let group = details.group.as_ref().unwrap();
+    assert_eq!(group.relation.members, ["member"]);
+    assert!(group.member_issues.is_empty(), "{group:?}");
+    assert!(group.repair_reason.is_none());
+    assert!(!details.device.issues.iter().any(|issue| matches!(issue,
+        crate::app::catalog::Issue::Publication(reason) if reason == "unresolved group members"
+    )));
+    assert!(!serde_json::to_string(&details).unwrap().contains("other"));
+}
+
+#[test]
 fn communication_serializes_status_fields_alongside_command_summaries() {
     let (_directory, _source, app) = apps::confirmed(vec![apps::light("light")]);
     let communication = show(&app, "light").communication.unwrap();

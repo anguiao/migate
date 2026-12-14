@@ -31,7 +31,7 @@ pub(crate) use model::{
 };
 pub(crate) use native::LanProtocol;
 pub(crate) use native::{NativeDescription, ReadInput, RelatedScope, SHARED_FEEDBACK_CHANNEL};
-pub(crate) use repair::{RepairPlan, compose_group_light};
+pub(crate) use repair::{GroupIssue, RepairPlan, compose_group_light};
 pub(crate) use source::{RawDescription, SourceDescription, SourceDiagnostic};
 
 const MISSING_BATTERY_SERVICE: &str = "battery service is missing";

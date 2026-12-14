@@ -262,8 +262,18 @@ impl Details {
                 } else {
                     GroupSource::Native
                 },
-                repair_reason: served.and_then(|s| s.repair_reason.clone()),
-                member_issues: derived.member_issues.get(did).cloned().unwrap_or_default(),
+                repair_reason: served
+                    .and_then(|s| s.repair_reason.as_ref())
+                    .filter(|issue| catalog.access.can_view_group_issue(issue))
+                    .map(ToString::to_string),
+                member_issues: derived
+                    .member_issues
+                    .get(did)
+                    .into_iter()
+                    .flatten()
+                    .filter(|issue| catalog.access.can_view_group_issue(issue))
+                    .map(ToString::to_string)
+                    .collect(),
             }
         });
         let battery = entry.and_then(|e| e.physical.battery_snapshot());

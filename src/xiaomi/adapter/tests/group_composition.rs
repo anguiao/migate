@@ -439,6 +439,7 @@ fn native_rgb_uses_its_own_interface_even_with_an_unresolved_member() {
         assert_eq!(rule.members.len(), 1);
         assert!(
             current.derived.member_issues["group-1"][0]
+                .to_string()
                 .contains("member one description is missing")
         );
         group

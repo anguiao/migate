@@ -66,7 +66,7 @@ fn test_plan<'a>(
         .collect::<Vec<_>>();
     let composed = compose_group_light(group.unique_light().unwrap(), &members, None);
     match composed.reason {
-        Some(reason) => Err(reason),
+        Some(reason) => Err(reason.to_string()),
         None => Ok(composed.repair),
     }
 }
