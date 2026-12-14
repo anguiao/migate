@@ -1,10 +1,12 @@
 //! Local command grammar, output and interactive input.
+mod client;
 mod definition;
 pub mod editor;
 mod parse;
 pub(crate) mod render;
 mod words;
 
+pub use client::run_client;
 pub use definition::command;
 pub use parse::{parse_line, parse_shell};
 
