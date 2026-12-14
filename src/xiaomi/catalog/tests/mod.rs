@@ -358,14 +358,11 @@ fn unsupported_new_description_is_cached_with_a_recognition_diagnostic() {
     ))
     .unwrap();
     assert!(description.native.is_none());
-    assert!(
-        description
-            .raw
-            .diagnostic
-            .as_deref()
-            .unwrap()
-            .contains("no supported MIoT functions")
-    );
+    assert!(matches!(
+        &description.raw.diagnostic,
+        Some(crate::xiaomi::capability::SourceDiagnostic::Problem(reason))
+            if reason.contains("no supported MIoT functions")
+    ));
     assert_eq!(description.raw.instance, unsupported);
     assert_eq!(requests.try_iter().count(), 2);
 }

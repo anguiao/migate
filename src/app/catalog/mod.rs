@@ -6,7 +6,7 @@ mod state;
 use super::{App, ConfigurationAccess, EffectiveConfiguration};
 use crate::{
     device::{Availability, Capability, FunctionKind, RelayMode},
-    xiaomi::adapter::AdapterStatus,
+    xiaomi::{adapter::AdapterStatus, capability::SourceDiagnostic},
 };
 pub use selection::{Alias, Candidate, Operation, SelectionError};
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,7 @@ pub struct Device {
     pub did: String,
     pub name: String,
     pub status: Status,
+    pub unsupported: bool,
     pub issues: Vec<Issue>,
     pub published: bool,
     pub functions: Vec<FunctionInfo>,
@@ -126,8 +127,12 @@ impl Catalog {
             let d = devices
                 .entry(raw.key.id.clone())
                 .or_insert_with(|| Device::new(&raw.key.id, raw.name.as_deref()));
-            if let Some(reason) = &raw.diagnostic {
-                d.issues.push(Issue::Recognition(reason.clone()));
+            match &raw.diagnostic {
+                Some(SourceDiagnostic::UnsupportedDevice) => d.unsupported = true,
+                Some(SourceDiagnostic::Problem(reason)) => {
+                    d.issues.push(Issue::Recognition(reason.clone()));
+                }
+                None => {}
             }
         }
         for did in metadata.groups.keys() {
@@ -254,7 +259,7 @@ impl Catalog {
         aliases.retain(|_, alias| devices.contains_key(&alias.owner));
         let mut names = BTreeMap::<String, Vec<String>>::new();
         for d in devices.values_mut() {
-            if d.status == Status::NotPublished && d.issues.is_empty() {
+            if d.status == Status::NotPublished && !d.unsupported && d.issues.is_empty() {
                 d.status = Status::Pending;
                 d.issues
                     .push(Issue::Pending("awaiting a usable description".into()));
@@ -300,6 +305,7 @@ impl Device {
             did: did.into(),
             name: name.unwrap_or(did).into(),
             status: Status::NotPublished,
+            unsupported: false,
             issues: Vec::new(),
             published: false,
             functions: Vec::new(),

@@ -32,7 +32,7 @@ pub(crate) use model::{
 pub(crate) use native::LanProtocol;
 pub(crate) use native::{NativeDescription, ReadInput, RelatedScope, SHARED_FEEDBACK_CHANNEL};
 pub(crate) use repair::{RepairPlan, compose_group_light};
-pub(crate) use source::{RawDescription, SourceDescription};
+pub(crate) use source::{RawDescription, SourceDescription, SourceDiagnostic};
 
 pub(crate) fn is_load_panel_type(value: &str) -> bool {
     description::Urn::parse(value).is_ok_and(|urn| is_load_panel_urn(&urn))
@@ -58,7 +58,14 @@ pub(crate) fn parse_device_for_model(
     validate_source_identity(&key)?;
     // Groups are never classified here: admission comes only from confirmed
     // catalog relations, which call `parse_group` directly.
-    let description = description::Description::parse(instance)?;
+    recognize_device(key, model, description::Description::parse(instance)?)
+}
+
+fn recognize_device(
+    key: crate::device::DeviceKey,
+    model: &str,
+    description: description::Description<'_>,
+) -> Result<ParsedDevice, CapabilityError> {
     let mut diagnostics = Vec::new();
     let mut patches = Vec::new();
     let (mut functions, refresh_trigger) =

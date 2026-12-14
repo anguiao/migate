@@ -5,13 +5,28 @@ use crate::device::DeviceKey;
 use serde_json::Value;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum SourceDiagnostic {
+    UnsupportedDevice,
+    Problem(String),
+}
+
+impl std::fmt::Display for SourceDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedDevice => CapabilityError::UnsupportedDevice.fmt(f),
+            Self::Problem(reason) => f.write_str(reason),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RawDescription {
     pub(crate) key: DeviceKey,
     pub(crate) model: String,
     pub(crate) name: Option<String>,
     pub(crate) instance_type: String,
     pub(crate) instance: Value,
-    pub(crate) diagnostic: Option<String>,
+    pub(crate) diagnostic: Option<SourceDiagnostic>,
 }
 
 /// The source document and the effective model produced from that document.
@@ -47,7 +62,7 @@ impl RawDescription {
                 "instance type mismatch",
             ));
         }
-        Description::parse(&instance)?;
+        let description = Description::parse(&instance)?;
         if diagnostic
             .as_ref()
             .is_some_and(|value| value.is_empty() || value.chars().any(char::is_control))
@@ -56,6 +71,18 @@ impl RawDescription {
                 "recognition diagnostic",
             ));
         }
+        // Stored admissions carry the text only. Recover the category from the
+        // source document once, without interpreting a human-readable message.
+        let diagnostic = diagnostic.map(|reason| {
+            if matches!(
+                super::recognize_device(key.clone(), &model, description),
+                Err(CapabilityError::UnsupportedDevice)
+            ) {
+                SourceDiagnostic::UnsupportedDevice
+            } else {
+                SourceDiagnostic::Problem(reason)
+            }
+        });
         Ok(Self {
             key,
             model,
@@ -107,11 +134,13 @@ impl RawDescription {
                     NativeDescription::new(self.model.clone(), self.instance_type.clone(), device)?;
                 Some(native)
             }
-            Err(
-                error @ (CapabilityError::UnsupportedDevice | CapabilityError::NoCapabilities(_)),
-            )
+            Err(CapabilityError::UnsupportedDevice) => {
+                source.diagnostic = Some(SourceDiagnostic::UnsupportedDevice);
+                None
+            }
+            Err(error @ CapabilityError::NoCapabilities(_))
             | Err(error @ CapabilityError::InvalidGroup("group light is missing or ambiguous")) => {
-                source.diagnostic = Some(error.to_string());
+                source.diagnostic = Some(SourceDiagnostic::Problem(error.to_string()));
                 None
             }
             Err(error) => return Err(error),

@@ -11,6 +11,52 @@ use crate::{
 use futures_lite::future::block_on;
 
 #[test]
+fn unsupported_device_stays_visible_without_an_error_color() {
+    let device = Device {
+        did: "42".into(),
+        name: "客厅网关".into(),
+        status: Availability::NotPublished,
+        unsupported: true,
+        published: false,
+        issues: vec![],
+        functions: vec![],
+    };
+    let list = DeviceList {
+        devices: vec![device.clone()],
+        counts: Counts {
+            total: 1,
+            not_published: 1,
+            ..Counts::default()
+        },
+    };
+    let details = crate::management::device::Details {
+        device,
+        model: Some("lumi.gateway.mgl03".into()),
+        instance_type: None,
+        root_version: 1,
+        identity: None,
+        recognition: None,
+        battery: None,
+        battery_binding: None,
+        refresh_trigger: None,
+        functions: vec![],
+        communication: None,
+        group: None,
+        memberships: vec![],
+        configurable: false,
+    };
+    for expanded in [false, true] {
+        let t = terminal();
+        for text in [t.list(&list, expanded), t.show(&details, expanded)] {
+            assert!(text.contains("客厅网关") && text.contains("42"), "{text}");
+            assert!(text.contains("Not published"), "{text}");
+            assert!(text.contains("Unsupported MIoT device type"), "{text}");
+            assert!(!text.contains("\x1b[31m"), "{text}");
+        }
+    }
+}
+
+#[test]
 fn stale_sensor_measurement_and_diagnostics_use_the_same_snapshot() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();

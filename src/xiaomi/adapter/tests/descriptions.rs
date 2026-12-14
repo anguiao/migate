@@ -1,6 +1,6 @@
 use super::*;
 use crate::storage::tests::database::open_database;
-use crate::xiaomi::capability::PropertyBinding;
+use crate::xiaomi::capability::{PropertyBinding, SourceDiagnostic};
 use diesel::connection::SimpleConnection;
 
 const POWER: PropertyBinding = PropertyBinding { siid: 2, piid: 1 };
@@ -64,12 +64,7 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
         assert_eq!(raw.model, "lumi.gateway.mgl03");
         assert!(!raw.instance["services"].as_array().unwrap().is_empty());
         assert_eq!(raw.name.as_deref(), Some("Hall gateway"));
-        assert!(
-            raw.diagnostic
-                .as_deref()
-                .unwrap()
-                .contains("unsupported MIoT device type")
-        );
+        assert_eq!(raw.diagnostic, Some(SourceDiagnostic::UnsupportedDevice));
         let urn = raw.instance_type.clone();
         let reads = c.cloud.lock().unwrap().instance_reads[&urn];
         c.context.request_sync();
@@ -77,18 +72,25 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
         until(|| c.cloud.lock().unwrap().catalogs > catalogs).await;
         assert_eq!(c.cloud.lock().unwrap().instance_reads[&urn], reads);
         let detail = c.show("gateway").await;
-        assert!(detail.device.issues.iter().any(|issue| {
-            let Issue::Recognition(reason) = issue else {
-                return false;
-            };
-            reason.contains("unsupported MIoT device type")
-        }));
-        assert_eq!(
-            Catalog::new(&c.publication)
-                .list(Some("gateway"), None, true)
-                .devices,
-            [detail.device]
+        let catalog = Catalog::new(&c.publication);
+        let all = catalog.list(None, None, false);
+        assert_eq!(all.counts.not_published, 1);
+        assert_eq!(all.counts.issues, 0);
+        assert!(detail.device.unsupported);
+        assert_eq!(detail.device.status, DeviceStatusKind::NotPublished);
+        assert!(detail.device.issues.is_empty());
+        assert_eq!(all.devices, [detail.device]);
+        assert!(catalog.list(None, None, true).devices.is_empty());
+        assert_eq!(catalog.device_candidates(None)[0].id, "gateway");
+        let bridge = crate::management::bridge::Management::new(
+            c.publication.diagnostics().auth,
+            c.store.path().parent().unwrap().into(),
+            5540,
         );
+        bridge.publish(c.publication.clone());
+        let status = bridge.status().await;
+        assert_eq!(status.counts, Some(all.counts));
+        assert!(status.issues.is_empty());
         c.cloud.lock().unwrap().members.clear();
         c.context.request_sync();
         until(|| {
@@ -142,6 +144,22 @@ fn unsupported_source_is_cached_reported_and_removed_with_the_catalog() {
         );
         let app = crate::app::App::open(restored.source_handle(), c.store.clone());
         assert!(app.plan().unwrap().is_none());
+        let catalog = Catalog::new(&app);
+        assert_eq!(catalog.list(None, None, false).counts.not_published, 1);
+        assert!(catalog.list(None, None, true).devices.is_empty());
+        assert!(catalog.lookup("Hall gateway").unwrap().0.unsupported);
+        restored.source_handle().pending(
+            &raw.key,
+            &app.current().configuration,
+            "planning failed".into(),
+        );
+        let issues = Catalog::new(&app).list(None, None, true);
+        assert_eq!(issues.counts.pending, 1);
+        assert_eq!(issues.counts.issues, 1);
+        assert_eq!(
+            issues.devices[0].issues,
+            [Issue::Pending("planning failed".into())]
+        );
         assert_eq!(c.cloud.lock().unwrap().instance_reads, reads_before_restart);
     }));
 }

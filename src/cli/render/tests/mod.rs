@@ -21,6 +21,7 @@ fn lamp(name: &str) -> Device {
         did: "12345".into(),
         name: name.into(),
         published: true,
+        unsupported: false,
         issues: vec![],
         status: Availability::Available,
         functions: vec![FunctionInfo {

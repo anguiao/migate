@@ -441,6 +441,8 @@ show 345678901 -v
 
 概览与未筛选列表范围一致。列表按筛选后的整机和实际组 DID 去重，隐藏的实体灯组成员仍各算一台。已有运行实例的设备计入 `Available`、`Unavailable` 或 `Initializing`，其余优先计入 `Pending`，再计入 `Not published`。问题数单独按 DID 统计，可用设备也可能有待处理问题。用 `show` 查看待处理原因和仍在服务的功能。米家另分配的分路 DID 和灯组目录记录 DID 不单列，若可见可用 `show` 查询归属。控制和配置请改用整机 DID 与回路标识或实际组 DID。
 
+若 `list` 或 `show` 显示 `Not published` 和 `Unsupported MIoT device type`，表示 MiGate 暂不支持该设备类型。设备仍计入总数，只有另有问题时才会出现在 `list --issues` 中。功能识别失败或发布失败仍计入异常。
+
 ### 选择设备和功能
 
 ```text

@@ -401,11 +401,15 @@ fn admission_requires_confirmation_and_an_update_cannot_recreate_a_missing_row()
 
 #[test]
 fn unpublished_admission_changes_preserve_other_descriptions_and_publication() {
+    use crate::xiaomi::capability::SourceDiagnostic;
+
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let previous = seed(&store, vec![fixture("outlet", "cuco.plug.v3", OUTLET)]);
     let mut unsupported = fixture("unsupported", "vendor.not_recognized", OUTLET).raw;
-    unsupported.diagnostic = Some("No supported capabilities".into());
+    unsupported.diagnostic = Some(SourceDiagnostic::Problem(
+        "No supported capabilities".into(),
+    ));
     let mut candidate = previous.clone();
     candidate.descriptions.push(unsupported.clone());
     let confirmations = [unsupported.key].into_iter().collect();
@@ -421,7 +425,9 @@ fn unpublished_admission_changes_preserve_other_descriptions_and_publication() {
         .unwrap();
     assert_eq!(load(&store), candidate);
     let mut changed = candidate.clone();
-    changed.descriptions[1].diagnostic = Some("A different recognition issue".into());
+    changed.descriptions[1].diagnostic = Some(SourceDiagnostic::Problem(
+        "A different recognition issue".into(),
+    ));
     store
         .devices()
         .commit_topology(&candidate, &changed, &Default::default(), None)

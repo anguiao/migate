@@ -97,7 +97,7 @@ impl AdmissionRow {
             model: raw.model.clone(),
             name: raw.name.clone(),
             instance_type: raw.instance_type.clone(),
-            diagnostic: raw.diagnostic.clone(),
+            diagnostic: raw.diagnostic.as_ref().map(ToString::to_string),
             instance_json: serde_json::to_string(&raw.instance)
                 .map_err(|error| Error::SerializationError(error.into()))?,
             native_json: native.map(codec::encode).transpose()?,

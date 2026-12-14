@@ -2,13 +2,15 @@ use super::{Terminal, clean, padded};
 use crate::app::catalog::{Device, DeviceList, FunctionInfo, Hidden, Issue, State, Status};
 use unicode_width::UnicodeWidthStr;
 
-pub(super) fn availability(status: Status) -> (&'static str, &'static str) {
-    match status {
-        Status::Available => ("Available", "32"),
-        Status::Unavailable => ("Unavailable", "31"),
-        Status::Initializing => ("Initializing", "33"),
-        Status::Pending => ("Pending", "33"),
-        Status::NotPublished => ("Not published", "31"),
+pub(super) const UNSUPPORTED: &str = "Unsupported MIoT device type";
+
+pub(super) fn availability(device: &Device) -> (&'static str, Option<&'static str>) {
+    match device.status {
+        Status::Available => ("Available", Some("32")),
+        Status::Unavailable => ("Unavailable", Some("31")),
+        Status::Initializing => ("Initializing", Some("33")),
+        Status::Pending => ("Pending", Some("33")),
+        Status::NotPublished => ("Not published", (!device.issues.is_empty()).then_some("31")),
     }
 }
 pub(super) fn reason(issue: &Issue) -> String {
@@ -183,7 +185,7 @@ impl Terminal {
             + 2;
         let state = devices
             .iter()
-            .map(|d| availability(d.status).0.len())
+            .map(|d| availability(d).0.len())
             .max()
             .unwrap()
             + 2;
@@ -207,8 +209,8 @@ impl Terminal {
                     )
                 });
         for d in devices {
-            let (label, color) = availability(d.status);
-            let status = self.paint(color, label);
+            let (label, color) = availability(d);
+            let status = color.map_or_else(|| label.to_owned(), |c| self.paint(c, label));
             let (number, title) = (clean(&d.did), clean(&d.name));
             let mut visible = did + name + label.len();
             let mut row = if self.fits(visible) {
@@ -217,6 +219,9 @@ impl Terminal {
                 format!("{number}  {title}\n  {status}")
             };
             let mut notes = Vec::new();
+            if d.unsupported {
+                notes.push(UNSUPPORTED.into());
+            }
             if !expand {
                 let functions = clean(summary(d));
                 if !functions.is_empty() {

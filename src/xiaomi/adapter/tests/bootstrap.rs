@@ -1,6 +1,7 @@
 use super::*;
 use crate::storage::tests::database::open_database;
 use crate::storage::tests::fixtures::identity;
+use crate::xiaomi::capability::SourceDiagnostic;
 use diesel::connection::SimpleConnection;
 
 #[test]
@@ -26,8 +27,9 @@ fn previously_unsupported_cached_source_can_gain_its_first_function_on_startup()
     let fabric = rs_matter::persist::FABRIC_KEYS_START + 1;
     rig.store.matter().put(fabric, b"fabric").unwrap();
     previous.descriptions[0].name = Some("Cached outlet name".into());
-    previous.descriptions[0].diagnostic =
-        Some("previous rules did not recognize this source".into());
+    previous.descriptions[0].diagnostic = Some(SourceDiagnostic::Problem(
+        "previous rules did not recognize this source".into(),
+    ));
     crate::storage::tests::fixtures::save(&rig.store, &previous);
     let (restored, _) = rig.reopen_adapter();
     let app = crate::app::App::open(restored.source_handle(), rig.store.clone());

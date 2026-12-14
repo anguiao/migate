@@ -4,7 +4,7 @@ use super::{
     commands::{binding, intent, mode, speed},
     communication::times,
     key,
-    list::{availability, hidden, reading, reason},
+    list::{UNSUPPORTED, availability, hidden, reading, reason},
 };
 use crate::{
     app::catalog::{FunctionInfo, Issue},
@@ -96,8 +96,11 @@ impl Terminal {
         let dev = &d.device;
         r.heading(format!("{}  {}", dev.name, dev.did));
         r.field("Model", d.model.as_deref().unwrap_or("Unknown"));
-        let (label, color) = availability(dev.status);
-        r.colored("Availability", label, Some(color));
+        let (label, color) = availability(dev);
+        r.colored("Availability", label, color);
+        if dev.unsupported {
+            r.field("Reason", UNSUPPORTED);
+        }
         for issue in &dev.issues {
             if verbose
                 && match issue {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::xiaomi::capability::SourceDiagnostic;
 
 #[test]
 fn invalid_or_missing_local_capabilities_only_restrict_the_applicable_paths() {
@@ -144,11 +145,7 @@ fn supported_descriptions_and_selected_home_membership_remain_required() {
                     .iter()
                     .any(|raw| {
                         raw.key.id == "gateway"
-                            && raw
-                                .diagnostic
-                                .as_deref()
-                                .unwrap()
-                                .contains("unsupported MIoT device type")
+                            && raw.diagnostic == Some(SourceDiagnostic::UnsupportedDevice)
                     })
             );
             assert_eq!(control.context.physical_devices().len(), 1);
