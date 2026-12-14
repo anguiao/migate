@@ -299,7 +299,7 @@ fn invalid_legacy_ack_is_shown_as_uncertain_by_the_command_diagnostics() {
                 .await;
             assert!(matches!(
                 result,
-                Err(crate::device::CommandError::SendFailed(_))
+                Err(crate::device::CommandError::Uncertain(_))
             ));
             let status = control.context.diagnostics();
             let device = status.device(did).unwrap();

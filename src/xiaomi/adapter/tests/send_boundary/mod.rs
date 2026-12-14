@@ -191,6 +191,36 @@ fn a_rejected_local_power_step_stops_fan_and_air_conditioner_speed_commands() {
 }
 
 #[test]
+fn power_result_is_unknown_only_if_the_gateway_may_have_received_the_write() {
+    use crate::management::device::DeviceError;
+
+    for sent in [false, true] {
+        block_on(Rig::new(true, &["one"]).run(|c| async move {
+            let wire = Rc::new(Wire::default());
+            if sent {
+                wire.allow(usize::MAX);
+            }
+            let (_, driver) = local(&c, wire.clone());
+            let (_, (result, ())) = future::zip(
+                driver.run(|_| {}),
+                future::zip(c.power("one", "outlet:2", true), async {
+                    until(|| wire.polls.get() > 0).await;
+                    assert_eq!(!wire.written.borrow().is_empty(), sent);
+                    wire.fail();
+                }),
+            )
+            .await;
+            if sent {
+                assert!(matches!(result, Err(DeviceError::UnknownResult(ref key)) if key.device.id == "one"), "{result:?}");
+            } else {
+                assert!(matches!(result, Err(DeviceError::Control { .. })), "{result:?}");
+            }
+            assert!(c.cloud.lock().unwrap().property_writes.is_empty());
+        }));
+    }
+}
+
+#[test]
 fn command_diagnostics_record_no_local_submission_for_a_withdrawn_zero_byte_write() {
     let rig = Rig::new(true, &["one"]);
     rig.cloud.lock().unwrap().online.insert("one".into());

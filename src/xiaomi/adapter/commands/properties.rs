@@ -5,7 +5,7 @@ use super::super::{
     state::{Context, LogicalSink},
     work::DeviceWork,
 };
-use super::{DeviceWriteGate, command_error};
+use super::{CommandOperation, DeviceWriteGate};
 use crate::{
     device::CommandError,
     xiaomi::{
@@ -13,10 +13,11 @@ use crate::{
         central::{CentralError, RequestStage, SendDecision, SendHooks},
         cloud::{CloudError, CloudErrorKind},
         lan::{Client, Failure, RequestError, SendStage},
+        property::PropertyResults,
     },
 };
 use serde_json::Value;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, fmt::Display, rc::Rc};
 
 type AfterWrite =
     fn(&Context, &DeviceWork, &str, &[(PropertyBinding, Value)], &DeviceWriteGate, u64);
@@ -29,43 +30,63 @@ pub(super) fn cloud_command_error(error: &CloudError) -> CommandError {
         | CloudErrorKind::ActionRejected(code) => {
             CommandError::Rejected(format!("cloud code {code}"))
         }
-        _ => CommandError::SendFailed(error.to_string()),
+        CloudErrorKind::Unauthorized => CommandError::Rejected(error.to_string()),
+        _ => CommandError::Uncertain(error.to_string()),
     }
 }
-pub(super) fn cloud_receipt(error: &CloudError) -> StepReceipt {
-    if matches!(
-        error.kind(),
-        CloudErrorKind::Business(_)
-            | CloudErrorKind::PropertyRejected(_)
-            | CloudErrorKind::ActionRejected(_)
-            | CloudErrorKind::Unauthorized
-    ) {
-        StepReceipt::Rejected(error.to_string())
-    } else {
-        StepReceipt::Uncertain(error.to_string())
+
+fn local_command_error(error: &CentralError) -> CommandError {
+    match error {
+        CentralError::Timeout => CommandError::Timeout,
+        CentralError::Rejected(code) => CommandError::Rejected(format!("gateway code {code}")),
+        _ => CommandError::Uncertain(error.to_string()),
     }
 }
-pub(super) fn local_receipt(error: &CentralError) -> StepReceipt {
-    if matches!(error, CentralError::Rejected(_)) {
-        StepReceipt::Rejected(error.to_string())
-    } else {
-        StepReceipt::Uncertain(error.to_string())
-    }
-}
-pub(super) fn direct_receipt(error: &RequestError) -> StepReceipt {
-    if matches!(error.failure, Failure::Rejected(_)) {
-        StepReceipt::Rejected(error.to_string())
-    } else {
-        StepReceipt::Uncertain(error.to_string())
-    }
-}
-pub(super) fn direct_command_error(error: &RequestError) -> CommandError {
+
+fn direct_command_error(error: &RequestError) -> CommandError {
     match error.failure {
         Failure::Timeout => CommandError::Timeout,
         Failure::Rejected(code) => CommandError::Rejected(format!("device code {code}")),
-        _ => CommandError::SendFailed(error.to_string()),
+        _ => CommandError::Uncertain(error.to_string()),
     }
 }
+
+pub(super) fn failed_receipt(error: &CommandError, cause: impl Display) -> StepReceipt {
+    match error {
+        CommandError::Rejected(_) => StepReceipt::Rejected(cause.to_string()),
+        _ => StepReceipt::Uncertain(cause.to_string()),
+    }
+}
+
+/// Keep each correlated receipt even when an extra response invalidates the batch.
+fn record_results<E: Display>(
+    operation: &CommandOperation,
+    results: &PropertyResults<(), E>,
+    classify: fn(&E) -> CommandError,
+    invalid: impl Display,
+) -> Result<(), CommandError> {
+    let mut result = Ok(());
+    let mut receipts = Vec::with_capacity(results.items.len());
+    for item in &results.items {
+        receipts.push(match item {
+            Ok(()) => StepReceipt::Accepted,
+            Err(cause) => {
+                let error = classify(cause);
+                let receipt = failed_receipt(&error, cause);
+                if result.is_ok() || matches!(receipt, StepReceipt::Uncertain(_)) {
+                    result = Err(error);
+                }
+                receipt
+            }
+        });
+    }
+    operation.receipts(receipts);
+    if result.is_ok() && results.protocol_error {
+        return Err(CommandError::SendFailed(invalid.to_string()));
+    }
+    result
+}
+
 pub(super) fn alive(work: &DeviceWork, sink: &LogicalSink) -> bool {
     !work.life.is_closed() && !sink.life.is_closed()
 }
@@ -88,13 +109,22 @@ pub(super) fn settle_direct_failure(
     did: &str,
     client: &Client,
     error: &RequestError,
+    operation: &CommandOperation,
+    count: usize,
 ) -> BatchAttempt {
     let maintenance = context.lan_business_failure(did, client, error).err();
     if error.stage == SendStage::BeforeSend && maintenance.is_none() {
         BatchAttempt::Withdrawn
     } else {
+        let result = if error.stage == SendStage::Sent {
+            let result = direct_command_error(error);
+            operation.receipts(vec![failed_receipt(&result, error); count]);
+            result
+        } else {
+            CommandError::SendFailed(error.to_string())
+        };
         BatchAttempt::Settled(BatchReceipt {
-            result: Err(direct_command_error(error)),
+            result: Err(result),
             maintenance,
         })
     }
@@ -277,15 +307,11 @@ pub(super) async fn submit_properties(
                     result_context.local_device_outcome(&result_handle, &result_work, &outcome);
                     let receipt = match outcome.result {
                         Ok(results) => {
-                            result_operation.receipts(
-                                results
-                                    .items
-                                    .iter()
-                                    .map(|item| match item {
-                                        Ok(()) => StepReceipt::Accepted,
-                                        Err(error) => local_receipt(error),
-                                    })
-                                    .collect(),
+                            let result = record_results(
+                                &result_operation,
+                                &results,
+                                local_command_error,
+                                CentralError::Protocol,
                             );
                             if let Some((gate, authority)) = &result_gate {
                                 gate.finish_feedback_for(
@@ -308,34 +334,28 @@ pub(super) async fn submit_properties(
                                 );
                             }
                             BatchReceipt {
-                                result: if results.protocol_error {
-                                    Err(command_error(CentralError::Protocol))
-                                } else if let Some(error) =
-                                    results.items.iter().find_map(|item| item.as_ref().err())
-                                {
-                                    Err(command_error(error.clone()))
-                                } else {
-                                    Ok(())
-                                },
+                                result,
                                 maintenance: None,
                             }
                         }
                         Err(error) => {
-                            if outcome.stage != RequestStage::NotSent {
-                                result_operation
-                                    .receipts(vec![local_receipt(&error); result_properties.len()]);
-                            }
                             if let Some((gate, _)) = &result_gate {
                                 gate.cancel_feedback();
                             }
                             let result = if outcome.stage == RequestStage::NotSent {
                                 // A cancelled not-sent request may already be
                                 // superseded; keep its actual error.
-                                result_current()
-                                    .err()
-                                    .unwrap_or_else(|| command_error(error))
+                                result_current().err().unwrap_or_else(|| match error {
+                                    CentralError::Cancelled => CommandError::Cancelled,
+                                    _ => CommandError::SendFailed(error.to_string()),
+                                })
                             } else {
-                                command_error(error)
+                                let result = local_command_error(&error);
+                                result_operation.receipts(vec![
+                                    failed_receipt(&result, &error);
+                                    result_properties.len()
+                                ]);
+                                result
                             };
                             BatchReceipt {
                                 result: Err(result),
@@ -416,15 +436,11 @@ pub(super) async fn submit_properties(
             }
             let attempt = match result {
                 Ok(results) => {
-                    operation.receipts(
-                        results
-                            .items
-                            .iter()
-                            .map(|item| match item {
-                                Ok(()) => StepReceipt::Accepted,
-                                Err(error) => direct_receipt(error),
-                            })
-                            .collect(),
+                    let result = record_results(
+                        operation,
+                        &results,
+                        direct_command_error,
+                        "invalid direct response",
                     );
                     if let Some((gate, authority)) = &gate {
                         gate.finish_feedback_for(
@@ -448,28 +464,23 @@ pub(super) async fn submit_properties(
                     } else {
                         None
                     };
-                    let result = if results.protocol_error {
-                        Err(CommandError::SendFailed("invalid direct response".into()))
-                    } else if let Some(error) =
-                        results.items.iter().find_map(|item| item.as_ref().err())
-                    {
-                        Err(direct_command_error(error))
-                    } else {
-                        Ok(())
-                    };
                     BatchAttempt::Settled(BatchReceipt {
                         result,
                         maintenance,
                     })
                 }
                 Err(error) => {
-                    if error.stage == SendStage::Sent {
-                        operation.receipts(vec![direct_receipt(&error); properties.len()]);
-                    }
                     if let Some((gate, _)) = &gate {
                         gate.cancel_feedback();
                     }
-                    settle_direct_failure(context, &did, &client, &error)
+                    settle_direct_failure(
+                        context,
+                        &did,
+                        &client,
+                        &error,
+                        operation,
+                        properties.len(),
+                    )
                 }
             };
             complete_attempt(attempt, on_receipt, true)
@@ -506,15 +517,11 @@ pub(super) async fn submit_properties(
             }
             let receipt = match &result {
                 Ok(results) => {
-                    operation.receipts(
-                        results
-                            .items
-                            .iter()
-                            .map(|item| match item {
-                                Ok(()) => StepReceipt::Accepted,
-                                Err(error) => cloud_receipt(error),
-                            })
-                            .collect(),
+                    let result = record_results(
+                        operation,
+                        results,
+                        cloud_command_error,
+                        "invalid cloud response",
                     );
                     if still_current && let Some((gate, authority)) = &gate {
                         gate.finish_feedback_for(*authority, &properties, results, retain_feedback);
@@ -523,22 +530,14 @@ pub(super) async fn submit_properties(
                     for error in results.items.iter().filter_map(|item| item.as_ref().err()) {
                         context.cloud_error(&credentials, current.then_some(did.as_str()), error);
                     }
-                    let result = if results.protocol_error {
-                        Err(CommandError::SendFailed("invalid cloud response".into()))
-                    } else if let Some(error) =
-                        results.items.iter().find_map(|item| item.as_ref().err())
-                    {
-                        Err(cloud_command_error(error))
-                    } else {
-                        Ok(())
-                    };
                     BatchReceipt {
                         result,
                         maintenance: None,
                     }
                 }
                 Err(error) => {
-                    operation.receipts(vec![cloud_receipt(error); properties.len()]);
+                    let result = cloud_command_error(error);
+                    operation.receipts(vec![failed_receipt(&result, error); properties.len()]);
                     if let Some((gate, _)) = &gate {
                         gate.cancel_feedback();
                     }
@@ -548,7 +547,7 @@ pub(super) async fn submit_properties(
                         error,
                     );
                     BatchReceipt {
-                        result: Err(cloud_command_error(error)),
+                        result: Err(result),
                         maintenance: None,
                     }
                 }

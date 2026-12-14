@@ -489,7 +489,7 @@ fn an_uncertain_action_refreshes_even_when_notifications_are_ready() {
                 let low = blow.begin_fan(FanCommand::Speed(1)).unwrap();
                 let on = blow.begin_fan(FanCommand::Power(true)).unwrap();
                 let failure = low.accepted().await.unwrap_err();
-                assert!(matches!(failure, crate::device::CommandError::SendFailed(_)));
+                assert!(matches!(failure, crate::device::CommandError::Uncertain(_)));
                 assert_eq!(on.accepted().await.unwrap_err(), failure);
                 assert_eq!(control.cloud.lock().unwrap().action_requests.len(), 1);
                 assert!(control.cloud.lock().unwrap().numeric_writes.is_empty());

@@ -47,6 +47,7 @@ fn command_error(
         CommandError::Unsupported => ErrorCode::CommandNotFound,
         CommandError::Timeout => ErrorCode::RxTimeout,
         CommandError::Unavailable(_)
+        | CommandError::Uncertain(_)
         | CommandError::Rejected(_)
         | CommandError::SendFailed(_)
         | CommandError::Cancelled

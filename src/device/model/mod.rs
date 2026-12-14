@@ -650,6 +650,7 @@ pub enum CommandError {
     Constraint,
     InvalidInState,
     Timeout,
+    Uncertain(String),
     Rejected(String),
     SendFailed(String),
     Cancelled,
@@ -668,6 +669,7 @@ impl fmt::Display for CommandError {
                 formatter.write_str("value is not allowed in the current state")
             }
             Self::Timeout => formatter.write_str("command acceptance timed out"),
+            Self::Uncertain(reason) => write!(formatter, "command result unknown: {reason}"),
             Self::Rejected(reason) => write!(formatter, "command rejected: {reason}"),
             Self::SendFailed(reason) => write!(formatter, "command send failed: {reason}"),
             Self::Cancelled => formatter.write_str("command cancelled"),

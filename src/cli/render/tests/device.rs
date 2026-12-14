@@ -21,6 +21,22 @@ fn show(app: &App, device: &str) -> DeviceResult {
 }
 
 #[test]
+fn uncertain_controls_prompt_for_the_resolved_device() {
+    let key = FunctionKey::new(crate::device::DeviceKey::new("xiaomi", "12345"), "light:2");
+    let error = DeviceError::UnknownResult(key);
+    let mut term = terminal();
+    assert!(
+        term.device_error(&error)
+            .contains("Result unknown. Check with migate show 12345.")
+    );
+    term.mode = Mode::Interactive;
+    assert!(
+        term.device_error(&error)
+            .contains("Result unknown. Check with show 12345.")
+    );
+}
+
+#[test]
 fn unsupported_device_stays_visible_without_an_error_color() {
     let device = Device {
         did: "42".into(),

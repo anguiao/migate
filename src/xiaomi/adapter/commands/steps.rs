@@ -270,7 +270,7 @@ async fn submit_low_speed(
     mark: &Rc<dyn Fn() -> Result<(), CommandError>>,
     current: &Rc<dyn Fn() -> Result<(), CommandError>>,
 ) -> BatchAttempt {
-    use super::properties::{BatchAttempt, BatchReceipt, cloud_command_error, cloud_receipt};
+    use super::properties::{BatchAttempt, BatchReceipt, cloud_command_error, failed_receipt};
     use crate::xiaomi::adapter::model::{PathKind, StepReceipt};
     let did = &work.key.id;
     if let Err(error) = current() {
@@ -294,7 +294,7 @@ async fn submit_low_speed(
         });
     };
     if let crate::xiaomi::adapter::routing::ControlPath::Direct(client) = &path {
-        use super::properties::{direct_receipt, settle_direct_failure};
+        use super::properties::settle_direct_failure;
         use crate::xiaomi::adapter::model::PathKind;
         if !context
             .low_speed_path(did, function_id)
@@ -345,7 +345,7 @@ async fn submit_low_speed(
                     "unexpected direct command response".into(),
                 )]);
                 return BatchAttempt::Settled(BatchReceipt {
-                    result: Err(CommandError::SendFailed(
+                    result: Err(CommandError::Uncertain(
                         "unexpected direct command response".into(),
                     )),
                     maintenance: None,
@@ -357,11 +357,7 @@ async fn submit_low_speed(
                 {
                     return BatchAttempt::Withdrawn;
                 }
-                let sent = error.stage != crate::xiaomi::lan::SendStage::BeforeSend;
-                if sent {
-                    operation.receipts(vec![direct_receipt(&error)]);
-                }
-                return settle_direct_failure(context, did, client, &error);
+                return settle_direct_failure(context, did, client, &error, operation, 1);
             }
         }
     }
@@ -419,7 +415,8 @@ async fn submit_low_speed(
                 alive(work, sink).then_some(did.as_str()),
                 &error,
             );
-            (cloud_receipt(&error), Err(cloud_command_error(&error)))
+            let result = cloud_command_error(&error);
+            (failed_receipt(&result, &error), Err(result))
         }
     };
     operation.receipts(vec![receipt]);

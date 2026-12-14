@@ -3,10 +3,7 @@ use super::{
     state::{Context, LogicalSink},
     work::DeviceWork,
 };
-use crate::{
-    device::{CommandError, CommandReceiver, DeviceRequest},
-    xiaomi::central::CentralError,
-};
+use crate::device::{CommandError, CommandReceiver, DeviceRequest};
 use event_listener::Event;
 use futures_lite::future;
 use std::{cell::Cell, rc::Rc};
@@ -32,15 +29,6 @@ struct CommandLease(Rc<CommandOperation>);
 impl Drop for CommandLease {
     fn drop(&mut self) {
         self.0.finish(Err(CommandError::Cancelled));
-    }
-}
-
-fn command_error(error: CentralError) -> CommandError {
-    match error {
-        CentralError::Timeout => CommandError::Timeout,
-        CentralError::Rejected(code) => CommandError::Rejected(format!("gateway code {code}")),
-        CentralError::Cancelled => CommandError::Cancelled,
-        error => CommandError::SendFailed(error.to_string()),
     }
 }
 

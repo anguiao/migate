@@ -91,7 +91,9 @@ pub(crate) async fn execute(app: &App, request: &Request) -> Result<DeviceResult
                 .await
             {
                 Ok(_) => Ok(DeviceResult::Accepted(target)),
-                Err(CommandError::Timeout) => Err(DeviceError::UnknownResult(target)),
+                Err(CommandError::Timeout | CommandError::Uncertain(_)) => {
+                    Err(DeviceError::UnknownResult(target))
+                }
                 Err(error) => Err(DeviceError::Control { target, error }),
             };
         }
