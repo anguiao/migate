@@ -25,27 +25,24 @@ fn subscription_and_read_retries_are_bounded_and_later_events_restore_them() {
                 let status = control.context.diagnostics();
                 let mode = if timeout { "no reply" } else { "rejected" };
                 eprintln!(
-                    "Retry scenario ({mode}) at {:?}: reads(one/2.1)={}, subscriptions(multi/9.1)={}, gateway={:?}, pending={:?}",
+                    "Retry scenario ({mode}) at {:?}: reads(one/2.1)={}, subscriptions(multi/9.1)={}, gateway={:?}, devices={:?}",
                     control.clock.now(),
                     peer.count("get", "one", 2),
                     peer.count("subscribe", "multi", 9),
                     status.gateway,
-                    status.pending
+                    status.devices
                 );
             });
             c.peer(peer.clone(), |peer| async move {
-                until(|| {
-                    control
-                        .context
-                        .diagnostics()
-                        .pending
-                        .iter()
-                        .any(|pending| pending.did == "one" && pending.communication.iter().any(|reason| reason.contains("read")))
-                        && control.context.diagnostics().pending.iter().any(|pending| {
-                            pending.did == "multi" && pending.communication.iter().any(|reason| reason.contains("subscribe"))
-                        })
-                })
-                .await;
+                let failures_reported = || {
+                    let status = control.context.diagnostics();
+                    reported_function(&status, "one", "outlet:2")
+                        .is_some_and(|f| f.read_problem.is_some())
+                        && reported_function(&status, "multi", "outlet:9")
+                            .is_some_and(|f| f.subscriptions.iter().any(|s|
+                                s.binding == PropertyBinding { siid: 9, piid: 1 }.into() && s.problem.is_some()))
+                };
+                until(failures_reported).await;
                 let (read_work, subscription_work) = {
                     let directory = control.context.directory.borrow();
                     (
@@ -56,23 +53,7 @@ fn subscription_and_read_retries_are_bounded_and_later_events_restore_them() {
                 let read_binding = PropertyBinding { siid: 2, piid: 1 };
                 exhaust_read_retries(&control.clock, &read_work, "outlet:2", read_binding).await;
                 until(|| subscription_work.test_local_exhausted()).await;
-                assert!(
-                    control
-                        .context
-                        .diagnostics()
-                        .pending
-                        .iter()
-                        .any(|pending| pending.did == "one" && pending.communication.iter().any(|reason| reason.contains("read")))
-                );
-                assert!(
-                    control
-                        .context
-                        .diagnostics()
-                        .pending
-                        .iter()
-                        .any(|pending| pending.did == "multi"
-                            && pending.communication.iter().any(|reason| reason.contains("subscribe")))
-                );
+                assert!(failures_reported());
                 assert_eq!(
                     function(&control.context, "one", "outlet:2")
                         .snapshot()

@@ -68,6 +68,20 @@ pub(super) use network::TestNetwork;
 pub(super) use peer::{Peer, peer_run, response, topic_key};
 pub(super) use rig::{Control, Rig};
 
+pub(super) fn reported_function<'a>(
+    status: &'a AdapterStatus,
+    did: &str,
+    id: &str,
+) -> Option<&'a FunctionStatus> {
+    status
+        .devices
+        .iter()
+        .find(|d| d.did == did)?
+        .functions
+        .iter()
+        .find(|f| f.function == id)
+}
+
 pub(super) async fn show_device(app: &crate::app::App, did: &str) -> Box<Details> {
     let DeviceResult::Show(details) = execute(
         app,

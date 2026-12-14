@@ -289,11 +289,6 @@ impl DeviceWork {
             })
             .collect()
     }
-    pub(in crate::xiaomi::adapter) fn pending_problems(&self) -> Vec<String> {
-        let mut values = self.subscription_problems();
-        values.extend(self.refresh.borrow().problems_except(BATTERY_CHANNEL));
-        values
-    }
     pub(in crate::xiaomi::adapter) fn battery_problem(&self) -> Option<String> {
         let mut values = Vec::new();
         if let Some(issue) = self.committed_battery_issue.borrow().as_ref() {

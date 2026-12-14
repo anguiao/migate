@@ -186,16 +186,16 @@ fn a_native_replacement_clears_its_previous_subscription_failure() {
             .insert(("one".into(), 2, 2));
         let control = &c;
         c.peer(peer, |peer| async move {
-            until(|| {
-                control.context.diagnostics().pending.iter().any(|pending| {
-                    pending.did == "one"
-                        && pending
-                            .communication
+            let brightness_failed = || {
+                reported_function(&control.context.diagnostics(), "one", "light:2").is_some_and(
+                    |f| {
+                        f.subscriptions
                             .iter()
-                            .any(|reason| reason.contains("subscribe property 2.2"))
-                })
-            })
-            .await;
+                            .any(|s| s.binding == BRIGHTNESS.into() && s.problem.is_some())
+                    },
+                )
+            };
+            until(brightness_failed).await;
             peer.state.borrow_mut().sub_reject.clear();
             let before = device_work(control, "one");
             control.upgrade_strip6();
@@ -204,13 +204,7 @@ fn a_native_replacement_clears_its_previous_subscription_failure() {
                 !Rc::ptr_eq(&before, &current)
             })
             .await;
-            assert!(control.context.diagnostics().pending.iter().all(|pending| {
-                pending.did != "one"
-                    || !pending
-                        .communication
-                        .iter()
-                        .any(|reason| reason.contains("subscribe property 2.2"))
-            }));
+            assert!(!brightness_failed());
             let current = device_work(control, "one");
             until(|| current.test_local_subscribed_len() == current.bindings().len()).await;
         })

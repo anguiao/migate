@@ -465,16 +465,18 @@ fn cloud_battery_subscription_failure_keeps_active_measurements_and_retries_fini
                     "{status:?}"
                 );
                 assert!(
-                    !control
+                    status
+                        .functions
+                        .iter()
+                        .all(|f| f.subscriptions.iter().all(|s| s.binding != BATTERY.into()))
+                );
+                assert!(
+                    control
                         .context
                         .diagnostics()
                         .pending
                         .iter()
-                        .any(|pending| pending.did == "sensor"
-                            && pending
-                                .communication
-                                .iter()
-                                .any(|reason| reason.contains("2.1003")))
+                        .all(|p| p.did != "sensor")
                 );
             })
             .await;

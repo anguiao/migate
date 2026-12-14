@@ -35,9 +35,8 @@ async fn detail_with_pending(control: &Control, did: &str) -> Box<Details> {
 
 fn assert_reasons(status: &AdapterStatus, did: &str, reasons: &[&str]) {
     let entry = pending(status, did);
-    let actual = entry.preparation.iter().chain(&entry.communication);
-    assert_eq!(actual.clone().count(), reasons.len(), "{entry:?}");
-    for (message, expected) in actual.zip(reasons) {
+    assert_eq!(entry.preparation.len(), reasons.len(), "{entry:?}");
+    for (message, expected) in entry.preparation.iter().zip(reasons) {
         assert!(
             message.contains(expected),
             "expected {expected:?} in {message:?}"
@@ -116,17 +115,7 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                         .is_some_and(|reason| reason.contains("503"))
                 })
                 .await;
-                assert_reasons(
-                    &control.context.diagnostics(),
-                    "one",
-                    &[
-                        "503",
-                        "one subscribe property 2.1",
-                        "one subscribe property 2.2",
-                        "one read 2.1",
-                        "one read 2.2",
-                    ],
-                );
+                assert_reasons(&control.context.diagnostics(), "one", &["503"]);
                 let status_changed = control.context.status_changed.listen();
                 let changed = control.context.changed.listen();
                 let before = control.context.pending_devices();
@@ -134,16 +123,23 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                 assert_eq!(control.context.pending_devices(), before);
                 assert!(poll_once(status_changed).await.is_none());
                 assert!(poll_once(changed).await.is_none());
-                until(|| {
-                    statuses.borrow().last().is_some_and(|status| {
-                        status.pending.iter().any(|entry| {
-                            entry.did == "one"
-                                && entry.preparation.iter().any(|reason| reason.contains("503"))
-                                && entry.communication.iter().any(|reason| reason.contains("one read 2.2"))
-                        })
-                    })
-                })
-                .await;
+                let check_failures = async |subscriptions: &[PropertyBinding], reads: &[PropertyBinding]| {
+                    until(|| {
+                        let reports = statuses.borrow();
+                        let Some(status) = reports.last() else { return false };
+                        let Some(f) = reported_function(status, "one", "light:2") else { return false };
+                        status.pending.iter().any(|entry| entry.did == "one"
+                            && entry.preparation.iter().any(|reason| reason.contains("503")))
+                            && f.subscriptions.iter().filter(|s| s.problem.is_some()).map(|s| s.binding)
+                                .eq(subscriptions.iter().copied().map(Into::into))
+                            && f.read_problem.is_none() == reads.is_empty()
+                            && [POWER, BRIGHTNESS].iter().all(|binding| {
+                                let message = format!("one read {}.{}", binding.siid, binding.piid);
+                                f.read_problem.as_ref().is_some_and(|reason| reason.contains(&message)) == reads.contains(binding)
+                            })
+                    }).await;
+                };
+                check_failures(&[POWER, BRIGHTNESS], &[POWER, BRIGHTNESS]).await;
 
                 let detail = detail_with_pending(control, "one").await;
                 assert!(detail.device.issues.iter().any(|issue| {
@@ -155,56 +151,31 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                 assert!(detail.device.issues.iter().any(|i| matches!(i, Issue::Read(reason) if reason.contains("one read 2.2"))));
                 assert!(detail.device.issues.iter().any(|i| matches!(i, Issue::Sync(reason) if reason.contains("subscribe property 2.2"))));
                 assert!(detail.functions.iter().any(|f| f.id == "light:2"));
-                let check_recovery = async |cleared: &str, remaining: &[&str]| {
-                    until(|| {
-                        statuses.borrow().last().is_some_and(|status| {
-                            status
-                                .pending
-                                .iter()
-                                .any(|entry| entry.did == "one" && !entry.communication.iter().any(|reason| reason.contains(cleared)))
-                        })
-                    })
-                    .await;
-                    assert_reasons(statuses.borrow().last().unwrap(), "one", remaining);
-                };
 
                 peer.state
                     .borrow_mut()
                     .sub_reject
                     .remove(&("one".into(), 2, 1));
                 peer.list_changed(&["one"]);
-                check_recovery(
-                    "subscribe property 2.1",
-                    &[
-                        "503",
-                        "one subscribe property 2.2",
-                        "one read 2.1",
-                        "one read 2.2",
-                    ],
-                )
-                .await;
+                check_failures(&[BRIGHTNESS], &[POWER, BRIGHTNESS]).await;
 
                 peer.state
                     .borrow_mut()
                     .read_fail
                     .remove(&("one".into(), 2, 1));
                 work.refresh_property("light:2", POWER);
-                check_recovery(
-                    "one read 2.1",
-                    &["503", "one subscribe property 2.2", "one read 2.2"],
-                )
-                .await;
+                check_failures(&[BRIGHTNESS], &[BRIGHTNESS]).await;
 
                 peer.state
                     .borrow_mut()
                     .read_fail
                     .remove(&("one".into(), 2, 2));
                 work.refresh_property("light:2", BRIGHTNESS);
-                check_recovery("one read 2.2", &["503", "one subscribe property 2.2"]).await;
+                check_failures(&[BRIGHTNESS], &[]).await;
 
                 peer.state.borrow_mut().sub_reject.clear();
                 peer.list_changed(&["one"]);
-                check_recovery("subscribe", &["503"]).await;
+                check_failures(&[], &[]).await;
 
                 let reads = || control.cloud.lock().unwrap().instance_reads[urn];
                 let attempts = reads();

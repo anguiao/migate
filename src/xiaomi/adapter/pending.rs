@@ -27,11 +27,7 @@ impl Context {
                         }))
                         .chain(planning.map(|problem| problem.reason.clone()))
                         .collect::<Vec<_>>();
-                let communication = slot
-                    .and_then(|slot| slot.work.as_ref())
-                    .filter(|work| !work.life.is_closed())
-                    .map_or_else(Vec::new, |work| work.pending_problems());
-                if preparation.is_empty() && communication.is_empty() {
+                if preparation.is_empty() {
                     return None;
                 }
                 let name = group
@@ -53,7 +49,6 @@ impl Context {
                     did: did.clone(),
                     name,
                     preparation,
-                    communication,
                 })
             })
             .collect()

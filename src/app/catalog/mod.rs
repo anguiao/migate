@@ -191,10 +191,6 @@ impl Catalog {
             }
         }
         for pending in &diagnostics.pending {
-            // Runtime failures already have typed read and subscription diagnostics.
-            if pending.preparation.is_empty() {
-                continue;
-            }
             let Some(d) = devices.get_mut(&pending.did) else {
                 continue;
             };

@@ -119,13 +119,9 @@ fn refresh_errors_and_successful_recovery_are_published_without_queries() {
             c.clock.advance(Duration::from_secs(1));
             until(|| {
                 published.borrow().iter().any(|status| {
-                    status.pending.iter().any(|pending| {
-                        pending.did == "one"
-                            && pending
-                                .communication
-                                .iter()
-                                .any(|reason| reason.contains("503"))
-                    })
+                    reported_function(status, "one", "outlet:2")
+                        .and_then(|f| f.read_problem.as_deref())
+                        .is_some_and(|reason| reason.contains("503"))
                 })
             })
             .await;
@@ -139,7 +135,8 @@ fn refresh_errors_and_successful_recovery_are_published_without_queries() {
                 published
                     .borrow()
                     .last()
-                    .is_some_and(|status| status.pending.is_empty())
+                    .and_then(|status| reported_function(status, "one", "outlet:2"))
+                    .is_some_and(|f| f.read_problem.is_none())
             })
             .await;
         },

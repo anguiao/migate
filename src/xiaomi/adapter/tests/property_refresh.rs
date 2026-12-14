@@ -72,12 +72,17 @@ fn total_control_refresh_reads_mixed_values_without_inference_and_coalesces() {
             peer.state.borrow_mut().hold_reads = false;
             peer.release("multi", 3, json!({"value":true})).await;
             until(|| {
-                control.context.directory.borrow().devices["multi"]
-                    .work
-                    .as_ref()
-                    .unwrap()
-                    .pending_problems()
-                    .is_empty()
+                context
+                    .diagnostics()
+                    .devices
+                    .iter()
+                    .find(|d| d.did == "multi")
+                    .is_some_and(|d| {
+                        d.functions.iter().all(|f| {
+                            f.read_problem.is_none()
+                                && f.subscriptions.iter().all(|s| s.problem.is_none())
+                        })
+                    })
                     && function(context, "multi", "outlet:3").snapshot().power() == Some(Power::On)
             })
             .await;

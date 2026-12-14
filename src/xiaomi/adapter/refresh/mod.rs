@@ -387,13 +387,6 @@ impl RefreshState {
     pub(super) fn input_problem(&self, id: &str, input: ReadInput) -> Option<String> {
         self.problems.get(&input_key(id, input)).cloned()
     }
-    pub(super) fn problems_except(&self, id: &str) -> Vec<String> {
-        self.problems
-            .iter()
-            .filter(|((entry, _), _)| entry != id)
-            .map(|(_, problem)| problem.clone())
-            .collect()
-    }
 }
 pub(super) struct ReadFlight {
     life: Lifetime,
