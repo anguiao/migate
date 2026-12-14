@@ -8,7 +8,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 User=your-user
-ExecStart="/usr/local/bin/migate" --data-dir "/home/your-user/.migate"
+ExecStart="/usr/local/bin/migate" run
 Restart=on-failure
 RestartSec=10s
 UMask=0077

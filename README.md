@@ -18,31 +18,42 @@ MiGate 使用 Rust 和 `rs-matter` 构建 Matter Bridge，目标是将米家（X
 
 有效原生灯组在 Apple Home 中显示为一盏灯。组成员能唯一定位到灯光功能时，仅隐藏该灯光入口，同机其他控制、测量和状态仍可发布；多个灯光无法确定归属时不任意选择或隐藏，可独立成立的原生组功能仍可用。原生能力优先使用组接口；缺少 RGB 时，原生组需已具备开关、亮度和色温，且已确认成员均具备适配后的 RGB 契约，才能从成员功能派生 RGB 并构成扩展彩灯，不要求成员型号相同。派生 RGB 只向发送时已确认开启的成员调色，被跳过的成员不会在开灯后补发；一个成员受理不保证其他成员完成，状态以实际反馈为准。
 
-终端使用 `list` 查询设备品类、功能标识、核心标记、能力、绑定、补丁与识别问题，再用 `on DID FUNCTION` 或 `off DID FUNCTION` 控制具体功能；单功能设备也须指定标识。核心标记只说明用途，可以有多项或没有，不决定控制目标或接入资格。`status DID` 还显示各功能的状态、路径和诊断，包括直连协议或映射、地址、身份确认、候选与恢复状态以及命令实际路径；灯组会说明原生能力与成员派生的来源。中国大陆服务区的米家会话、HA OAuth、客户端证书与设备直连凭据独立维护。已准备账号可以先运行空网桥，再等待设备接入；云端可能仍依赖物理网关。
+日常控制使用 Apple Home。终端用 `status` 查看网桥概览，`list --issues` 找出异常设备，`list -e` 查看功能标识和读数，`show DEVICE -v` 查看识别、发布、通信路径与命令反馈。可用名称或 DID 定位设备，用 `on`、`off` 核对开关。只有一个适用功能时可省略功能名或标识。无线模式下的继电器也会直接通断负载。用 `relay map` 调整回路在 Home 中的类型，用 `sensor bind` 为指定空调绑定温度来源。详见[日常操作](docs/running.md#日常操作)。
 
-MiGate 在数据目录保存型号、实例 URN 与完整原始 MIoT 描述，以及已提交配置、身份和灯组关系；有效描述暂时没有可发布功能时也会保留，但不创建运行实例，可用 `list` 或 `status DID` 查看识别原因。每次启动会用当前内置规则和补丁重新识别缓存并重新派生灯组，在对外服务前尝试应用结果；正常缓存重算无需访问描述服务。缓存识别失败时，该设备保留上次完整描述与有效配置并显示原因，其他设备仍可更新；取得新描述或下次启动时再识别，不定时重试相同输入。结果等价时不增加配置版本，不影响适配策略的纯元数据变化不重建订阅或重启 Matter 服务，实际绑定、适配策略或发布形状变化按需更新。
+中国大陆服务区的米家会话、HA OAuth、客户端证书与设备直连凭据独立维护。已准备账号可以先运行空网桥，再等待设备接入。云端可能仍依赖物理网关。
+
+MiGate 在数据目录保存型号、实例 URN 与完整原始 MIoT 描述，以及已提交配置、身份和灯组关系；有效描述暂时没有可发布功能时也会保留，但不创建运行实例，可用 `list` 或 `show DID -v` 查看识别原因。每次启动会用当前内置规则和补丁重新识别缓存并重新派生灯组，在对外服务前尝试应用结果；正常缓存重算无需访问描述服务。缓存识别失败时，该设备保留上次完整描述与有效配置并显示原因，其他设备仍可更新；取得新描述或下次启动时再识别，不定时重试相同输入。结果等价时不增加配置版本，不影响适配策略的纯元数据变化不重建订阅或重启 Matter 服务，实际绑定、适配策略或发布形状变化按需更新。
 
 运行时米家目录中的型号或实例 URN 变化后，MiGate 获取匹配的完整描述并重新识别；新版描述按兼容扩展处理，假设已有功能、属性及其标识保持稳定。描述获取失败或无效、配置保存失败时保留上次完整的配置、绑定、策略、组关系和订阅，显示原因并继续重试。已确认的设备移除与访问撤销仍生效，不会因缓存恢复；同一型号与 URN 下的静默修改不会主动检查，固件号变化本身也不触发获取。
 
 墙壁开关的每条直控回路独立发布，可映射为普通开关或仅通断的灯；其他可发布物理设备使用一个父端点和各可见功能的独立子端点，单功能设备也采用相同布局；有效电量由父端点共享。新增功能只分配新端点，已有功能的身份和端点保持不变。插座映射为 On/Off Plug-in Unit（`0x010A`，revision 3），窗帘映射为 Window Covering（`0x0202`，revision 6），风扇映射为 Fan（`0x002B`，revision 4），空调在同一子端点依次声明 Thermostat（`0x0301`，revision 6）和 Fan（`0x002B`，revision 4），提供温控和风速控制，自动风的当前风速数字采用显示占位（详见已知限制）；灯光按能力采用 On/Off Light（`0x0100`）、Dimmable Light（`0x0101`）、Color Temperature Light（`0x010C`）或 Extended Color Light（`0x010D`），彩灯提供 CT + XY + HS（色相／饱和度）。仅制热暖风映射为 Thermostat（`0x0301`，revision 6，仅 Off/Heat）；两路浴霸风扇分别为 Fan（`0x002B`，revision 4，SpeedMax 2）。测量和状态分别映射为 Temperature Sensor（`0x0302`）、Humidity Sensor（`0x0307`）、Air Quality Sensor（`0x002C`，提供 ppm 浓度，空气质量等级保持 Unknown）、Light Sensor（`0x0106`）、Contact Sensor（`0x0015`）或 Occupancy Sensor（`0x0107`）；共享电量使用 Power Source（`0x0011`）。OnOff/Level Lighting、场景与启动策略仍有标准必需项缺口，Level 保持 revision 6，与 Matter 1.6 的 revision 7 有差异；完整列表见[已知限制](docs/known-limitations.md)。Apple Home 的具体入口与显示受客户端限制，不声称已通过 Matter 认证。
 
-在目标主机安装 Rust 1.96 和平台依赖，再在仓库根目录以运行网桥的普通用户执行下列命令。[构建依赖](docs/running.md#构建)
+## 启动与首配
 
-已有配对时，从原网桥日志的 `Data directory` 确认原目录，用其绝对路径替换示例中的 `"$HOME/.migate"`。使用仓库 Cargo 配置时，`cargo run` 的默认目录是仓库下的 `.migate/`。
+安装 [Rust 1.96 和平台依赖](docs/running.md#构建)。在网桥主机上以同一普通用户打开两个终端，均进入仓库根目录。终端一构建并启动网桥，保持运行。
 
 ```sh
 cargo build --locked --release
-./target/release/migate --data-dir "$HOME/.migate"
+./target/release/migate run
 ```
 
-首次部署时，在网桥终端输入 `auth login` 并用米家 App 扫码授权，Matter 就绪后用 `pairing` 查看配对码。[添加到 Apple Home](docs/running.md#添加到-apple-home)
+终端二连接网桥。
 
-在同一主机的其他终端或 SSH 会话中，用 `migate attach` 连接网桥，也可用 `migate status DID` 执行单次查询。认证、设备控制和配对可直接在运行中的网桥上完成。[连接运行中的网桥](docs/running.md#连接运行中的网桥)
+```sh
+./target/release/migate
+```
 
-从前台切换到系统服务前先停止前台网桥，服务继续使用同一普通用户和数据目录。[Linux 安装与启停](docs/running.md#linux-开机自启) · [macOS 安装与启停](docs/running.md#macos-开机自启)
+在 `migate>` 下输入 `auth login`，用米家 App 扫码授权。用 `status` 确认 Matter 就绪后输入 `pairing`，按[配对指南](docs/running.md#添加到-apple-home)添加到 Apple Home。用 `exit` 退出客户端，网桥继续运行。
+
+直接运行构建产物默认使用 `~/.migate/`，通过仓库 Cargo 配置运行默认使用仓库内的 `.migate/`。自定义部署时，服务和每个客户端都要将 `MIGATE_DATA_DIR` 设为同一绝对路径。切换到系统服务前在终端一按 Ctrl-C 停止网桥，沿用同一用户和数据目录。[Linux 安装与启停](docs/running.md#linux-开机自启) · [macOS 安装与启停](docs/running.md#macos-开机自启)
+
+服务已运行时，在本机或通过 SSH 登录网桥主机后直接用 `migate` 进入会话，也可用 `migate status` 执行单次查询。用 `migate help` 查看分组帮助，`migate help sensor bind` 查看指定命令的参数和示例。[连接运行中的网桥](docs/running.md#连接运行中的网桥)
+
+## 相关文档
 
 - [运行与 Apple Home 配对指南](docs/running.md)
 - [已知限制与恢复经验](docs/known-limitations.md)
+- [命令行与网桥管理层方案](docs/specs/2026-12-14-cli-and-bridge-management/spec.md)
 - [起步方案](docs/specs/2026-09-08-virtual-light-bootstrap/spec.md)
 - [统一小米登录与设备云端访问方案](docs/specs/2026-11-04-unified-xiaomi-cloud-access/spec.md)
 - [最小设备模型方案](docs/specs/2026-10-03-minimal-device-model/spec.md)
@@ -70,6 +81,8 @@ cargo build --locked --release
 
 | 目录 | 职责 |
 | --- | --- |
+| `src/cli/` | 命令解析、帮助、交互输入与终端展示。 |
+| `src/management/` | 本机管理协议、网桥与设备查询、控制和配置。 |
 | `src/device/` | 有效逻辑模型、状态与通知、每个功能的命令顺序、动作与回执生命周期。 |
 | `src/configuration/` | 纯配置计划、身份与端点分配、配置比较及已提交群组规则的派生。 |
 | `src/app/` | 应用组装、生效配置、事务提交与激活、来源和 Matter 的运行生命周期。 |
