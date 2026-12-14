@@ -260,7 +260,11 @@ fn incomplete_member_or_group_description_holds_the_batch_until_both_recover() {
                 .endpoint
         );
         assert!(c.context.diagnostics().pending.iter().all(|pending| {
-            pending.did != "member-c" || !pending.reason.contains("invalid MIoT description")
+            pending.did != "member-c"
+                || !pending
+                    .preparation
+                    .iter()
+                    .any(|reason| reason.contains("invalid MIoT description"))
         }));
     }));
 }

@@ -17,7 +17,7 @@ impl Context {
                 let slot = directory.devices.get(did);
                 let planning = directory.planning_problems().get(did);
                 let group = directory.group(did);
-                let mut problems =
+                let preparation =
                     group
                         .filter(|group| group.instance_type.is_none())
                         .map(|_| "native group description has no instance type".to_owned())
@@ -27,12 +27,11 @@ impl Context {
                         }))
                         .chain(planning.map(|problem| problem.reason.clone()))
                         .collect::<Vec<_>>();
-                if let Some(work) = slot.and_then(|slot| slot.work.as_ref())
-                    && !work.life.is_closed()
-                {
-                    problems.extend(work.pending_problems());
-                }
-                if problems.is_empty() {
+                let communication = slot
+                    .and_then(|slot| slot.work.as_ref())
+                    .filter(|work| !work.life.is_closed())
+                    .map_or_else(Vec::new, |work| work.pending_problems());
+                if preparation.is_empty() && communication.is_empty() {
                     return None;
                 }
                 let name = group
@@ -53,7 +52,8 @@ impl Context {
                 Some(PendingDevice {
                     did: did.clone(),
                     name,
-                    reason: problems.join("; "),
+                    preparation,
+                    communication,
                 })
             })
             .collect()

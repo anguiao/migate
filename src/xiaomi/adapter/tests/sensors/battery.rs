@@ -464,9 +464,18 @@ fn cloud_battery_subscription_failure_keeps_active_measurements_and_retries_fini
                         .is_some_and(|problem| problem.contains("cloud subscribe")),
                     "{status:?}"
                 );
-                assert!(!control.context.diagnostics().pending.iter().any(
-                        |pending| pending.did == "sensor" && pending.reason.contains("2.1003")
-                    ));
+                assert!(
+                    !control
+                        .context
+                        .diagnostics()
+                        .pending
+                        .iter()
+                        .any(|pending| pending.did == "sensor"
+                            && pending
+                                .communication
+                                .iter()
+                                .any(|reason| reason.contains("2.1003")))
+                );
             })
             .await;
         })

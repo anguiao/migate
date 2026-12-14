@@ -62,14 +62,15 @@ fn readmission_commits_its_own_description_after_the_held_batch_is_ready() {
         .unwrap();
     assert!(
         pending
-            .reason
-            .contains("new admission awaiting description")
+            .preparation
+            .iter()
+            .any(|reason| reason.contains("new admission awaiting description"))
     );
     assert!(
         detail
             .device
             .issues
-            .contains(&Issue::Pending(pending.reason))
+            .contains(&Issue::Pending(pending.preparation[0].clone()))
     );
     assert_eq!(
         Catalog::new(&app).list(Some("one"), None, false).devices,

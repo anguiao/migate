@@ -631,12 +631,13 @@ fn pending_cloud_descriptions_retry_on_a_later_event_without_blocking_cached_con
         let control = &c;
         c.peer(peer, |peer| async move {
             until(|| {
-                control
-                    .context
-                    .diagnostics()
-                    .pending
-                    .iter()
-                    .any(|pending| pending.did == "multi" && pending.reason.contains("503"))
+                control.context.diagnostics().pending.iter().any(|pending| {
+                    pending.did == "multi"
+                        && pending
+                            .preparation
+                            .iter()
+                            .any(|reason| reason.contains("503"))
+                })
             })
             .await;
             initialized(control, &peer, &["one"]).await;

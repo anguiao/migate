@@ -188,7 +188,11 @@ fn a_native_replacement_clears_its_previous_subscription_failure() {
         c.peer(peer, |peer| async move {
             until(|| {
                 control.context.diagnostics().pending.iter().any(|pending| {
-                    pending.did == "one" && pending.reason.contains("subscribe property 2.2")
+                    pending.did == "one"
+                        && pending
+                            .communication
+                            .iter()
+                            .any(|reason| reason.contains("subscribe property 2.2"))
                 })
             })
             .await;
@@ -201,7 +205,11 @@ fn a_native_replacement_clears_its_previous_subscription_failure() {
             })
             .await;
             assert!(control.context.diagnostics().pending.iter().all(|pending| {
-                pending.did != "one" || !pending.reason.contains("subscribe property 2.2")
+                pending.did != "one"
+                    || !pending
+                        .communication
+                        .iter()
+                        .any(|reason| reason.contains("subscribe property 2.2"))
             }));
             let current = device_work(control, "one");
             until(|| current.test_local_subscribed_len() == current.bindings().len()).await;
@@ -343,12 +351,13 @@ fn endpoint_exhaustion_is_pending_and_does_not_stop_cached_devices() {
         c.peer(peer, |peer| async move {
             initialized(control, &peer, &["one"]).await;
             until(|| {
-                control
-                    .context
-                    .diagnostics()
-                    .pending
-                    .iter()
-                    .any(|pending| pending.did == "multi" && pending.reason.contains("exhausted"))
+                control.context.diagnostics().pending.iter().any(|pending| {
+                    pending.did == "multi"
+                        && pending
+                            .preparation
+                            .iter()
+                            .any(|reason| reason.contains("exhausted"))
+                })
             })
             .await;
             assert_eq!(control.context.physical_devices().len(), 1);

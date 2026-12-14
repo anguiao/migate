@@ -108,7 +108,8 @@ fn failed_recognition_retains_one_source_without_blocking_updates_or_removal() {
         .iter()
         .find(|pending| pending.did == "one")
         .unwrap()
-        .reason;
+        .preparation
+        .join("; ");
     assert!(
         problem.contains(RECOGNITION_FAILURE) && problem.contains("new description read failed"),
         "{problem}"
@@ -166,7 +167,8 @@ fn failed_recognition_retains_one_source_without_blocking_updates_or_removal() {
         .iter()
         .find(|pending| pending.did == "one")
         .unwrap()
-        .reason;
+        .preparation
+        .join("; ");
     assert!(
         problem.contains(RECOGNITION_FAILURE) && !problem.contains("new description read failed"),
         "{problem}"
@@ -241,9 +243,13 @@ fn failed_group_recognition_keeps_its_source_while_member_composition_updates() 
                 .temperature_interval(),
             Some(crate::device::TemperatureInterval::new(3000, 6400).unwrap())
         );
-        assert!(c.context.diagnostics().pending.iter().any(
-            |pending| pending.did == "group-1" && pending.reason.contains(RECOGNITION_FAILURE)
-        ));
+        assert!(c.context.diagnostics().pending.iter().any(|pending| {
+            pending.did == "group-1"
+                && pending
+                    .preparation
+                    .iter()
+                    .any(|reason| reason.contains(RECOGNITION_FAILURE))
+        }));
         assert!(c.publication.plan().unwrap().is_none());
     }));
 }
@@ -295,13 +301,12 @@ fn a_new_description_resolves_the_retained_recognition_failure() {
                     .is_some_and(|description| description.raw.instance_type == urn)
         })
         .await;
-        assert!(
-            !c.context
-                .diagnostics()
-                .pending
+        assert!(!c.context.diagnostics().pending.iter().any(|pending| {
+            pending
+                .preparation
                 .iter()
-                .any(|pending| pending.reason.contains(RECOGNITION_FAILURE))
-        );
+                .any(|reason| reason.contains(RECOGNITION_FAILURE))
+        }));
         let current = c.store.devices().load_configuration().unwrap();
         assert_eq!(current.devices[0].unique_id, committed.devices[0].unique_id);
         assert_eq!(current.devices[0].functions, committed.devices[0].functions);

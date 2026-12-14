@@ -35,17 +35,14 @@ async fn detail_with_pending(control: &Control, did: &str) -> Box<Details> {
 
 fn assert_reasons(status: &AdapterStatus, did: &str, reasons: &[&str]) {
     let entry = pending(status, did);
-    let positions = reasons
-        .iter()
-        .map(|reason| {
-            entry
-                .reason
-                .find(reason)
-                .unwrap_or_else(|| panic!("missing {reason:?}: {}", entry.reason))
-        })
-        .collect::<Vec<_>>();
-    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
-    assert_eq!(entry.reason.split("; ").count(), reasons.len(), "{entry:?}");
+    let actual = entry.preparation.iter().chain(&entry.communication);
+    assert_eq!(actual.clone().count(), reasons.len(), "{entry:?}");
+    for (message, expected) in actual.zip(reasons) {
+        assert!(
+            message.contains(expected),
+            "expected {expected:?} in {message:?}"
+        );
+    }
 }
 
 fn version_exhausted_rig() -> Rig {
@@ -99,6 +96,9 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                 assert!(peer.count("subscribe", "one", 2) >= 8);
                 assert!(peer.count("get", "one", 2) >= 8);
 
+                let initial = control.show("one").await;
+                assert!(!initial.device.issues.iter().any(|issue| matches!(issue, Issue::Pending(_))));
+                assert!(initial.device.issues.iter().any(|issue| matches!(issue, Issue::Read(_))));
                 // The strip now supports color temperature, but its v2 spec is unavailable.
                 let urn = "urn:miot-spec-v2:device:light:0000A001:yeelink-strip6:2";
                 peer.value("one", TEMPERATURE, json!(4000));
@@ -138,8 +138,8 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                     statuses.borrow().last().is_some_and(|status| {
                         status.pending.iter().any(|entry| {
                             entry.did == "one"
-                                && entry.reason.contains("503")
-                                && entry.reason.contains("one read 2.2")
+                                && entry.preparation.iter().any(|reason| reason.contains("503"))
+                                && entry.communication.iter().any(|reason| reason.contains("one read 2.2"))
                         })
                     })
                 })
@@ -150,8 +150,10 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                     let Issue::Pending(reason) = issue else {
                         return false;
                     };
-                    reason.contains("503") && reason.contains("one read 2.2")
+                    reason.contains("503") && !reason.contains("one read") && !reason.contains("subscribe")
                 }));
+                assert!(detail.device.issues.iter().any(|i| matches!(i, Issue::Read(reason) if reason.contains("one read 2.2"))));
+                assert!(detail.device.issues.iter().any(|i| matches!(i, Issue::Sync(reason) if reason.contains("subscribe property 2.2"))));
                 assert!(detail.functions.iter().any(|f| f.id == "light:2"));
                 let check_recovery = async |cleared: &str, remaining: &[&str]| {
                     until(|| {
@@ -159,7 +161,7 @@ fn pending_description_subscriptions_and_reads_recover_independently() {
                             status
                                 .pending
                                 .iter()
-                                .any(|entry| entry.did == "one" && !entry.reason.contains(cleared))
+                                .any(|entry| entry.did == "one" && !entry.communication.iter().any(|reason| reason.contains(cleared)))
                         })
                     })
                     .await;

@@ -95,7 +95,8 @@ pub(crate) enum GatewayStatus {
 pub(crate) struct PendingDevice {
     pub(crate) did: String,
     pub(crate) name: String,
-    pub(crate) reason: String,
+    pub(crate) preparation: Vec<String>,
+    pub(crate) communication: Vec<String>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PathKind {

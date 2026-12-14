@@ -40,9 +40,9 @@ fn subscription_and_read_retries_are_bounded_and_later_events_restore_them() {
                         .diagnostics()
                         .pending
                         .iter()
-                        .any(|pending| pending.did == "one" && pending.reason.contains("read"))
+                        .any(|pending| pending.did == "one" && pending.communication.iter().any(|reason| reason.contains("read")))
                         && control.context.diagnostics().pending.iter().any(|pending| {
-                            pending.did == "multi" && pending.reason.contains("subscribe")
+                            pending.did == "multi" && pending.communication.iter().any(|reason| reason.contains("subscribe"))
                         })
                 })
                 .await;
@@ -62,7 +62,7 @@ fn subscription_and_read_retries_are_bounded_and_later_events_restore_them() {
                         .diagnostics()
                         .pending
                         .iter()
-                        .any(|pending| pending.did == "one" && pending.reason.contains("read"))
+                        .any(|pending| pending.did == "one" && pending.communication.iter().any(|reason| reason.contains("read")))
                 );
                 assert!(
                     control
@@ -71,7 +71,7 @@ fn subscription_and_read_retries_are_bounded_and_later_events_restore_them() {
                         .pending
                         .iter()
                         .any(|pending| pending.did == "multi"
-                            && pending.reason.contains("subscribe"))
+                            && pending.communication.iter().any(|reason| reason.contains("subscribe")))
                 );
                 assert_eq!(
                     function(&control.context, "one", "outlet:2")
