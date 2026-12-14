@@ -12,22 +12,35 @@ fn an_offline_group_write_rechecks_its_catalog_record_and_leaves_members_alone()
         c.announce();
         wait_for_group_pair(&c).await;
         until(|| {
-            ["one", "two"]
-                .iter()
-                .all(|did| c.context.cloud_candidate(did, true).is_ok())
+            !c.context.sync_requested.get()
+                && ["one", "two"]
+                    .iter()
+                    .all(|did| c.context.cloud_candidate(did, true).is_ok())
         })
         .await;
-        {
+        let infos = {
             let mut state = c.cloud.lock().unwrap();
             state.property_code = -704_042_011;
             state.catalog_groups[0]["isOnline"] = json!(false);
-        }
+            state.infos
+        };
         let light = function(&c.context, "group-1", "light:2");
         assert!(matches!(
             light.execute(Command::Off).await,
             Err(crate::device::CommandError::Rejected(_))
         ));
-        until(|| c.context.device_routes("group-1").physical_online == Some(false)).await;
+        // A full sync can report the group offline before the targeted check returns.
+        until(|| {
+            c.cloud.lock().unwrap().infos > infos
+                && c.context.directory.borrow().devices["group-1"]
+                    .online_check
+                    .is_none()
+        })
+        .await;
+        assert_eq!(
+            c.context.device_routes("group-1").physical_online,
+            Some(false)
+        );
         assert_eq!(
             c.cloud.lock().unwrap().last_info_dids,
             json!(["group-record"])
