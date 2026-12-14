@@ -6,7 +6,7 @@ use crate::{
     },
     management::{Target, device::execute},
     storage::{Store, tests::fixtures},
-    xiaomi::{adapter::tests::app_source::AppSource, capability::tests::source::SourceFixture},
+    xiaomi::adapter::tests::{app_source::AppSource, apps},
 };
 use futures_lite::future::block_on;
 
@@ -63,23 +63,11 @@ fn relay_publication_distinguishes_parent_and_channel_endpoints() {
 
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
-    let mut config = fixtures::planned(
-        &store,
-        vec![SourceFixture::new(
-            "panel",
-            "zimi.switch.dhkg02",
-            serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/zimi-dhkg02-v2.json"
-            ))
-            .unwrap(),
-        )],
-    );
+    let mut config = fixtures::planned(&store, vec![apps::panel()]);
     config.relay_channels[0].mode = Some(RelayMode::Wired);
     config.relay_channels[1].mode = Some(RelayMode::Wireless);
     fixtures::save(&store, &config);
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
+    let (_source, app) = apps::open_confirmed(store);
     for verbose in [false, true] {
         let request = Request::Show {
             device: "panel".into(),
@@ -102,36 +90,21 @@ fn relay_publication_distinguishes_parent_and_channel_endpoints() {
     }
 }
 
-fn sensor_app(model: &str, description: &str) -> (tempfile::TempDir, AppSource, App) {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    fixtures::planned(
-        &store,
-        vec![SourceFixture::new(
-            "sensor",
-            model,
-            serde_json::from_str(description).unwrap(),
-        )],
-    );
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
-    (directory, source, app)
-}
-
 fn contact_app() -> (tempfile::TempDir, AppSource, App) {
-    sensor_app(
+    apps::confirmed(vec![apps::fixture(
+        "sensor",
         "isa.magnet.dw2hl",
         include_str!("../../../../tests/fixtures/miot/isa-dw2hl-v1.json"),
-    )
+    )])
 }
 
 #[test]
 fn absent_optional_battery_service_is_only_reported_in_verbose_details() {
-    let (_directory, _source, app) = sensor_app(
+    let (_directory, _source, app) = apps::confirmed(vec![apps::fixture(
+        "sensor",
         "lumi.sensor_ht.gl02",
         include_str!("../../../../tests/fixtures/miot/lumi-gl02-v1.json"),
-    );
+    )]);
     app.current().entries[0]
         .physical
         .set_availability(crate::device::Availability::Available);
@@ -234,10 +207,7 @@ fn recognition_issues_identify_the_affected_function_once_in_each_view() {
 
 #[test]
 fn stale_sensor_measurement_and_diagnostics_use_the_same_snapshot() {
-    let (_directory, _source, app) = sensor_app(
-        "miaomiaoce.sensor_ht.t6",
-        include_str!("../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"),
-    );
+    let (_directory, _source, app) = apps::confirmed(vec![apps::thermometer()]);
     let sensor = Catalog::new(&app)
         .select("sensor", None, Operation::SensorSource)
         .unwrap()
@@ -378,22 +348,7 @@ fn command_steps_distinguish_actual_route_and_uncertain_receipts() {
 
 #[test]
 fn shared_native_property_has_one_subscription_per_path_and_one_read_problem() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    fixtures::planned(
-        &store,
-        vec![SourceFixture::new(
-            "ac",
-            "lumi.acpartner.mcn04",
-            serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/lumi-mcn04-v1.json"
-            ))
-            .unwrap(),
-        )],
-    );
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
+    let (_directory, _source, app) = apps::confirmed(vec![apps::air_conditioner()]);
     let request = Request::Show {
         device: "ac".into(),
         verbose: true,

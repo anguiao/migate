@@ -11,7 +11,7 @@ use crate::{
 use crate::{
     app::catalog::{Hidden, SelectionError},
     management::{
-        RelayType as Mapping, Request, Target,
+        Request, Target,
         device::{Change, DeviceError, DeviceResult, execute},
     },
 };
@@ -69,7 +69,7 @@ fn cold_restored_wired_relay_preserves_issuing_scope_before_new_mode_and_power_r
         .unwrap();
 }
 
-async fn map(app: &App, did: &str, id: &str, kind: Mapping) -> Result<DeviceResult, DeviceError> {
+async fn map(app: &App, did: &str, id: &str, kind: RelayType) -> Result<DeviceResult, DeviceError> {
     execute(
         app,
         &Request::MapRelay {
@@ -97,14 +97,14 @@ fn management_mapping_checks_authority_before_duplicates_and_failed_writes_do_no
         let committed = app.committed.listen();
         let changed = app.listen();
         assert!(matches!(
-            map(&app, "panel", "relay:2", Mapping::Switch).await,
+            map(&app, "panel", "relay:2", RelayType::Switch).await,
             Ok(DeviceResult::Configured {
                 change: Change::Unchanged,
                 ..
             })
         ));
         assert!(matches!(
-            map(&app, "panel", "relay:2", Mapping::Light).await,
+            map(&app, "panel", "relay:2", RelayType::Light).await,
             Err(DeviceError::Configuration { .. })
         ));
         assert_eq!(*app.current().configuration, configuration);
@@ -116,7 +116,7 @@ fn management_mapping_checks_authority_before_duplicates_and_failed_writes_do_no
         assert!(app.plan().unwrap().is_none());
         source.forbid("panel");
         assert!(matches!(
-            map(&app, "panel", "relay:2", Mapping::Switch).await,
+            map(&app, "panel", "relay:2", RelayType::Switch).await,
             Err(DeviceError::Selection(SelectionError::AccessDenied { .. }))
         ));
         let DeviceResult::Show(panel) = execute(
@@ -138,15 +138,15 @@ fn management_mapping_checks_authority_before_duplicates_and_failed_writes_do_no
         app.apply(app.prepare(plan)).unwrap();
         source.confirm_all();
         assert!(matches!(
-            map(&app, "test-outlet", "outlet:2", Mapping::Light).await,
+            map(&app, "test-outlet", "outlet:2", RelayType::Light).await,
             Err(DeviceError::Selection(SelectionError::Unsupported { .. }))
         ));
         assert!(matches!(
-            map(&app, "missing", "relay:2", Mapping::Switch).await,
+            map(&app, "missing", "relay:2", RelayType::Switch).await,
             Err(DeviceError::Selection(SelectionError::UnknownDevice(_)))
         ));
         assert!(matches!(
-            map(&app, "panel", "relay:99", Mapping::Switch).await,
+            map(&app, "panel", "relay:99", RelayType::Switch).await,
             Err(DeviceError::Selection(
                 SelectionError::UnknownFunction { .. }
             ))
@@ -164,17 +164,14 @@ fn a_hidden_relay_mapping_is_persisted_and_published_when_it_becomes_wired() {
         source.confirm_all();
         let app = Rc::new(App::open(source.handle.clone(), store.clone()));
         assert!(matches!(
-            map(&app, "panel", "relay:2", Mapping::Light).await,
+            map(&app, "panel", "relay:2", RelayType::Light).await,
             Ok(DeviceResult::Configured {
                 change: Change::Changed,
                 ..
             })
         ));
         let after = app.current().configuration.clone();
-        assert_eq!(
-            after.relay_channels[0].device_type,
-            crate::configuration::RelayType::Light
-        );
+        assert_eq!(after.relay_channels[0].device_type, RelayType::Light);
         assert_eq!(
             after.relay_channels[0].configuration_version,
             configuration.relay_channels[0].configuration_version
@@ -204,7 +201,7 @@ fn a_hidden_relay_mapping_is_persisted_and_published_when_it_becomes_wired() {
         let reopened = Store::open(directory.path()).unwrap();
         assert_eq!(reopened.devices().load_configuration().unwrap(), *after);
         assert!(matches!(
-            map(&app, "panel", "relay:2", Mapping::Light).await,
+            map(&app, "panel", "relay:2", RelayType::Light).await,
             Ok(DeviceResult::Configured {
                 change: Change::Unchanged,
                 ..

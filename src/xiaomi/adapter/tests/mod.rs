@@ -1,5 +1,6 @@
 mod air_conditioner;
 pub(crate) mod app_source;
+pub(crate) mod apps;
 mod bhf;
 mod bhf_direct;
 mod bootstrap;

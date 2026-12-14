@@ -2,9 +2,8 @@ use super::*;
 use crate::{
     storage::{Store, tests::fixtures},
     xiaomi::{
-        adapter::tests::app_source::AppSource,
+        adapter::tests::{app_source::AppSource, apps},
         auth::tests::login_peer::{Failure, make_peers, wait_for_test_signal},
-        capability::tests::source::SourceFixture,
     },
 };
 use futures_lite::future::{self, block_on};
@@ -71,22 +70,8 @@ fn overview_prioritizes_unavailable_then_pending_devices_in_catalog_order() {
 
 #[test]
 fn overview_uses_the_visible_catalog_and_revokes_access_on_logout() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    fixtures::planned(
-        &store,
-        vec![SourceFixture::new(
-            "member",
-            "xiaomi.light.ceil04",
-            serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"
-            ))
-            .unwrap(),
-        )],
-    );
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = Rc::new(App::open(source.handle.clone(), store));
+    let (directory, source, app) = apps::confirmed(vec![apps::light("member")]);
+    let app = Rc::new(app);
     source.handle.pending(
         &fixtures::device_key("member"),
         &app.current().configuration,

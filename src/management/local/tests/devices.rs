@@ -1,13 +1,16 @@
 use super::*;
 use crate::{
-    app::{App, catalog::Operation},
+    app::catalog::Operation,
     device::{Availability, DeviceRequest},
     management::{
         Target,
         device::{Change, DeviceError, DeviceResult},
     },
     storage::tests::fixtures,
-    xiaomi::{adapter::tests::app_source::AppSource, capability::tests::source::SourceFixture},
+    xiaomi::{
+        adapter::tests::{app_source::AppSource, apps},
+        capability::tests::source::SourceFixture,
+    },
 };
 use std::rc::Rc;
 
@@ -25,10 +28,9 @@ fn serve(devices: Vec<SourceFixture>, task: impl AsyncFnOnce(&Path, &mut AppSour
     let store = Store::open(dir.path()).unwrap();
     let peers = make_peers(&store, PeerFailure::None);
     fixtures::planned(&store, devices);
-    let mut source = AppSource::new(&store, None);
-    source.confirm_all();
+    let (mut source, app) = apps::open_confirmed(store);
     let management = Management::new(peers.auth.bridge_status().unwrap(), dir.path().into(), 5540);
-    management.publish(Rc::new(App::open(source.handle.clone(), store)));
+    management.publish(Rc::new(app));
     run(future::or(
         async {
             listener
@@ -43,24 +45,7 @@ fn serve(devices: Vec<SourceFixture>, task: impl AsyncFnOnce(&Path, &mut AppSour
 #[test]
 fn completion_and_binding_recheck_both_ends() {
     serve(
-        vec![
-            SourceFixture::new(
-                "ac",
-                "lumi.acpartner.mcn04",
-                serde_json::from_str(include_str!(
-                    "../../../../tests/fixtures/miot/lumi-mcn04-v1.json"
-                ))
-                .unwrap(),
-            ),
-            SourceFixture::new(
-                "sensor",
-                "miaomiaoce.sensor_ht.t6",
-                serde_json::from_str(include_str!(
-                    "../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"
-                ))
-                .unwrap(),
-            ),
-        ],
+        vec![apps::air_conditioner(), apps::thermometer()],
         async |path, source| {
             let mut client = Client::connect(path).await.unwrap();
             let candidates = |name, device| Request::Candidates {
@@ -136,50 +121,40 @@ fn completion_and_binding_recheck_both_ends() {
 
 #[test]
 fn control_outlives_the_client_and_does_not_block_another_session() {
-    serve(
-        vec![SourceFixture::new(
-            "light",
-            "xiaomi.light.ceil04",
-            serde_json::from_str(include_str!(
-                "../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"
-            ))
-            .unwrap(),
-        )],
-        async |path, source| {
-            source
-                .physical
-                .as_ref()
-                .unwrap()
-                .set_availability(Availability::Available);
-            source.read_power(false);
-            let mut client = Client::connect(path).await.unwrap();
-            let command = Request::SetPower {
-                target: target("light"),
-                on: true,
-            };
-            let DeviceRequest::Power(receipt) = future::or(
-                async {
-                    let _ = client.execute(&command, async |_| panic!()).await;
-                    panic!("finished before receipt")
-                },
-                async { source.receivers[0].next_operation().await.unwrap() },
-            )
-            .await
-            else {
-                panic!()
-            };
-            assert!(client.submitted() && !client.connected());
-            let mut next = Client::connect(path).await.unwrap();
-            let query = Request::Status { verbose: false };
-            assert!(matches!(
-                next.execute(&query, async |_| panic!()).await,
-                Ok(Response::Status(_))
-            ));
-            receipt.accept().unwrap();
-            assert!(matches!(
-                next.execute(&query, async |_| panic!()).await,
-                Ok(Response::Status(_))
-            ));
-        },
-    );
+    serve(vec![apps::light("light")], async |path, source| {
+        source
+            .physical
+            .as_ref()
+            .unwrap()
+            .set_availability(Availability::Available);
+        source.read_power(false);
+        let mut client = Client::connect(path).await.unwrap();
+        let command = Request::SetPower {
+            target: target("light"),
+            on: true,
+        };
+        let DeviceRequest::Power(receipt) = future::or(
+            async {
+                let _ = client.execute(&command, async |_| panic!()).await;
+                panic!("finished before receipt")
+            },
+            async { source.receivers[0].next_operation().await.unwrap() },
+        )
+        .await
+        else {
+            panic!()
+        };
+        assert!(client.submitted() && !client.connected());
+        let mut next = Client::connect(path).await.unwrap();
+        let query = Request::Status { verbose: false };
+        assert!(matches!(
+            next.execute(&query, async |_| panic!()).await,
+            Ok(Response::Status(_))
+        ));
+        receipt.accept().unwrap();
+        assert!(matches!(
+            next.execute(&query, async |_| panic!()).await,
+            Ok(Response::Status(_))
+        ));
+    });
 }

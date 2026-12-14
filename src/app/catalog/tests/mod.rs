@@ -2,24 +2,18 @@ use super::*;
 use crate::storage::tests::{XiaomiTestFixture, xiaomi_credentials};
 use crate::{
     storage::{Store, tests::fixtures},
-    xiaomi::{adapter::tests::app_source::AppSource, capability::tests::source::SourceFixture},
+    xiaomi::adapter::tests::{
+        app_source::AppSource,
+        apps::{self, fixture, light},
+    },
 };
 #[test]
 fn relay_is_selectable_by_capability_before_mode_feedback() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    let fixture = SourceFixture::new(
+    let (_directory, _source, app) = apps::confirmed(vec![fixture(
         "panel",
         "zimi.switch.dhkg01",
-        serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/miot/zimi-dhkg01-v2.json"
-        ))
-        .unwrap(),
-    );
-    fixtures::planned(&store, vec![fixture]);
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = crate::app::App::open(source.handle, store);
+        include_str!("../../../../tests/fixtures/miot/zimi-dhkg01-v2.json"),
+    )]);
     let catalog = Catalog::new(&app);
     assert_eq!(
         catalog.list(Some("pan"), Some("relay"), false).counts.total,
@@ -35,32 +29,10 @@ fn relay_is_selectable_by_capability_before_mode_feedback() {
     );
 }
 
-fn fixture(did: &str, model: &str, data: &str) -> SourceFixture {
-    SourceFixture::new(did, model, serde_json::from_str(data).unwrap())
-}
-
 #[test]
 fn binding_and_completion_share_access_and_temperature_constraints() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    fixtures::planned(
-        &store,
-        vec![
-            fixture(
-                "ac",
-                "lumi.acpartner.mcn04",
-                include_str!("../../../../tests/fixtures/miot/lumi-mcn04-v1.json"),
-            ),
-            fixture(
-                "sensor",
-                "miaomiaoce.sensor_ht.t6",
-                include_str!("../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"),
-            ),
-        ],
-    );
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
+    let (_directory, source, app) =
+        apps::confirmed(vec![apps::air_conditioner(), apps::thermometer()]);
     app.rename(&fixtures::device_key("sensor"), "Room 温湿度")
         .unwrap();
     let catalog = Catalog::new(&app);
@@ -105,19 +77,7 @@ fn binding_and_completion_share_access_and_temperature_constraints() {
 
 #[test]
 fn pending_records_preserve_runtime_and_count_each_did_once() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    fixtures::planned(
-        &store,
-        vec![fixture(
-            "member",
-            "xiaomi.light.ceil04",
-            include_str!("../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"),
-        )],
-    );
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
+    let (_directory, source, app) = apps::confirmed(vec![light("member")]);
     source
         .physical
         .as_ref()
@@ -162,13 +122,6 @@ fn group_records_are_query_only_and_hidden_members_remain_operable() {
     let mut relation = fixtures::relation("group", &["member", "other"], true, true);
     relation.model = group.model().into();
     relation.instance_type = Some(group.instance_type().into());
-    let light = |id| {
-        fixture(
-            id,
-            "xiaomi.light.ceil04",
-            include_str!("../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"),
-        )
-    };
     let mut configuration = fixtures::planned(&store, vec![light("member"), light("other"), group]);
     configuration.groups.push(relation);
     store
@@ -176,9 +129,7 @@ fn group_records_are_query_only_and_hidden_members_remain_operable() {
         .fixture_replace(&xiaomi_credentials("account"))
         .unwrap();
     fixtures::save(&store, &configuration);
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
+    let (_source, app) = apps::open_confirmed(store);
     let catalog = Catalog::new(&app);
     assert_eq!(catalog.list(None, None, false).counts.total, 3);
     assert_eq!(catalog.lookup("record-group").unwrap().0.did, "group");
@@ -204,35 +155,11 @@ fn group_records_are_query_only_and_hidden_members_remain_operable() {
 
 #[test]
 fn split_record_and_duplicate_functions_require_real_identifiers() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    let mut config = fixtures::planned(
-        &store,
-        vec![fixture(
-            "panel",
-            "zimi.switch.dhkg02",
-            include_str!("../../../../tests/fixtures/miot/zimi-dhkg02-v2.json"),
-        )],
-    );
-    config
-        .split_devices
-        .push(crate::configuration::SplitDevice {
-            did: "left".into(),
-            parent_did: "panel".into(),
-            name: Some("左键".into()),
-            siid: 2,
-        });
-    for channel in &mut config.relay_channels {
-        channel.label = "回路".into();
-    }
-    store
-        .xiaomi()
-        .fixture_replace(&xiaomi_credentials("account"))
-        .unwrap();
-    fixtures::save(&store, &config);
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
+    let (_directory, _source, app) = apps::split_panel(|channels| {
+        for channel in channels {
+            channel.label = "回路".into();
+        }
+    });
     let catalog = Catalog::new(&app);
     assert_eq!(catalog.list(None, None, false).counts.total, 1);
     assert_eq!(
@@ -314,13 +241,6 @@ fn unpublished_group_retains_its_saved_name_only_in_its_own_home() {
 fn exact_device_id_wins_against_another_saved_name() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();
-    let light = |did| {
-        fixture(
-            did,
-            "xiaomi.light.ceil04",
-            include_str!("../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"),
-        )
-    };
     fixtures::planned(&store, vec![light("001"), light("002")]);
     let source = AppSource::new(&store, None);
     let app = App::open(source.handle.clone(), store);

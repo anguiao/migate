@@ -4,23 +4,9 @@ use crate::device::{
     LightTarget, TemperatureSourceState,
 };
 
-fn setup(device: SourceFixture) -> (tempfile::TempDir, AppSource, App) {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    fixtures::planned(&store, vec![device]);
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
-    (directory, source, app)
-}
-
 #[test]
 fn lighting_actions_distinguish_queued_replacements_from_startup_receipts() {
-    let (_directory, mut source, app) = setup(fixture(
-        "light",
-        "xiaomi.light.ceil04",
-        include_str!("../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"),
-    ));
+    let (_directory, mut source, app) = apps::confirmed(vec![apps::light("light")]);
     let physical = source.physical.as_ref().unwrap();
     physical.set_availability(Availability::Available);
     let light = physical.function("light:2").unwrap();
@@ -97,11 +83,11 @@ fn lighting_actions_distinguish_queued_replacements_from_startup_receipts() {
 
 #[test]
 fn mcn02_recognition_identifies_the_direct_transport_patch() {
-    let (_directory, _source, app) = setup(fixture(
+    let (_directory, _source, app) = apps::confirmed(vec![apps::fixture(
         "ac",
         "lumi.acpartner.mcn02",
         include_str!("../../../../tests/fixtures/miot/lumi-mcn02-v1-synthetic.json"),
-    ));
+    )]);
     let recognition = show(&app, "ac").recognition.unwrap();
     assert_eq!(recognition.core, ["air-conditioner:2"]);
     let patch = recognition
@@ -115,11 +101,7 @@ fn mcn02_recognition_identifies_the_direct_transport_patch() {
 
 #[test]
 fn measurements_and_shared_battery_keep_independent_timestamps() {
-    let (_directory, source, app) = setup(fixture(
-        "sensor",
-        "miaomiaoce.sensor_ht.t6",
-        include_str!("../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"),
-    ));
+    let (_directory, source, app) = apps::confirmed(vec![apps::thermometer()]);
     let physical = source.physical.as_ref().unwrap();
     physical
         .function("temperature:3:1001")
@@ -185,11 +167,11 @@ fn measurements_and_shared_battery_keep_independent_timestamps() {
 
 #[test]
 fn heater_feedback_separates_setpoint_and_built_in_temperature() {
-    let (_directory, source, app) = setup(fixture(
+    let (_directory, source, app) = apps::confirmed(vec![apps::fixture(
         "bath",
         "yeelink.bhf_light.v13",
         include_str!("../../../../tests/fixtures/miot/yeelink-v13-v1.json"),
-    ));
+    )]);
     let function = source
         .physical
         .as_ref()

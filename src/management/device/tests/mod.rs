@@ -2,11 +2,7 @@ mod diagnostics;
 
 use super::*;
 use crate::configuration;
-use crate::storage::tests::{XiaomiTestFixture, xiaomi_credentials};
-use crate::{
-    storage::{Store, tests::fixtures},
-    xiaomi::{adapter::tests::app_source::AppSource, capability::tests::source::SourceFixture},
-};
+use crate::{storage::tests::fixtures, xiaomi::adapter::tests::apps};
 use futures_lite::future::block_on;
 
 fn target(device: &str) -> Target {
@@ -32,32 +28,10 @@ fn show(app: &App, device: &str) -> Box<Details> {
     };
     details
 }
-fn fixture(did: &str, model: &str, data: &str) -> SourceFixture {
-    SourceFixture::new(did, model, serde_json::from_str(data).unwrap())
-}
-
 #[test]
 fn binding_retains_last_reading_until_access_is_revoked() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    fixtures::planned(
-        &store,
-        vec![
-            fixture(
-                "ac",
-                "lumi.acpartner.mcn04",
-                include_str!("../../../../tests/fixtures/miot/lumi-mcn04-v1.json"),
-            ),
-            fixture(
-                "sensor",
-                "miaomiaoce.sensor_ht.t6",
-                include_str!("../../../../tests/fixtures/miot/miaomiaoce-t6-v1.json"),
-            ),
-        ],
-    );
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
+    let (_directory, source, app) =
+        apps::confirmed(vec![apps::air_conditioner(), apps::thermometer()]);
     let ac = target("ac");
     let bind = Request::Bind {
         target: ac.clone(),
@@ -168,31 +142,10 @@ fn binding_retains_last_reading_until_access_is_revoked() {
 #[test]
 fn split_alias_and_ambiguous_panel_do_not_change_relay_mapping() {
     use crate::device::RelayMode;
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    let mut config = fixtures::planned(
-        &store,
-        vec![fixture(
-            "panel",
-            "zimi.switch.dhkg02",
-            include_str!("../../../../tests/fixtures/miot/zimi-dhkg02-v2.json"),
-        )],
-    );
-    config.split_devices.push(configuration::SplitDevice {
-        did: "left".into(),
-        parent_did: "panel".into(),
-        name: Some("左键".into()),
-        siid: 2,
+    let (_directory, source, app) = apps::split_panel(|channels| {
+        channels[0].mode = Some(RelayMode::Wired);
     });
-    config.relay_channels[0].mode = Some(RelayMode::Wired);
-    store
-        .xiaomi()
-        .fixture_replace(&xiaomi_credentials("account"))
-        .unwrap();
-    fixtures::save(&store, &config);
-    let source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
+    let original = app.current();
     let alias = block_on(execute(
         &app,
         &Request::Show {
@@ -253,7 +206,10 @@ fn split_alias_and_ambiguous_panel_do_not_change_relay_mapping() {
     let relay = after.functions[0].relay.as_ref().unwrap();
     assert_eq!(relay.saved_mode, Some(RelayMode::Wired));
     assert_eq!(relay.mapping, RelayType::Light);
-    assert_eq!(relay.identity.unique_id, config.relay_channels[0].unique_id);
+    assert_eq!(
+        relay.identity.unique_id,
+        original.configuration.relay_channels[0].unique_id
+    );
     source.scope(configuration::Scope {
         home_id: "new".into(),
         ..fixtures::scope()
@@ -274,19 +230,7 @@ fn split_alias_and_ambiguous_panel_do_not_change_relay_mapping() {
 fn control_keeps_its_identity_and_reports_uncertain_receipts() {
     use crate::device::{Availability, DeviceRequest};
     use futures_lite::future::poll_once;
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(directory.path()).unwrap();
-    fixtures::planned(
-        &store,
-        vec![fixture(
-            "light",
-            "xiaomi.light.ceil04",
-            include_str!("../../../../tests/fixtures/miot/xiaomi-ceil04-v1.json"),
-        )],
-    );
-    let mut source = AppSource::new(&store, None);
-    source.confirm_all();
-    let app = App::open(source.handle.clone(), store);
+    let (_directory, mut source, app) = apps::confirmed(vec![apps::light("light")]);
     let physical = source.physical.as_ref().unwrap();
     physical.set_availability(Availability::Unavailable("offline".into()));
     let command = Request::SetPower {
