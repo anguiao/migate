@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>MiGate 终端排版预览</title>
+<style>
+:root {
+  color-scheme: light dark;
+  background-color: var(--background);
+  --background: var(
+    --color-background-primary,
+    light-dark(rgb(255 255 255), rgb(24 24 24))
+  );
+  --foreground: var(
+    --color-text-primary,
+    light-dark(rgb(26 28 31), rgb(255 255 255))
+  );
+  --popover: var(
+    --color-background-secondary,
+    light-dark(rgb(255 255 255), rgb(45 45 45))
+  );
+  --popover-foreground: var(
+    --color-text-primary,
+    light-dark(rgb(26 28 31), rgb(255 255 255))
+  );
+  --primary-foreground: var(
+    --color-text-inverse,
+    light-dark(rgb(255 255 255), rgb(13 13 13))
+  );
+  --secondary: var(
+    --color-background-secondary,
+    light-dark(rgb(255 255 255 / 96%), rgb(54 54 54 / 96%))
+  );
+  --muted: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --muted-foreground: var(
+    --color-text-secondary,
+    light-dark(rgb(26 28 31 / 49.4%), rgb(255 255 255 / 49.8%))
+  );
+  --border: var(
+    --color-border-secondary,
+    light-dark(rgb(26 28 31 / 8%), rgb(255 255 255 / 8.2%))
+  );
+  --input: var(
+    --color-border-primary,
+    light-dark(
+      rgb(26 28 31 / 11.8%),
+      color-mix(in oklab, rgb(0 0 0) 10%, transparent)
+    )
+  );
+  --ring: var(
+    --color-ring-primary,
+    light-dark(rgb(51 156 255), rgb(131 195 255 / 76%))
+  );
+  --font-size-base: var(--font-text-md-size, 16px);
+  --blue: light-dark(rgb(51 156 255), rgb(51 156 255));
+  --font-sans: -apple-system-body, ui-sans-serif, -apple-system, system-ui, "Segoe UI",
+    Helvetica, "Apple Color Emoji", Arial, sans-serif, "Segoe UI Emoji",
+    "Segoe UI Symbol";
+  --font-weight-normal: 400;
+  --icon-size: 16px;
+  --corner-shape: round;
+  --radius-full: 9999px;
+  --shadow-sm: 0 1px 2px -1px rgb(0 0 0 / 8%);
+}
+* {
+  box-sizing: border-box;
+}
+html > body {
+  --color-background-primary: var(
+    --background,
+    light-dark(rgb(255 255 255), rgb(24 24 24))
+  );
+  --color-text-primary: var(
+    --foreground,
+    light-dark(rgb(26 28 31), rgb(255 255 255))
+  );
+  --color-border-secondary: var(
+    --border,
+    light-dark(rgb(26 28 31 / 8%), rgb(255 255 255 / 8.2%))
+  );
+
+  margin: 0;
+  padding: var(--visualize-paint-gutter, 0px);
+  color: var(--foreground);
+  background: transparent !important;
+  font-family: var(--font-sans) !important;
+  -webkit-font-smoothing: antialiased;
+  font-size: var(--font-size-base);
+  line-height: calc(var(--font-size-base) * 1.625);
+  font-weight: var(--font-weight-normal);
+}
+.viz-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.viz-controls > .form-label {
+  display: grid;
+  min-width: min(100%, 260px);
+  flex: 1 1 280px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 12px;
+  margin-bottom: 0;
+}
+
+.viz-controls > .form-label > :is(.form-control, .form-range, .form-select) {
+  grid-column: 1 / -1;
+}
+
+.form-check-input,
+.form-select {
+  font: inherit;
+}
+
+.form-select,
+.form-check {
+  vertical-align: middle;
+}
+
+.viz-dotted-background {
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--foreground) 14%, transparent) 0.8px,
+    transparent 0.8px
+  );
+  background-position: center;
+  background-size: 16px 16px;
+}
+
+.form-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--foreground);
+}
+
+.form-select {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: fit-content;
+  min-height: calc(12px + 2 * var(--control-spacing, 12px));
+  margin: 0;
+  --icon-size: calc(10px + var(--control-spacing, 12px) / 2);
+  padding: 0 calc(16px + var(--icon-size)) 0 12px;
+  outline: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  corner-shape: var(--corner-shape);
+  color: var(--foreground);
+  background-color: var(--secondary);
+  background-image:
+    linear-gradient(
+      45deg,
+      transparent calc(50% - 0.6px),
+      var(--muted-foreground) calc(50% - 0.6px) calc(50% + 0.6px),
+      transparent calc(50% + 0.6px)
+    ),
+    linear-gradient(
+      135deg,
+      transparent calc(50% - 0.6px),
+      var(--muted-foreground) calc(50% - 0.6px) calc(50% + 0.6px),
+      transparent calc(50% + 0.6px)
+    );
+  background-position:
+    calc(100% - 12px - var(--icon-size) / 2) 50%,
+    calc(100% - 12px - var(--icon-size) * 0.18) 50%;
+  background-repeat: no-repeat;
+  background-size: calc(var(--icon-size) * 0.32) calc(var(--icon-size) * 0.32);
+  cursor: var(--cursor-interaction, default);
+  font-size: calc(var(--font-size-base) * 14 / 16);
+  font-size: round(nearest, calc(var(--font-size-base) * 14 / 16), 1px);
+  font-weight: var(--font-weight-normal);
+  line-height: 18px;
+}
+
+.form-select :is(option, optgroup) {
+  color: var(--popover-foreground);
+  background-color: var(--popover);
+}
+
+.form-select :is(option, optgroup):disabled {
+  color: var(--muted-foreground);
+}
+
+.form-select:not(:disabled):hover {
+  background-color: light-dark(
+    color-mix(in srgb, var(--foreground) 5.5%, transparent),
+    color-mix(in srgb, var(--foreground) 8%, transparent)
+  );
+}
+
+.form-select:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+.form-select:disabled {
+  opacity: 0.4;
+}
+
+.form-check {
+  display: flex;
+  min-height: calc(12px + 2 * var(--control-spacing, 12px));
+  align-items: center;
+  gap: 6px;
+}
+
+.form-check-input {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  margin: 0;
+  border: 1px solid var(--input);
+  color: var(--primary-foreground);
+  background-color: transparent;
+  cursor: var(--cursor-interaction, default);
+  transition:
+    background-color 150ms,
+    border-color 150ms,
+    box-shadow 150ms;
+}
+
+.form-check-label {
+  color: var(--foreground);
+  cursor: var(--cursor-interaction, default);
+}
+
+.form-switch .form-check-input {
+  position: relative;
+  width: 32px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--muted);
+  box-shadow: none;
+  transition: background-color 200ms cubic-bezier(0, 0, 0.2, 1);
+}
+
+.form-switch .form-check-input::before {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 1px solid light-dark(var(--primary-foreground), var(--foreground));
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-sm);
+  content: "";
+  transform: translate(2px, -50%);
+  transition: transform 200ms cubic-bezier(0, 0, 0.2, 1);
+  border-color: #fff;
+  background: #fff;
+}
+
+.form-switch .form-check-input:checked {
+  background: var(--blue);
+}
+
+.form-switch .form-check-input:checked::before {
+  transform: translate(14px, -50%);
+}
+
+.form-switch .form-check-input:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+  outline: none;
+}
+
+@media (pointer: coarse) {
+  .form-select {
+    --btn-size: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .form-select {
+    font-size: max(16px, calc(var(--font-size-base) * 14 / 16));
+    font-size: max(
+      16px,
+      round(nearest, calc(var(--font-size-base) * 14 / 16), 1px)
+    );
+  }
+  .form-check {
+    min-height: 44px;
+    padding-inline: 15px;
+  }
+
+  .form-check-input {
+    position: relative;
+  }
+
+  .form-check-input::after {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 44px;
+    height: 44px;
+    content: "";
+    transform: translate(-50%, -50%);
+  }
+
+  .form-check-label {
+    display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
+    align-items: center;
+  }
+}
+#migate-terminal-preview { max-width: 768px; margin: auto; padding: 1rem; }
+</style>
+</head>
+<body>
+<div id="migate-terminal-preview" lang="zh-CN">
+  <div class="viz-controls">
+    <label class="form-label">场景
+      <select class="form-select" id="mg-scene">
+        <option value="list">list</option>
+        <option value="expand">list -e</option>
+        <option value="show">show</option>
+        <option value="menu">Tab 补全</option>
+      </select>
+    </label>
+    <label class="form-check form-switch">
+      <input class="form-check-input" type="checkbox" id="mg-narrow">
+      <span class="form-check-label">窄窗口</span>
+    </label>
+    <label class="form-check form-switch">
+      <input class="form-check-input" type="checkbox" id="mg-color" checked>
+      <span class="form-check-label">状态颜色</span>
+    </label>
+  </div>
+  <div class="viz-dotted-background mg-stage">
+    <div class="mg-shell" aria-label="MiGate 终端排版" lang="en">
+      <div class="mg-bar"><span aria-hidden="true"></span>MiGate — ssh</div>
+      <div class="mg-body" aria-live="polite">
+        <div data-view="list">
+          <div class="mg-cmd"><b>migate&gt;</b> list</div>
+          <div class="mg-row mg-head"><span>DID</span><span>NAME</span><span>STATE</span><span>FUNCTIONS</span></div>
+          <div class="mg-row"><span>123456789</span><span>客厅吸顶灯</span><span class="mg-good">Available</span><span>Light</span></div>
+          <div class="mg-row"><span>234567890</span><span>主卧空调</span><span class="mg-good">Available</span><span>Air conditioner</span></div>
+          <div class="mg-row"><span>345678901</span><span>主卧温湿度计</span><span class="mg-bad">Unavailable</span><span>Temperature, humidity</span></div>
+          <div class="mg-row"><span>456789012</span><span>阳台灯</span><span class="mg-wait">Initializing</span><span>Light</span></div>
+          <div class="mg-row"><span>743765151</span><span>卫生间浴霸</span><span class="mg-good">Available</span><span>Light, heater, fan ×2</span></div>
+          <div class="mg-foot">5 devices · 3 available · 1 unavailable · 1 initializing</div>
+        </div>
+        <div data-view="expand" hidden>
+          <div class="mg-cmd"><b>migate&gt;</b> list -e</div>
+          <div class="mg-group">
+            <div class="mg-row"><span>123456789</span><span>客厅吸顶灯</span><span class="mg-good">Available</span></div>
+            <div class="mg-fn"><span>light:2</span><span>On · 80% · 4000 K</span></div>
+          </div>
+          <div class="mg-group">
+            <div class="mg-row"><span>234567890</span><span>主卧空调</span><span class="mg-good">Available</span></div>
+            <div class="mg-fn"><span>air-conditioner:3</span><span>On · Cool · 26 °C</span></div>
+          </div>
+          <div class="mg-group">
+            <div class="mg-row"><span>345678901</span><span>主卧温湿度计</span><span class="mg-bad">Unavailable</span></div>
+            <div class="mg-fn"><span>temperature:3:7</span><span>24.5 °C <em>(last known)</em></span></div>
+            <div class="mg-fn"><span>humidity:3:8</span><span>62% <em>(last known)</em></span></div>
+          </div>
+          <div class="mg-group">
+            <div class="mg-row"><span>456789012</span><span>阳台灯</span><span class="mg-wait">Initializing</span></div>
+            <div class="mg-fn"><span>light:2</span><span>Unknown</span></div>
+          </div>
+          <div class="mg-group">
+            <div class="mg-row"><span>743765151</span><span>卫生间浴霸</span><span class="mg-good">Available</span></div>
+            <div class="mg-fn"><span>light:2</span><span>照明　 On</span></div>
+            <div class="mg-fn"><span>heater:3</span><span>暖风　 Off</span></div>
+            <div class="mg-fn"><span>fan:3:2</span><span>吹风　 Off</span></div>
+            <div class="mg-fn"><span>fan:3:4</span><span>换气　 On</span></div>
+          </div>
+          <div class="mg-foot">5 devices</div>
+        </div>
+        <div data-view="show" hidden>
+          <div class="mg-cmd"><b>migate&gt;</b> show 主卧温湿度计</div>
+          <div class="mg-heading">主卧温湿度计　<em>345678901</em></div>
+          <div class="mg-pair"><span>Availability</span><span class="mg-bad">Unavailable</span></div>
+          <div class="mg-pair"><span>Reason</span><span>No read path</span></div>
+          <div class="mg-pair"><span>Matter</span><span>Published</span></div>
+          <div class="mg-heading">Last known readings</div>
+          <div class="mg-pair"><span>Temperature</span><span>24.5 °C</span></div>
+          <div class="mg-pair"><span>Humidity</span><span>62%</span></div>
+          <div class="mg-pair"><span>Received</span><span>18 min ago</span></div>
+          <div class="mg-heading">Connectivity</div>
+          <div class="mg-pair"><span>Read</span><span>None</span></div>
+          <div class="mg-pair"><span>Notification</span><span>None</span></div>
+          <div class="mg-foot">For diagnostics, run show 345678901 -v</div>
+        </div>
+        <div data-view="menu" hidden>
+          <div class="mg-cmd"><b>migate&gt;</b> on 卫生间浴霸 <i></i></div>
+          <div class="mg-choice mg-focused"><span>›</span><span>照明</span><span>light:2</span><span>On</span></div>
+          <div class="mg-choice"><span></span><span>暖风</span><span>heater:3</span><span>Off</span></div>
+          <div class="mg-choice"><span></span><span>吹风</span><span>fan:3:2</span><span>Off</span></div>
+          <div class="mg-choice"><span></span><span>换气</span><span>fan:3:4</span><span>On</span></div>
+          <div class="mg-foot">↑↓ select · Enter complete · Esc cancel</div>
+        </div>
+        <div class="mg-next"><b>migate&gt;</b> <i></i></div>
+      </div>
+    </div>
+  </div>
+</div>
+<style>
+  #migate-terminal-preview .mg-stage { margin-top: 1rem; padding: 12px 6px 18px; }
+  #migate-terminal-preview .mg-shell {
+    --ink: light-dark(#212932,#e1e6ee);
+    --soft: light-dark(#596471,#a3afbf);
+    --accent: light-dark(#076383,#75d4eb);
+    --good: light-dark(#097344,#73dca3);
+    --wait: light-dark(#915600,#efbc6a);
+    --bad: light-dark(#b3313f,#ff9199);
+    color:var(--ink);
+    background:light-dark(#fdfefe,#161b22);
+    border:1px solid light-dark(#ced4db,#39414d);
+    box-shadow:0 5px 14px light-dark(#17223410,#06081044);
+    border-radius:10px;
+    max-width:100%;
+    margin:auto;
+    font: 14px/1.56 "SFMono-Regular", Menlo, Consolas, "Liberation Mono", "PingFang SC", monospace;
+    font-variant-ligatures:none;
+    overflow-wrap:anywhere;
+    container-type:inline-size;
+  }
+  #migate-terminal-preview .mg-shell.mg-narrow { max-width:min(100%, 46ch); }
+  #migate-terminal-preview .mg-shell.mg-plain { --soft:var(--ink); --accent:var(--ink); --good:var(--ink); --wait:var(--ink); --bad:var(--ink); }
+  #migate-terminal-preview .mg-bar { position:relative; text-align:center; font:500 12px/32px system-ui,sans-serif; color:var(--soft); background:light-dark(#eff2f5,#252c36); border-radius:9px 9px 0 0; }
+  #migate-terminal-preview .mg-bar span { position:absolute; left:14px; top:12px; width:8px; height:8px; border-radius:50%; background:light-dark(#b2bbc4,#697483); box-shadow:15px 0 light-dark(#b2bbc4,#697483),30px 0 light-dark(#b2bbc4,#697483); }
+  #migate-terminal-preview .mg-body { padding:1.1em clamp(1ch, 3cqi, 2.5ch) 1.3em; }
+  #migate-terminal-preview .mg-shell b { color:var(--accent); font-weight:500; }
+  #migate-terminal-preview .mg-shell em { color:var(--soft); font-style:normal; }
+  #migate-terminal-preview .mg-shell i { display:inline-block; vertical-align:text-bottom; background:var(--ink); width:1ch; height:1.14em; }
+  #migate-terminal-preview .mg-cmd { margin-bottom:1em; }
+  #migate-terminal-preview .mg-heading { font-weight:500; margin:1em 0 .2em; }
+  #migate-terminal-preview .mg-next, #migate-terminal-preview .mg-foot { margin-top:1em; }
+  #migate-terminal-preview .mg-row { display:grid; grid-template-columns:12ch 17ch 15ch minmax(0,1fr); }
+  #migate-terminal-preview .mg-row > span:first-child, #migate-terminal-preview .mg-fn > span:first-child, #migate-terminal-preview .mg-pair > span:first-child, #migate-terminal-preview .mg-head, #migate-terminal-preview .mg-foot { color:var(--soft); }
+  #migate-terminal-preview .mg-head { margin-bottom:.34em; }
+  #migate-terminal-preview .mg-good { color:var(--good); }
+  #migate-terminal-preview .mg-wait { color:var(--wait); }
+  #migate-terminal-preview .mg-bad { color:var(--bad); }
+  #migate-terminal-preview .mg-group + .mg-group { margin-top:.7em; }
+  #migate-terminal-preview .mg-fn, #migate-terminal-preview .mg-pair { display:grid; grid-template-columns:21ch minmax(0,1fr); padding-left:2ch; }
+  #migate-terminal-preview .mg-pair { grid-template-columns:16ch minmax(0,1fr); }
+  #migate-terminal-preview .mg-choice { display:grid; grid-template-columns:3ch 9ch 13ch minmax(0,1fr); padding:.11em 1ch; }
+  #migate-terminal-preview .mg-focused { background:light-dark(#dbedf5,#29414d); color:var(--accent); }
+  #migate-terminal-preview .mg-plain .mg-focused { color:var(--ink); background:transparent; text-decoration:underline; }
+  #migate-terminal-preview .mg-body:has([data-view="menu"]:not([hidden])) .mg-next { display:none; }
+  @container (max-width:70ch) {
+    #migate-terminal-preview .mg-head { display:none; }
+    #migate-terminal-preview .mg-row { grid-template-columns: 12ch minmax(0,1fr) auto; column-gap:1ch; }
+    #migate-terminal-preview .mg-row > span:nth-child(4) { grid-column:1 / -1; padding-left:2ch; color:var(--soft); }
+    #migate-terminal-preview .mg-row + .mg-row { margin-top:.65em; }
+    #migate-terminal-preview .mg-fn { grid-template-columns:19ch minmax(0,1fr); }
+  }
+  @container (max-width:44ch) {
+    #migate-terminal-preview .mg-row { grid-template-columns: minmax(0,1fr) auto; }
+    #migate-terminal-preview .mg-row > span:nth-child(2) { grid-column:1; grid-row:1; }
+    #migate-terminal-preview .mg-row > span:first-child { grid-row:2; grid-column:1 / -1; }
+    #migate-terminal-preview .mg-row > span:nth-child(4) { padding-left:0; }
+    #migate-terminal-preview .mg-fn { display:flex; flex-wrap:wrap; column-gap:2ch; padding-left:1ch; }
+    #migate-terminal-preview .mg-pair { padding-left:1ch; grid-template-columns:14ch minmax(0,1fr); }
+    #migate-terminal-preview .mg-choice { grid-template-columns:2ch 7ch 11ch minmax(0,1fr); }
+  }
+</style>
+<script>
+(() => {
+  const root = document.getElementById("migate-terminal-preview");
+  const shell = root.querySelector(".mg-shell");
+  const scene = root.querySelector("#mg-scene");
+  const narrow = root.querySelector("#mg-narrow");
+  const color = root.querySelector("#mg-color");
+  const views = Array.from(root.querySelectorAll("[data-view]"));
+  const render = () => {
+    views.forEach(view => { view.hidden = view.dataset.view !== scene.value });
+    shell.classList.toggle("mg-narrow",narrow.checked);
+    shell.classList.toggle("mg-plain",!color.checked);
+  };
+  root.addEventListener("change", render);
+  render();
+})();
+</script>
+</body>
+</html>
