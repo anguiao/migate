@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.96"
 
 [dependencies]
+clap = { version = "4", features = ["string"] }
 event-listener = "5"
 diesel = { version = "2.4", default-features = false, features = ["sqlite"] }
 libsqlite3-sys = { version = "0.40", default-features = false, features = ["bundled"] }
