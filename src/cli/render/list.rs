@@ -1,5 +1,5 @@
 use super::{Terminal, clean, padded};
-use crate::app::catalog::{Device, DeviceList, FunctionInfo, Hidden, Issue, State, Status};
+use crate::app::catalog::{Device, DeviceList, FunctionInfo, Hidden, Issue, State, Status, kind};
 use unicode_width::UnicodeWidthStr;
 
 pub(super) const UNSUPPORTED: &str = "Unsupported MIoT device type";
@@ -154,8 +154,8 @@ pub(super) fn reading(f: &FunctionInfo) -> String {
         State::Active { value, last_known } => {
             if let Some(v) = value {
                 let (yes, no) = match f.kind.as_str() {
-                    "contact" => ("Open", "Closed"),
-                    "motion" => ("Motion detected", "No motion"),
+                    kind::CONTACT => ("Open", "Closed"),
+                    kind::MOTION => ("Motion detected", "No motion"),
                     _ => ("Occupied", "Unoccupied"),
                 };
                 let label = if *v { yes } else { no };

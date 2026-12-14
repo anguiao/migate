@@ -1,3 +1,4 @@
+use super::kind;
 use crate::device::{
     AirConditionerMode, FunctionDescription, FunctionSnapshot, FunctionState, LightMode,
     TemperatureSourceState,
@@ -63,10 +64,10 @@ pub(super) fn capture(
         last_known: value.is_some() && unavailable,
     };
     match &snapshot.state {
-        Outlet { power } => ("outlet", State::Power(power.value())),
-        Relay { power, .. } => ("relay", State::Power(power.value())),
+        Outlet { power } => (kind::OUTLET, State::Power(power.value())),
+        Relay { power, .. } => (kind::RELAY, State::Power(power.value())),
         Light { power, lighting } => (
-            "light",
+            kind::LIGHT,
             State::Light {
                 power: power.value(),
                 brightness_percent: lighting.brightness_percent,
@@ -84,13 +85,13 @@ pub(super) fn capture(
             },
         ),
         Curtain { curtain } => (
-            "curtain",
+            kind::CURTAIN,
             State::Curtain {
                 position_percent: curtain.current_position.value,
             },
         ),
         Fan { fan } => (
-            "fan",
+            kind::FAN,
             State::Fan {
                 power: fan.power.value,
                 speed: fan.speed.value,
@@ -99,7 +100,7 @@ pub(super) fn capture(
         AirConditioner {
             air_conditioner: ac,
         } => (
-            "air-conditioner",
+            kind::AIR_CONDITIONER,
             State::AirConditioner {
                 power: ac.power.value,
                 mode: ac.mode.value.map(|mode| {
@@ -116,21 +117,26 @@ pub(super) fn capture(
             },
         ),
         Heater { heater } => (
-            "heater",
+            kind::HEATER,
             State::Heater {
                 power: heater.power.value,
                 setpoint_celsius: heater.temperature.value,
             },
         ),
         Temperature { measurement } => (
-            "temperature",
+            kind::TEMPERATURE,
             reading(measurement.value, "°C", temperature_stale),
         ),
-        Humidity { measurement } => ("humidity", reading(measurement.value, "%", false)),
-        CarbonDioxide { measurement } => ("co2", reading(measurement.value, "ppm", false)),
-        Illuminance { measurement } => ("illuminance", reading(measurement.value, "lux", false)),
-        Contact { state } => ("contact", active(state.active)),
-        Motion { state } => ("motion", active(state.active)),
-        Occupancy { state } => ("occupancy", active(state.active)),
+        Humidity { measurement } => (kind::HUMIDITY, reading(measurement.value, "%", false)),
+        CarbonDioxide { measurement } => (
+            kind::CARBON_DIOXIDE,
+            reading(measurement.value, "ppm", false),
+        ),
+        Illuminance { measurement } => {
+            (kind::ILLUMINANCE, reading(measurement.value, "lux", false))
+        }
+        Contact { state } => (kind::CONTACT, active(state.active)),
+        Motion { state } => (kind::MOTION, active(state.active)),
+        Occupancy { state } => (kind::OCCUPANCY, active(state.active)),
     }
 }

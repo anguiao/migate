@@ -1,5 +1,6 @@
 //! One read-only projection per management request.
 mod issues;
+pub(crate) mod kind;
 mod selection;
 mod state;
 

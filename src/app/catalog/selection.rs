@@ -1,4 +1,4 @@
-use super::{Catalog, Device, FunctionInfo, State};
+use super::{Catalog, Device, FunctionInfo, State, kind};
 use crate::device::{DeviceKey, Function, FunctionKey};
 use serde::{Deserialize, Serialize};
 
@@ -14,9 +14,9 @@ impl Operation {
     fn supports(self, f: &FunctionInfo) -> bool {
         match self {
             Self::Power => f.on_off,
-            Self::Relay => f.kind == "relay",
-            Self::SensorTarget => f.kind == "air-conditioner",
-            Self::SensorSource => f.kind == "temperature",
+            Self::Relay => f.kind == kind::RELAY,
+            Self::SensorTarget => f.kind == kind::AIR_CONDITIONER,
+            Self::SensorSource => f.kind == kind::TEMPERATURE,
         }
     }
 }

@@ -1,23 +1,7 @@
 use super::Mode;
+use crate::app::catalog::kind;
 use clap::{Arg, ArgAction, ColorChoice, Command, builder::NonEmptyStringValueParser};
 use std::fmt::Write;
-
-const TYPES: [&str; 14] = [
-    "outlet",
-    "relay",
-    "light",
-    "curtain",
-    "fan",
-    "air-conditioner",
-    "heater",
-    "temperature",
-    "humidity",
-    "co2",
-    "illuminance",
-    "contact",
-    "motion",
-    "occupancy",
-];
 
 fn name(id: &'static str, help: &'static str) -> Arg {
     Arg::new(id)
@@ -85,7 +69,7 @@ pub fn command(mode: Mode) -> Command {
                 Arg::new("type")
                     .long("type")
                     .value_name("TYPE")
-                    .value_parser(TYPES)
+                    .value_parser(kind::ALL)
                     .help("Filter by function type"),
             )
             .arg(
