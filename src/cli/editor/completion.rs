@@ -1,6 +1,6 @@
 use crate::{
     app::catalog::{Candidate, Operation, State},
-    cli::{Mode, command, words},
+    cli::{Mode, clean, command, is_terminal_control, words},
     management::Target,
 };
 use reedline::LineBuffer;
@@ -75,7 +75,7 @@ impl Row {
     }
 
     fn candidate(c: Candidate) -> Self {
-        let insert = if c.insert.chars().any(char::is_control) || c.insert.starts_with('-') {
+        let insert = if c.insert.chars().any(is_terminal_control) || c.insert.starts_with('-') {
             c.id.clone()
         } else if c.insert.contains(['"', '\'', '\\']) || c.insert.contains(char::is_whitespace) {
             format!(
@@ -107,24 +107,12 @@ impl Row {
             Some(_) => "Unknown".into(),
         };
         Self {
-            insert: visible(&insert),
-            name: visible(&c.name),
-            id: visible(&c.id),
-            detail: visible(&detail),
+            insert: clean(&insert),
+            name: clean(&c.name),
+            id: clean(&c.id),
+            detail: clean(&detail),
         }
     }
-}
-
-fn visible(s: &str) -> String {
-    let mut text = String::new();
-    for ch in s.chars() {
-        if ch.is_control() {
-            text.extend(ch.escape_default())
-        } else {
-            text.push(ch)
-        }
-    }
-    text
 }
 
 pub(super) fn complete(

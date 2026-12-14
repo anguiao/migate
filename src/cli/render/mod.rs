@@ -7,7 +7,7 @@ mod qr;
 #[cfg(test)]
 mod tests;
 
-use super::Mode;
+use super::{Mode, clean};
 use crate::{
     app::catalog::{Alias, Operation, SelectionError},
     device::FunctionKey,
@@ -19,23 +19,11 @@ use crate::{
 use std::fmt::Display;
 use unicode_width::UnicodeWidthStr;
 
-pub(crate) struct Terminal {
+pub(super) struct Terminal {
     pub width: usize,
     pub height: usize,
     pub color: bool,
     pub mode: Mode,
-}
-
-fn clean(value: impl Display) -> String {
-    let mut out = String::new();
-    for c in value.to_string().chars() {
-        if c.is_control() || matches!(c,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn timestamp(value: i64) -> String {

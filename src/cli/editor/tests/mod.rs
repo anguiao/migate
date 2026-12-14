@@ -154,3 +154,35 @@ fn function_completion_uses_stable_id_and_state() {
     assert_eq!(menu.rows[0].insert, "fan:3:2");
     assert_eq!(menu.rows[0].detail, "On");
 }
+
+#[test]
+fn completion_escapes_terminal_controls_and_inserts_id() {
+    for ch in ('\u{2028}'..='\u{202e}').chain('\u{2066}'..='\u{2069}') {
+        let name = format!("厨房{ch}灯");
+        let menu = complete("show ", 5, &mut |_, _, _| {
+            Ok(vec![
+                Candidate {
+                    id: "42".into(),
+                    name: name.clone(),
+                    insert: name.clone(),
+                    kinds: vec![format!("light{ch}")],
+                    state: None,
+                },
+                Candidate {
+                    id: format!("12{ch}"),
+                    name: "客厅".into(),
+                    insert: "客厅".into(),
+                    kinds: vec![],
+                    state: None,
+                },
+            ])
+        })
+        .unwrap();
+        let escaped = ch.escape_default();
+        assert_eq!(menu.rows[0].name, format!("厨房{escaped}灯"));
+        assert_eq!(menu.rows[0].detail, format!("light{escaped}"));
+        assert_eq!(menu.rows[0].insert, "42");
+        assert_eq!(menu.rows[1].id, format!("12{escaped}"));
+        assert_eq!(menu.rows[1].insert, "客厅");
+    }
+}
