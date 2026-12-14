@@ -57,6 +57,52 @@ fn unsupported_device_stays_visible_without_an_error_color() {
 }
 
 #[test]
+fn recognition_issues_identify_the_affected_function_once_in_each_view() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    fixtures::planned(
+        &store,
+        vec![SourceFixture::new(
+            "sensor",
+            "isa.magnet.dw2hl",
+            serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/miot/isa-dw2hl-v1.json"
+            ))
+            .unwrap(),
+        )],
+    );
+    let source = AppSource::new(&store, None);
+    source.confirm_all();
+    let app = App::open(source.handle.clone(), store);
+    let request = Request::Show {
+        device: "sensor".into(),
+        verbose: false,
+    };
+    let details = block_on(execute(&app, &request)).unwrap();
+    let list = Catalog::new(&app).list(None, None, true);
+    let t = terminal();
+    for text in [
+        t.list(&list, false),
+        t.list(&list, true),
+        t.device(&request, &details),
+        t.device(
+            &Request::Show {
+                device: "sensor".into(),
+                verbose: true,
+            },
+            &details,
+        ),
+    ] {
+        assert_eq!(
+            text.matches("illuminance:2:1 · invalid MIoT description: unit")
+                .count(),
+            1,
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn stale_sensor_measurement_and_diagnostics_use_the_same_snapshot() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path()).unwrap();

@@ -17,7 +17,10 @@ pub(super) fn reason(issue: &Issue) -> String {
     match issue {
         Issue::Unavailable(s) => s.clone(),
         Issue::Pending(s) => format!("Pending: {s}"),
-        Issue::Recognition(s) => format!("Recognition: {s}"),
+        Issue::Recognition { target, reason } => match target {
+            Some(target) => format!("Recognition: {target} · {reason}"),
+            None => format!("Recognition: {reason}"),
+        },
         Issue::Publication(s) => format!("Publication: {s}"),
         Issue::Read(s) => format!("Read: {s}"),
         Issue::Sync(s) => format!("Sync: {s}"),

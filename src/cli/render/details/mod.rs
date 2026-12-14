@@ -104,10 +104,14 @@ impl Terminal {
         for issue in &dev.issues {
             if verbose
                 && match issue {
-                    Issue::Recognition(s) => d
-                        .recognition
-                        .as_ref()
-                        .is_some_and(|rec| rec.diagnostics.iter().any(|v| &v.reason == s)),
+                    Issue::Recognition {
+                        target: Some(target),
+                        reason,
+                    } => d.recognition.as_ref().is_some_and(|rec| {
+                        rec.diagnostics
+                            .iter()
+                            .any(|v| &v.target == target && &v.reason == reason)
+                    }),
                     Issue::Mapping(s) => d
                         .functions
                         .iter()

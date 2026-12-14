@@ -26,7 +26,10 @@ pub enum Status {
 pub enum Issue {
     Unavailable(String),
     Pending(String),
-    Recognition(String),
+    Recognition {
+        target: Option<String>,
+        reason: String,
+    },
     Publication(String),
     Read(String),
     Sync(String),
@@ -130,7 +133,10 @@ impl Catalog {
             match &raw.diagnostic {
                 Some(SourceDiagnostic::UnsupportedDevice) => d.unsupported = true,
                 Some(SourceDiagnostic::Problem(reason)) => {
-                    d.issues.push(Issue::Recognition(reason.clone()));
+                    d.issue(Issue::Recognition {
+                        target: None,
+                        reason: reason.clone(),
+                    });
                 }
                 None => {}
             }
@@ -199,7 +205,10 @@ impl Catalog {
             };
             d.published = current.derived.published.contains(key);
             for issue in entry.native.device().recognition().diagnostics() {
-                d.issue(Issue::Recognition(issue.reason().into()));
+                d.issue(Issue::Recognition {
+                    target: Some(issue.target().into()),
+                    reason: issue.reason().into(),
+                });
             }
             for f in physical.functions() {
                 let description = f.description();
