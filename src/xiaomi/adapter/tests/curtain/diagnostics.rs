@@ -26,7 +26,7 @@ fn management_lists_each_curtain_value_source_and_subscription() {
                     && current.target_position.received_at.is_some()
                     && current.status.received_at.is_some()
             );
-            let communication = details.communication.unwrap();
+            let communication = details.communication.unwrap().status;
             for binding in [CURRENT, TARGET, STATUS] {
                 let property = communication.functions[0]
                     .properties
@@ -82,7 +82,7 @@ fn curtain_unknown_and_individual_read_failure_are_visible_and_clear_on_recovery
             assert_eq!(current.target_position.value, None);
             assert_eq!(current.target_position.received_at, None);
             assert_eq!(current.target_position.source_time, None);
-            let communication = details.communication.unwrap();
+            let communication = details.communication.unwrap().status;
             let target = communication.functions[0]
                 .properties
                 .iter()

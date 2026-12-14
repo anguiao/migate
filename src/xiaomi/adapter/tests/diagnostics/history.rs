@@ -3,14 +3,9 @@ use super::*;
 #[test]
 fn unavailable_first_admission_has_a_baseline_and_readmission_drops_the_old_history() {
     let rig = Rig::new(true, &["one"]);
-    assert_eq!(
-        rig.source.context.diagnostics().devices[0].selected_control,
-        None
-    );
-    assert_eq!(
-        rig.source.context.diagnostics().devices[0].last_switch_reason,
-        None
-    );
+    let initial = &rig.source.context.diagnostics().devices[0].communication;
+    assert_eq!(initial.selected_control, None);
+    assert_eq!(initial.last_switch_reason, None);
     assert!(
         rig.source.context.directory.borrow().devices["one"]
             .routing_history
@@ -123,12 +118,7 @@ fn one_device_access_event_preserves_other_devices_and_the_global_priority_reaso
             let status = control.context.diagnostics();
             assert_eq!(status.routing.last_switch_reason, global);
             assert_eq!(
-                status
-                    .devices
-                    .iter()
-                    .find(|d| d.did == "two")
-                    .unwrap()
-                    .selected_control,
+                status.device("two").unwrap().communication.selected_control,
                 Some(PathKind::Cloud)
             );
             assert_eq!(recorded(control, "two"), other);
@@ -181,7 +171,9 @@ fn repeated_directory_and_property_feedback_keep_the_last_real_switch_reason() {
             .await;
             assert_eq!(recorded(control, "one"), reason);
             assert_eq!(
-                control.context.diagnostics().devices[0].last_switch_reason,
+                control.context.diagnostics().devices[0]
+                    .communication
+                    .last_switch_reason,
                 reason
             );
         })
@@ -225,15 +217,9 @@ fn member_online_change_records_the_dependent_virtual_group_only() {
                 Some("cloud online conditions changed")
             );
             assert_eq!(recorded(&c, "member-b"), other);
-            let group = c
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|device| device.did == "group-1")
-                .unwrap();
-            assert_eq!(group.selected_control, Some(PathKind::Cloud));
-            assert_eq!(group.notification_source, None);
+            let group = c.context.device_status("group-1");
+            assert_eq!(group.communication.selected_control, Some(PathKind::Cloud));
+            assert_eq!(group.communication.notification_source, None);
         })
         .await;
     }));
@@ -277,12 +263,16 @@ fn activating_another_function_records_a_handover_even_when_the_device_summary_i
                     .is_some_and(|reason| reason.contains("Mijia HTTP request failed"))
             })
             .await;
-            let before = c.context.diagnostics().devices[0].notification_source;
+            let before = c.context.diagnostics().devices[0]
+                .communication
+                .notification_source;
             cloud.state.borrow_mut().hold.remove(held);
             cloud.release(held);
             until(|| work.function_observer("humidity:3:1008").is_some()).await;
             assert_eq!(
-                c.context.diagnostics().devices[0].notification_source,
+                c.context.diagnostics().devices[0]
+                    .communication
+                    .notification_source,
                 before
             );
             assert_eq!(

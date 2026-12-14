@@ -9,7 +9,10 @@ fn hub_poll_recovers_an_external_change_with_subscription_ready() {
         c.peer(peer(), |peer| async move {
             settled(control).await;
             assert_eq!(
-                control.context.diagnostics().devices[0].functions[0].selected_read,
+                control.context.diagnostics().devices[0]
+                    .communication
+                    .functions[0]
+                    .selected_read,
                 Some(PathKind::Local)
             );
             control.clock.automatic.store(false, Ordering::Relaxed);
@@ -37,7 +40,7 @@ fn cloud_poll_batches_the_curtain_and_recovers_an_external_change() {
         future::or(cloud.run(&listener), async {
             settled(&c).await;
             assert_eq!(
-                c.context.diagnostics().devices[0].functions[0].selected_read,
+                c.context.diagnostics().devices[0].communication.functions[0].selected_read,
                 Some(PathKind::Cloud)
             );
             c.clock.automatic.store(false, Ordering::Relaxed);
@@ -85,7 +88,9 @@ fn cloud_poll_rate_limit_backs_off_without_disabling_cloud_control() {
             assert_eq!(curtain(&c), before_snapshot);
             assert!(!c.context.credentials.borrow().http_paused());
             assert_eq!(
-                c.context.diagnostics().devices[0].selected_control,
+                c.context.diagnostics().devices[0]
+                    .communication
+                    .selected_control,
                 Some(PathKind::Cloud)
             );
             function(&c.context, "one", "curtain:2")

@@ -1,8 +1,8 @@
 use super::{
     model::{
-        AdapterStatus, DeviceStatus, DiagnosticObservation, FunctionStatus, GatewayStatus,
-        LowSpeedStatus, ObservedPropertyStatus, PropertyRole, RoutingStatus, SharedFanSpeedStatus,
-        SharedFeedbackStatus, SubscriptionBinding, SubscriptionStatus,
+        AdapterStatus, CommunicationStatus, DeviceStatus, DiagnosticObservation, FunctionStatus,
+        GatewayStatus, LowSpeedStatus, ObservedPropertyStatus, PropertyRole, RoutingStatus,
+        SharedFanSpeedStatus, SharedFeedbackStatus, SubscriptionBinding, SubscriptionStatus,
     },
     state::Context,
     work::DeviceWork,
@@ -153,23 +153,25 @@ impl Context {
             }
             devices.push(DeviceStatus {
                 did,
-                lan: work.lan.borrow().status.clone(),
-                read_only: routes.read_only,
-                usable_control_paths: routes.control.candidates.kinds(),
-                selected_control: routes.control.selected_kind(),
-                usable_read_paths: routes.read.candidates.kinds(),
-                selected_read: routes.read.selected_kind(),
-                direct_unavailable_reason: routes.read.candidates.direct.err(),
-                physical_online: routes.physical_online,
-                notification_source: routes.notification_source,
-                unavailable_reason: routes.unavailable_reason,
-                sync_limited_reason: routes.sync_limited_reason,
-                battery_problem,
-                last_switch_reason,
-                standard_mode,
-                shared_feedback,
+                communication: CommunicationStatus {
+                    lan: work.lan.borrow().status.clone(),
+                    read_only: routes.read_only,
+                    usable_control_paths: routes.control.candidates.kinds(),
+                    selected_control: routes.control.selected_kind(),
+                    usable_read_paths: routes.read.candidates.kinds(),
+                    selected_read: routes.read.selected_kind(),
+                    direct_unavailable_reason: routes.read.candidates.direct.err(),
+                    physical_online: routes.physical_online,
+                    notification_source: routes.notification_source,
+                    unavailable_reason: routes.unavailable_reason,
+                    sync_limited_reason: routes.sync_limited_reason,
+                    battery_problem,
+                    last_switch_reason,
+                    standard_mode,
+                    shared_feedback,
+                    functions,
+                },
                 commands,
-                functions,
             });
         }
         let credentials = self.credentials.borrow();

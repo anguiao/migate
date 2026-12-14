@@ -71,14 +71,11 @@ fn mcn02_offline_direct_batches_feedback_and_uses_legacy_commands() {
                     (json!("set_ver_swing"), json!(["on"]))
                 ]
             );
-            let status = control
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|status| status.did == did)
-                .unwrap();
-            assert_eq!(status.selected_control, Some(PathKind::Direct));
+            let status = control.context.device_status(did);
+            assert_eq!(
+                status.communication.selected_control,
+                Some(PathKind::Direct)
+            );
         })
     }));
 }
@@ -165,13 +162,7 @@ fn two_mcn02_devices_share_mapping_and_sent_timeout_is_not_replayed() {
                 1
             );
             assert!(control.cloud.lock().unwrap().numeric_writes.is_empty());
-            let status = control
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|device| device.did == dids[0])
-                .unwrap();
+            let status = control.context.device_status(dids[0]);
             assert!(
                 status.commands[0]
                     .last
@@ -311,11 +302,7 @@ fn invalid_legacy_ack_is_shown_as_uncertain_by_the_command_diagnostics() {
                 Err(crate::device::CommandError::SendFailed(_))
             ));
             let status = control.context.diagnostics();
-            let device = status
-                .devices
-                .iter()
-                .find(|device| device.did == did)
-                .unwrap();
+            let device = status.device(did).unwrap();
             let last = device.commands[0].last.as_ref().unwrap();
             assert_eq!(last.actual_path, Some(PathKind::Direct));
             assert!(matches!(last.steps[0].receipt, StepReceipt::Uncertain(_)));

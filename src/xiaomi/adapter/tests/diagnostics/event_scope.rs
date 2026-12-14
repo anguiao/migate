@@ -40,12 +40,7 @@ fn assert_pending_history(c: &Control, did: &str, before: &Option<String>) {
     assert_eq!(&recorded(c, did), before);
     let status = c.context.diagnostics();
     assert_eq!(
-        status
-            .devices
-            .iter()
-            .find(|device| device.did == did)
-            .unwrap()
-            .selected_control,
+        status.device(did).unwrap().communication.selected_control,
         None
     );
     assert_eq!(&recorded(c, did), before);
@@ -403,10 +398,9 @@ fn changed_group_membership_processes_the_group_without_consuming_old_or_new_mem
             assert_eq!(
                 c.context
                     .diagnostics()
-                    .devices
-                    .iter()
-                    .find(|device| device.did == "member-b")
+                    .device("member-b")
                     .unwrap()
+                    .communication
                     .selected_control,
                 Some(PathKind::Cloud)
             );

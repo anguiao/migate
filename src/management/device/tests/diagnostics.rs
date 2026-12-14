@@ -5,6 +5,17 @@ use crate::device::{
 };
 
 #[test]
+fn communication_serializes_status_fields_alongside_command_summaries() {
+    let (_directory, _source, app) = apps::confirmed(vec![apps::light("light")]);
+    let communication = show(&app, "light").communication.unwrap();
+    let mut wire = serde_json::to_value(&communication).unwrap();
+    let commands = wire.as_object_mut().unwrap().remove("commands").unwrap();
+    assert_eq!(commands[0]["channel"], "light:2");
+    assert_eq!(commands[0]["light_actions"]["brightness"], false);
+    assert_eq!(wire, serde_json::to_value(&communication.status).unwrap());
+}
+
+#[test]
 fn lighting_actions_distinguish_queued_replacements_from_startup_receipts() {
     let (_directory, mut source, app) = apps::confirmed(vec![apps::light("light")]);
     let physical = source.physical.as_ref().unwrap();

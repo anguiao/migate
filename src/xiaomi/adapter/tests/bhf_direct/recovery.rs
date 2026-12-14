@@ -25,29 +25,26 @@ fn direct_business_and_field_failures_do_not_revoke_shared_or_standard_access() 
         work(&c).refresh_shared_feedback();
         eventually(|| {
             let status = c.context.diagnostics();
-            let device = status
-                .devices
-                .iter()
-                .find(|device| device.did == DID)
-                .unwrap();
-            device.shared_feedback.as_ref().is_some_and(|shared| {
-                shared
-                    .fans
-                    .iter()
-                    .any(|fan| fan.function == BLOW && fan.level == Some(2) && fan.reason.is_none())
-                    && shared.fans.iter().any(|fan| {
+            let device = status.device(DID).unwrap();
+            device
+                .communication
+                .shared_feedback
+                .as_ref()
+                .is_some_and(|shared| {
+                    shared.fans.iter().any(|fan| {
+                        fan.function == BLOW && fan.level == Some(2) && fan.reason.is_none()
+                    }) && shared.fans.iter().any(|fan| {
                         fan.function == VENTILATION
                             && fan.level.is_none()
                             && fan
                                 .reason
                                 .as_deref()
                                 .is_some_and(|reason| reason.contains('2'))
-                    })
-                    && shared.temperature.as_ref().is_some_and(|temperature| {
+                    }) && shared.temperature.as_ref().is_some_and(|temperature| {
                         temperature.value == json!("not-a-temperature")
                             && temperature.reason.is_some()
                     })
-            })
+                })
         })
         .await;
         assert_eq!(
@@ -107,11 +104,8 @@ fn direct_business_and_field_failures_do_not_revoke_shared_or_standard_access() 
         );
         let shared = c
             .context
-            .diagnostics()
-            .devices
-            .into_iter()
-            .find(|device| device.did == DID)
-            .unwrap()
+            .device_status(DID)
+            .communication
             .shared_feedback
             .unwrap();
         assert_eq!(shared.selected_read, Some(PathKind::Direct));
@@ -267,14 +261,8 @@ fn direct_outage_switches_shared_and_low_to_cloud_and_recovery_rebaselines_direc
                 (DID.to_owned(), 4, 4, json!([]))
             );
             assert_eq!(direct_methods(&direct, "set_bh_mode").len(), direct_low);
-            let status = c
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|device| device.did == DID)
-                .unwrap();
-            assert_eq!(status.selected_control, Some(PathKind::Cloud));
+            let status = c.context.device_status(DID);
+            assert_eq!(status.communication.selected_control, Some(PathKind::Cloud));
             assert_eq!(
                 status
                     .commands
@@ -509,16 +497,13 @@ fn v13_offline_cold_start_keeps_identity_functions_and_reads_a_new_baseline() {
             before,
             "offline restart preserves the committed physical identity and functions"
         );
-        let status = c
-            .context
-            .diagnostics()
-            .devices
-            .into_iter()
-            .find(|device| device.did == DID)
-            .unwrap();
-        assert_eq!(status.lan.unwrap().state, LanState::Ready);
-        assert_eq!(status.selected_control, Some(PathKind::Direct));
-        assert_eq!(status.selected_read, Some(PathKind::Direct));
+        let status = c.context.device_status(DID);
+        assert_eq!(status.communication.lan.unwrap().state, LanState::Ready);
+        assert_eq!(
+            status.communication.selected_control,
+            Some(PathKind::Direct)
+        );
+        assert_eq!(status.communication.selected_read, Some(PathKind::Direct));
     }));
 }
 
@@ -536,7 +521,8 @@ fn diagnostics_show_shared_current_path_apart_from_the_last_observed_source() {
         })
         .await;
         let details = c.show(DID).await;
-        let feedback = details.communication.unwrap().shared_feedback.unwrap();
+        let status = details.communication.unwrap().status;
+        let feedback = status.shared_feedback.unwrap();
         assert_eq!(feedback.candidates, [PathKind::Direct]);
         assert_eq!(feedback.selected_read, Some(PathKind::Direct));
         assert_eq!(feedback.source, Some(PathKind::Direct));
@@ -567,7 +553,8 @@ fn diagnostics_show_shared_current_path_apart_from_the_last_observed_source() {
             TemperatureSourceState::Unavailable
         );
         let details = c.show(DID).await;
-        let feedback = details.communication.unwrap().shared_feedback.unwrap();
+        let status = details.communication.unwrap().status;
+        let feedback = status.shared_feedback.unwrap();
         assert!(feedback.candidates.is_empty());
         assert_eq!(feedback.selected_read, None);
         assert_eq!(feedback.source, Some(PathKind::Direct));
@@ -599,7 +586,8 @@ fn diagnostics_show_shared_current_path_apart_from_the_last_observed_source() {
         c.context.credentials.borrow_mut().resume_http();
         work(&c).reconcile_state_reads(&c.context.device_routes(DID));
         let details = c.show(DID).await;
-        let feedback = details.communication.unwrap().shared_feedback.unwrap();
+        let status = details.communication.unwrap().status;
+        let feedback = status.shared_feedback.unwrap();
         assert_eq!(feedback.candidates, [PathKind::Direct]);
         assert_eq!(feedback.selected_read, Some(PathKind::Direct));
         assert_eq!(feedback.source, Some(PathKind::Direct));
@@ -651,15 +639,9 @@ fn v13_scope_revocation_stops_direct_without_deleting_saved_identity_or_function
         for id in ["light:2", HEATER, BLOW, VENTILATION] {
             assert!(ids.iter().any(|candidate| candidate == id), "{ids:?}");
         }
-        let status = c
-            .context
-            .diagnostics()
-            .devices
-            .into_iter()
-            .find(|device| device.did == DID)
-            .unwrap();
-        assert!(status.direct_unavailable_reason.is_some());
-        assert_eq!(status.selected_control, None);
+        let status = c.context.device_status(DID);
+        assert!(status.communication.direct_unavailable_reason.is_some());
+        assert_eq!(status.communication.selected_control, None);
     }));
 }
 

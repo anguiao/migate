@@ -45,13 +45,7 @@ fn direct_low_speed_success_records_its_receipt_and_refreshes_related_properties
             .accepted()
             .await
             .unwrap();
-        let status = c
-            .context
-            .diagnostics()
-            .devices
-            .into_iter()
-            .find(|device| device.did == DID)
-            .unwrap();
+        let status = c.context.device_status(DID);
         let last = status
             .commands
             .into_iter()
@@ -132,13 +126,7 @@ fn legacy_command_business_ack_mismatch_keeps_the_mixed_direct_connection() {
             c.context.direct_candidate(DID).is_ok(),
             "an unpacked business acknowledgement shape error must not revoke the direct client"
         );
-        let status = c
-            .context
-            .diagnostics()
-            .devices
-            .into_iter()
-            .find(|device| device.did == DID)
-            .unwrap();
+        let status = c.context.device_status(DID);
         let last = status
             .commands
             .into_iter()
@@ -273,18 +261,16 @@ fn diagnostics_show_low_speed_and_shared_candidates_without_hub() {
                         && work(control).shared_feedback().source == Some(PathKind::Direct)
                 })
                 .await;
-                let communication = control.show(DID).await.communication.unwrap();
+                let communication = control.show(DID).await.communication.unwrap().status;
                 let low = communication
-                    .functions
-                    .iter()
-                    .find(|f| f.function == BLOW)
+                    .function(BLOW)
                     .unwrap()
                     .low_speed
                     .as_ref()
                     .unwrap();
                 assert_eq!(low.candidates, [PathKind::Direct, PathKind::Cloud]);
                 assert_eq!(low.selected, Some(PathKind::Direct));
-                let feedback = communication.shared_feedback.unwrap();
+                let feedback = communication.shared_feedback.as_ref().unwrap();
                 assert_eq!(feedback.candidates, low.candidates);
                 assert_eq!(feedback.selected_read, low.selected);
                 assert_eq!(feedback.source, Some(PathKind::Direct));
@@ -311,18 +297,16 @@ fn low_speed_diagnostics_use_cloud_when_direct_is_unavailable() {
                     .is_some_and(|fan| fan.power.value.is_some())
         })
         .await;
-        let communication = c.show(DID).await.communication.unwrap();
+        let communication = c.show(DID).await.communication.unwrap().status;
         let low = communication
-            .functions
-            .iter()
-            .find(|f| f.function == BLOW)
+            .function(BLOW)
             .unwrap()
             .low_speed
             .as_ref()
             .unwrap();
         assert_eq!(low.candidates, [PathKind::Cloud]);
         assert_eq!(low.selected, Some(PathKind::Cloud));
-        let feedback = communication.shared_feedback.unwrap();
+        let feedback = communication.shared_feedback.as_ref().unwrap();
         assert_eq!(feedback.candidates, low.candidates);
         assert_eq!(feedback.selected_read, low.selected);
     }));

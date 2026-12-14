@@ -31,30 +31,15 @@ fn degraded_hub_remains_a_candidate_without_sending_automatic_sensor_reads() {
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             control.context.hub.borrow_mut().degrade();
             control.context.update_device_availability("sensor");
-            let status = control.show("sensor").await.communication.unwrap();
-            assert_eq!(
-                status
-                    .functions
-                    .iter()
-                    .find(|f| f.function == ID)
-                    .unwrap()
-                    .notification_source,
-                Some(PathKind::Local)
-            );
+            let status = control.show("sensor").await.communication.unwrap().status;
+            let temperature = status.function(ID).unwrap();
+            assert_eq!(temperature.notification_source, Some(PathKind::Local));
             assert_eq!(status.usable_read_paths, [PathKind::Local]);
             assert_eq!(
                 status.selected_read, None,
                 "a degraded hub cannot execute automatic reads"
             );
-            assert_eq!(
-                status
-                    .functions
-                    .iter()
-                    .find(|function| function.function == ID)
-                    .unwrap()
-                    .selected_read,
-                None
-            );
+            assert_eq!(temperature.selected_read, None);
             assert_eq!(status.notification_source, Some(PathKind::Local));
 
             let reads = peer.count("get", "sensor", 3);

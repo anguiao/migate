@@ -1,13 +1,10 @@
 use super::{Report, commands::binding, timestamp};
-use crate::{
-    management::device::Communication,
-    xiaomi::{
-        adapter::{
-            DiagnosticObservation, FunctionStatus, LanProtocol, LanState, PathKind, PropertyRole,
-            RecoveryStatus, SharedFeedbackStatus, SubscriptionStatus,
-        },
-        capability::SharedFanChannel,
+use crate::xiaomi::{
+    adapter::{
+        CommunicationStatus, DiagnosticObservation, FunctionStatus, LanProtocol, LanState,
+        PathKind, PropertyRole, RecoveryStatus, SharedFeedbackStatus, SubscriptionStatus,
     },
+    capability::SharedFanChannel,
 };
 
 fn path(p: Option<PathKind>) -> String {
@@ -50,7 +47,7 @@ fn property_label(role: PropertyRole) -> &'static str {
 }
 
 impl Report<'_> {
-    pub(super) fn connectivity(&mut self, c: &Communication, verbose: bool) {
+    pub(super) fn connectivity(&mut self, c: &CommunicationStatus, verbose: bool) {
         self.heading("Connectivity");
         self.field(
             "Control",
@@ -138,7 +135,6 @@ impl Report<'_> {
         for f in &c.functions {
             self.function_path(f, verbose, c.sync_limited_reason.as_deref())
         }
-        self.commands(&c.commands, verbose);
     }
 
     fn raw(&mut self, label: &str, v: &DiagnosticObservation) {

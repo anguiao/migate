@@ -127,14 +127,14 @@ impl Terminal {
             r.field("Reason", reason(issue));
         }
         if let Some(c) = &d.communication
-            && let Some(msg) = &c.unavailable_reason
+            && let Some(msg) = &c.status.unavailable_reason
             && !dev
                 .issues
                 .iter()
                 .any(|i| matches!(i,Issue::Unavailable(s) if s==msg))
         {
             r.field(
-                if c.read_only {
+                if c.status.read_only {
                     "Read unavailable"
                 } else {
                     "Control unavailable"
@@ -198,7 +198,8 @@ impl Terminal {
             );
         }
         if let Some(c) = &d.communication {
-            r.connectivity(c, verbose);
+            r.connectivity(&c.status, verbose);
+            r.commands(&c.commands, verbose);
         }
         if !verbose {
             r.heading(format!(

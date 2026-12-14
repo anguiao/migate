@@ -61,11 +61,7 @@ fn read_path_keeps_valid_temperature_through_subscription_and_read_failures_and_
             })
             .await;
             let diagnostic = control.context.diagnostics();
-            let status = diagnostic.devices[0]
-                .functions
-                .iter()
-                .find(|function| function.function == ID)
-                .unwrap();
+            let status = diagnostic.devices[0].communication.function(ID).unwrap();
             assert!(status.sync_limited_reason.is_some());
             assert!(status.read_problem.is_some());
             assert_eq!(

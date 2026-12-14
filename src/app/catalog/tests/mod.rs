@@ -92,7 +92,7 @@ fn pending_records_preserve_runtime_and_count_each_did_once() {
     }
     let catalog = Catalog::new(&app);
     let list = catalog.list(None, None, true);
-    let mut diagnostic = catalog.diagnostics.devices[0].clone();
+    let mut diagnostic = catalog.diagnostics.devices[0].communication.clone();
     diagnostic.functions[0].read_problem = Some("read failed".into());
     diagnostic.battery_problem = Some("battery read failed".into());
     let mut device = list.devices[0].clone();

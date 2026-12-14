@@ -166,12 +166,8 @@ fn rejected_mode_subscription_keeps_power_notifications_and_polls_mode() {
                     && relay.snapshot().relay_mode() == Some(RelayMode::Wired)
             })
             .await;
-            let communication = control.show("one").await.communication.unwrap();
-            let status = communication
-                .functions
-                .iter()
-                .find(|s| s.function == "relay:3")
-                .unwrap();
+            let communication = control.show("one").await.communication.unwrap().status;
+            let status = communication.function("relay:3").unwrap();
             for (piid, ready) in [(2, false), (1, true)] {
                 let property = status
                     .properties
@@ -350,12 +346,8 @@ fn relay_power_read_reports_its_real_source_in_management_diagnostics() {
                     && work.property_source("relay:3", binding(3, 1)) == Some(PathKind::Local)
             })
             .await;
-            let communication = control.show("one").await.communication.unwrap();
-            let status = communication
-                .functions
-                .iter()
-                .find(|s| s.function == "relay:3")
-                .unwrap();
+            let communication = control.show("one").await.communication.unwrap().status;
+            let status = communication.function("relay:3").unwrap();
             assert_eq!(status.notification_source, Some(PathKind::Local));
             assert_eq!(status.observation_source, Some(PathKind::Local));
             assert_eq!(
@@ -440,12 +432,8 @@ fn relay_power_live_notification_records_source_without_accepting_retained_or_in
                 work.property_source("relay:2", binding(2, 1)),
                 Some(PathKind::Local)
             );
-            let communication = control.show("one").await.communication.unwrap();
-            let status = communication
-                .functions
-                .iter()
-                .find(|s| s.function == "relay:2")
-                .unwrap();
+            let communication = control.show("one").await.communication.unwrap().status;
+            let status = communication.function("relay:2").unwrap();
             assert_eq!(status.notification_source, Some(PathKind::Local));
             assert_eq!(status.observation_source, Some(PathKind::Local));
             assert_eq!(

@@ -671,13 +671,10 @@ fn property_and_event_subscriptions_remain_ready_on_both_valid_sources() {
                 .await;
                 let status = control.context.diagnostics();
                 let subscriptions = &status
-                    .devices
-                    .iter()
-                    .find(|device| device.did == "one")
+                    .device("one")
                     .unwrap()
-                    .functions
-                    .iter()
-                    .find(|function| function.function == "motion:2:1024")
+                    .communication
+                    .function("motion:2:1024")
                     .unwrap()
                     .subscriptions;
                 assert_eq!(subscriptions.len(), 4);

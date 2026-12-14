@@ -73,13 +73,7 @@ pub(super) fn reported_function<'a>(
     did: &str,
     id: &str,
 ) -> Option<&'a FunctionStatus> {
-    status
-        .devices
-        .iter()
-        .find(|d| d.did == did)?
-        .functions
-        .iter()
-        .find(|f| f.function == id)
+    status.device(did)?.communication.function(id)
 }
 
 pub(super) async fn show_device(app: &crate::app::App, did: &str) -> Box<Details> {
@@ -99,15 +93,7 @@ pub(super) async fn assert_cloud_subscription_fallback(
     binding: crate::xiaomi::capability::PropertyBinding,
 ) {
     let status = control.context.diagnostics();
-    let function = status
-        .devices
-        .iter()
-        .find(|device| device.did == did)
-        .unwrap()
-        .functions
-        .iter()
-        .find(|current| current.function == function)
-        .unwrap();
+    let function = reported_function(&status, did, function).unwrap();
     let subscriptions = function
         .subscriptions
         .iter()
@@ -127,9 +113,8 @@ pub(super) async fn assert_cloud_subscription_fallback(
         details
             .communication
             .unwrap()
-            .functions
-            .iter()
-            .find(|f| f.function == function.function),
+            .status
+            .function(&function.function),
         Some(function)
     );
     for (source, ready) in [
@@ -583,6 +568,14 @@ impl DeviceWorkTestExt for super::super::work::DeviceWork {
 }
 
 impl super::super::state::Context {
+    pub(super) fn device_status(&self, did: &str) -> DeviceStatus {
+        self.diagnostics()
+            .devices
+            .into_iter()
+            .find(|device| device.did == did)
+            .unwrap()
+    }
+
     pub(super) fn physical(&self, key: &DeviceKey) -> Option<crate::device::PhysicalDevice> {
         self.directory
             .borrow()

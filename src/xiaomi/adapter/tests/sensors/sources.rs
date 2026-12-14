@@ -23,7 +23,11 @@ fn one_failed_measurement_subscription_keeps_other_measurements_live() {
             .await;
             assert!(device.function_observer("humidity:3:1008").is_none());
             assert_eq!(
-                battery_status(&control.context, "sensor").notification_source,
+                control
+                    .context
+                    .device_status("sensor")
+                    .communication
+                    .notification_source,
                 Some(PathKind::Local)
             );
             until(|| {
@@ -62,7 +66,7 @@ fn measurement_notification_sources_switch_and_recover_independently() {
             let cloud = &cloud;
             c.peer(peer, |peer| async move {
                 let sources = || {
-                    let status = battery_status(&control.context, "sensor");
+                    let status = control.context.device_status("sensor").communication;
                     status
                         .functions
                         .into_iter()
@@ -177,7 +181,8 @@ fn a_read_only_device_is_available_without_notifications_and_recovers_them() {
                 directory.scope_valid() && directory.devices[DID].cloud_access.is_some()
             })
             .await;
-            let status = battery_status(&control.context, DID);
+            let device = control.context.device_status(DID);
+            let status = &device.communication;
             assert_eq!(status.selected_control, None);
             assert_eq!(status.selected_read, Some(PathKind::Local));
             assert!(status.sync_limited_reason.is_some());
@@ -191,7 +196,7 @@ fn a_read_only_device_is_available_without_notifications_and_recovers_them() {
                 Availability::Available
             );
             assert!(
-                !status
+                !device
                     .commands
                     .iter()
                     .any(|channel| channel.inflight.is_some() || channel.last.is_some())
@@ -200,7 +205,12 @@ fn a_read_only_device_is_available_without_notifications_and_recovers_them() {
             peer.state.borrow_mut().pushless.clear();
             peer.list_changed(&[DID]);
             until(|| {
-                battery_status(&control.context, DID).notification_source == Some(PathKind::Local)
+                control
+                    .context
+                    .device_status(DID)
+                    .communication
+                    .notification_source
+                    == Some(PathKind::Local)
             })
             .await;
             peer.notify_value_at(DID, TEMPERATURE, json!(19.5), Some(9), false);
@@ -225,11 +235,9 @@ fn losing_the_notification_path_retains_readings_and_recovers() {
                     && control
                         .context
                         .diagnostics()
-                        .devices
-                        .iter()
-                        .find(|device| device.did == "sensor")
+                        .device("sensor")
                         .is_some_and(|device| {
-                            device.functions.iter().all(|function| {
+                            device.communication.functions.iter().all(|function| {
                                 function.notification_source == Some(PathKind::Local)
                             })
                         })
@@ -241,10 +249,8 @@ fn losing_the_notification_path_retains_readings_and_recovers() {
                 control
                     .context
                     .diagnostics()
-                    .devices
-                    .iter()
-                    .find(|device| device.did == "sensor")
-                    .is_some_and(|device| device.notification_source.is_none())
+                    .device("sensor")
+                    .is_some_and(|device| device.communication.notification_source.is_none())
             })
             .await;
             assert_eq!(
@@ -270,11 +276,10 @@ fn losing_the_notification_path_retains_readings_and_recovers() {
                 control
                     .context
                     .diagnostics()
-                    .devices
-                    .iter()
-                    .find(|device| device.did == "sensor")
+                    .device("sensor")
                     .is_some_and(|device| {
                         device
+                            .communication
                             .functions
                             .iter()
                             .all(|function| function.notification_source == Some(PathKind::Local))

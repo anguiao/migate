@@ -18,8 +18,8 @@ fn v13_direct_admission_confirms_a_real_boolean_and_reads_standard_baseline() {
                     .is_some_and(|heater| heater.power.value == Some(false))
                 && c.context.diagnostics().devices.iter().any(|device| {
                     device.did == DID
-                        && device.selected_control == Some(PathKind::Direct)
-                        && device.selected_read == Some(PathKind::Direct)
+                        && device.communication.selected_control == Some(PathKind::Direct)
+                        && device.communication.selected_read == Some(PathKind::Direct)
                 })
         })
         .await;
@@ -55,14 +55,8 @@ fn v13_direct_admission_confirms_a_real_boolean_and_reads_standard_baseline() {
             Some(PathKind::Direct),
             "the heater switch baseline is independent of the model probe"
         );
-        let status = c
-            .context
-            .diagnostics()
-            .devices
-            .into_iter()
-            .find(|device| device.did == DID)
-            .unwrap();
-        assert_eq!(status.lan.unwrap().state, LanState::Ready);
+        let status = c.context.device_status(DID);
+        assert_eq!(status.communication.lan.unwrap().state, LanState::Ready);
     }));
 }
 

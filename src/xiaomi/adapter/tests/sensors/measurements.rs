@@ -229,7 +229,11 @@ fn native_silence_polls_measurements_and_battery_without_marking_unavailable() {
                     && measurement(&control.context, "sensor", "humidity:3:1008").value
                         == Some(45.0)
                     && battery(&control.context, "sensor").and_then(|b| b.value) == Some(55.0)
-                    && battery_status(&control.context, "sensor").notification_source
+                    && control
+                        .context
+                        .device_status("sensor")
+                        .communication
+                        .notification_source
                         == Some(PathKind::Local)
             })
             .await;
@@ -665,7 +669,10 @@ fn co2_uses_independent_initial_reads_and_real_local_notifications() {
                 measurement(&control.context, "co2", "co2:8:1029").value == Some(650.0)
                     && measurement(&control.context, "co2", "temperature:7:1001").value
                         == Some(21.5)
-                    && battery_status(&control.context, "co2")
+                    && control
+                        .context
+                        .device_status("co2")
+                        .communication
                         .functions
                         .iter()
                         .all(|function| function.notification_source == Some(PathKind::Local))
@@ -732,7 +739,10 @@ fn nl1_reports_dark_and_bright_levels_over_local_notifications() {
         c.peer(peer, |peer| async move {
             until(|| {
                 measurement(&control.context, "illuminance", "illuminance:4:1").value == Some(1.0)
-                    && battery_status(&control.context, "illuminance")
+                    && control
+                        .context
+                        .device_status("illuminance")
+                        .communication
                         .functions
                         .iter()
                         .all(|function| function.notification_source == Some(PathKind::Local))

@@ -334,7 +334,7 @@ fn shared_native_property_has_one_subscription_per_path_and_one_read_problem() {
     let DeviceResult::Show(mut details) = show(&app, "ac") else {
         panic!()
     };
-    let c = details.communication.as_mut().unwrap();
+    let c = &mut details.communication.as_mut().unwrap().status;
     let f = &mut c.functions[0];
     use crate::xiaomi::adapter::PathKind;
     let binding = f.properties[0].binding;

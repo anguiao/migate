@@ -70,19 +70,19 @@ fn diagnostics_keep_current_control_and_valid_notification_conditions_separate()
             let status = control.context.diagnostics();
             assert!(status.routing.local_connected);
             assert_eq!(status.routing.priority, PathPriority::LocalFirst);
-            let one = &status.devices[0];
-            assert_eq!(one.did, "one");
+            assert_eq!(status.devices[0].did, "one");
+            let one = &status.devices[0].communication;
             assert_eq!(one.usable_control_paths, [PathKind::Local, PathKind::Cloud]);
             assert_eq!(one.selected_control, Some(PathKind::Local));
             assert_eq!(one.notification_source, Some(PathKind::Local));
             assert!(one.sync_limited_reason.is_none());
             control.context.credentials.borrow_mut().pause_http();
-            let status = control.context.diagnostics();
-            assert_eq!(status.devices[0].selected_control, Some(PathKind::Local));
-            assert_eq!(status.devices[0].usable_control_paths, [PathKind::Local]);
-            assert_eq!(status.devices[0].notification_source, Some(PathKind::Local));
-            assert!(status.devices[0].unavailable_reason.is_none());
-            assert!(status.devices[0].sync_limited_reason.is_none());
+            let one = &control.context.diagnostics().devices[0].communication;
+            assert_eq!(one.selected_control, Some(PathKind::Local));
+            assert_eq!(one.usable_control_paths, [PathKind::Local]);
+            assert_eq!(one.notification_source, Some(PathKind::Local));
+            assert!(one.unavailable_reason.is_none());
+            assert!(one.sync_limited_reason.is_none());
         })
         .await;
     }));
@@ -108,16 +108,8 @@ fn virtual_group_notification_diagnostics_follow_member_subscription_readiness()
             .await;
             let check = |expected| {
                 let status = c.context.diagnostics();
-                let group = status
-                    .devices
-                    .iter()
-                    .find(|device| device.did == "group-1")
-                    .unwrap();
-                let light = group
-                    .functions
-                    .iter()
-                    .find(|function| function.function == "light:2")
-                    .unwrap();
+                let group = &status.device("group-1").unwrap().communication;
+                let light = group.function("light:2").unwrap();
                 assert_eq!(group.notification_source, expected);
                 assert_eq!(light.notification_source, expected);
                 assert_eq!(group.sync_limited_reason.is_some(), expected.is_none());
@@ -165,7 +157,7 @@ fn cloud_control_without_ready_notifications_is_sync_limited() {
         let status = c.context.diagnostics();
         assert!(!status.routing.local_connected);
         assert_eq!(status.devices.len(), 1);
-        let one = &status.devices[0];
+        let one = &status.devices[0].communication;
         assert_eq!(one.selected_control, Some(PathKind::Cloud));
         assert_eq!(one.notification_source, None);
         assert!(one.unavailable_reason.is_none());
@@ -178,11 +170,10 @@ fn cloud_control_without_ready_notifications_is_sync_limited() {
         let mut foreign = c.context.credentials.borrow().record().unwrap().clone();
         foreign.uid = "foreign".into();
         c.context.adopt_credentials(foreign);
-        let status = c.context.diagnostics();
-        assert_eq!(status.devices[0].selected_control, None);
+        let one = &c.context.diagnostics().devices[0].communication;
+        assert_eq!(one.selected_control, None);
         assert!(
-            status.devices[0]
-                .unavailable_reason
+            one.unavailable_reason
                 .as_ref()
                 .unwrap()
                 .contains("account/home identity mismatch")
@@ -216,7 +207,10 @@ fn command_diagnostics_keep_inflight_actual_path_when_control_selection_changes(
             local_device_offline(&control.context, &handle, "one");
             let status = control.context.diagnostics();
             let one_status = &status.devices[0];
-            assert_eq!(one_status.selected_control, Some(PathKind::Cloud));
+            assert_eq!(
+                one_status.communication.selected_control,
+                Some(PathKind::Cloud)
+            );
             let inflight = one_status.commands[0].inflight.as_ref().unwrap();
             let id = inflight.id;
             assert_eq!(inflight.actual_path, Some(PathKind::Local));
@@ -289,17 +283,15 @@ fn switch_reasons_identify_http_failure_instead_of_a_generic_access_change() {
         let one = function(&c.context, "one", "outlet:2");
         until(|| one.snapshot().availability == Availability::Available).await;
         assert!(one.execute(Command::On).await.is_err());
-        let status = c.context.diagnostics();
+        let one = &c.context.diagnostics().devices[0].communication;
         assert!(
-            status.devices[0]
-                .last_switch_reason
+            one.last_switch_reason
                 .as_ref()
                 .unwrap()
                 .contains("Mijia HTTP request failed")
         );
         assert!(
-            status.devices[0]
-                .unavailable_reason
+            one.unavailable_reason
                 .as_ref()
                 .unwrap()
                 .contains("Mijia HTTP unavailable")

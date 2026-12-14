@@ -171,15 +171,12 @@ fn cached_scope_restarts_with_ha_state(ha_stopped: bool) {
                 .unwrap();
             assert!(peer.reads.load(Ordering::Relaxed) >= 4);
             assert_eq!(peer.writes.lock().unwrap()[0]["value"], json!(false));
-            let status = control
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|status| status.did == did)
-                .unwrap();
-            assert_eq!(status.selected_control, Some(PathKind::Direct));
-            assert_eq!(status.selected_read, Some(PathKind::Direct));
+            let status = control.context.device_status(did);
+            assert_eq!(
+                status.communication.selected_control,
+                Some(PathKind::Direct)
+            );
+            assert_eq!(status.communication.selected_read, Some(PathKind::Direct));
             assert_eq!(
                 control.store.devices().load_configuration().unwrap(),
                 before
@@ -315,17 +312,14 @@ fn sent_timeout_is_not_replayed_and_only_failed_device_recovers_with_new_baselin
             );
             assert_eq!(first.writes.lock().unwrap().len(), 1);
             assert!(control.cloud.lock().unwrap().numeric_writes.is_empty());
-            let statuses = control.context.diagnostics().devices;
-            let failed = statuses
-                .iter()
-                .find(|device| device.did == dids[0])
-                .unwrap();
-            let healthy = statuses
-                .iter()
-                .find(|device| device.did == dids[1])
-                .unwrap();
-            assert_eq!(failed.selected_control, Some(PathKind::Cloud));
-            assert_eq!(healthy.selected_control, Some(PathKind::Direct));
+            let diagnostics = control.context.diagnostics();
+            let failed = diagnostics.device(dids[0]).unwrap();
+            let healthy = diagnostics.device(dids[1]).unwrap();
+            assert_eq!(failed.communication.selected_control, Some(PathKind::Cloud));
+            assert_eq!(
+                healthy.communication.selected_control,
+                Some(PathKind::Direct)
+            );
             let last = failed.commands[0].last.as_ref().unwrap();
             assert_eq!(last.actual_path, Some(PathKind::Direct));
             assert!(
@@ -477,19 +471,16 @@ fn credential_replacement_result(drop_reply: bool) {
                     .unwrap()
                     .same(&replacement)
             );
-            let status = control
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|status| status.did == did)
-                .unwrap();
+            let status = control.context.device_status(did);
             assert_eq!(
                 status.commands[0].last.as_ref().unwrap().actual_path,
                 Some(PathKind::Direct)
             );
-            assert_eq!(status.selected_control, Some(PathKind::Direct));
-            assert_eq!(status.lan.unwrap().state, LanState::Ready);
+            assert_eq!(
+                status.communication.selected_control,
+                Some(PathKind::Direct)
+            );
+            assert_eq!(status.communication.lan.unwrap().state, LanState::Ready);
         })
     }));
 }

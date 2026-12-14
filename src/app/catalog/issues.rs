@@ -1,5 +1,5 @@
 use super::{Device, Issue};
-use crate::xiaomi::adapter::DeviceStatus;
+use crate::xiaomi::adapter::CommunicationStatus;
 
 impl Device {
     pub(super) fn issue(&mut self, issue: Issue) {
@@ -8,7 +8,7 @@ impl Device {
         }
     }
 
-    pub(super) fn collect_issues(&mut self, d: &DeviceStatus) {
+    pub(super) fn collect_issues(&mut self, d: &CommunicationStatus) {
         if let Some(reason) = &d.sync_limited_reason {
             self.issue(Issue::Sync(reason.clone()));
         }

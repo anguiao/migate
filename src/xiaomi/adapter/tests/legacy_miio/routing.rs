@@ -398,14 +398,13 @@ fn mcn02_unknown_swing_does_not_block_offline_direct_and_recovers() {
             );
         }
         let status = control.context.diagnostics();
-        let device = status
-            .devices
-            .iter()
-            .find(|device| device.did == did)
-            .unwrap();
-        assert_eq!(device.selected_control, Some(PathKind::Direct));
-        assert_eq!(device.selected_read, Some(PathKind::Direct));
-        assert_eq!(device.notification_source, None);
+        let device = status.device(did).unwrap();
+        assert_eq!(
+            device.communication.selected_control,
+            Some(PathKind::Direct)
+        );
+        assert_eq!(device.communication.selected_read, Some(PathKind::Direct));
+        assert_eq!(device.communication.notification_source, None);
         let source = crate::xiaomi::adapter::SourceHandle(control.context.clone());
         let configuration = control.store.devices().load_configuration().unwrap();
         assert!(source.initial_reads_ready(&configuration));
@@ -444,7 +443,7 @@ fn mcn02_invalid_identity_feedback_retries_after_backoff_and_recovers() {
             until(|| {
                 control.context.diagnostics().devices.iter().any(|device| {
                     device.did == did
-                        && device.lan.as_ref().is_some_and(|lan| {
+                        && device.communication.lan.as_ref().is_some_and(|lan| {
                             lan.state == LanState::Failed
                                 && matches!(lan.recovery, RecoveryStatus::Scheduled(_))
                         })
@@ -454,12 +453,8 @@ fn mcn02_invalid_identity_feedback_retries_after_backoff_and_recovers() {
             assert!(control.context.direct_candidate(did).is_err());
             assert_eq!(ac.snapshot().air_conditioner().unwrap().power.value, None);
             let status = control.context.diagnostics();
-            let device = status
-                .devices
-                .iter()
-                .find(|device| device.did == did)
-                .unwrap();
-            let lan = device.lan.as_ref().unwrap();
+            let device = status.device(did).unwrap();
+            let lan = device.communication.lan.as_ref().unwrap();
             assert_eq!(
                 lan.recovery,
                 RecoveryStatus::Scheduled(control.clock.wall() + 1)
@@ -529,6 +524,7 @@ fn mcn02_does_not_become_ready_when_read_only_authentication_is_rejected() {
                 control.context.diagnostics().devices.iter().any(|device| {
                     device.did == did
                         && device
+                            .communication
                             .lan
                             .as_ref()
                             .is_some_and(|lan| lan.state == LanState::Failed)
@@ -544,14 +540,8 @@ fn mcn02_does_not_become_ready_when_read_only_authentication_is_rejected() {
                     .collect::<Vec<_>>(),
                 [json!("miIO.info"), json!("get_prop")]
             );
-            let status = control
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|device| device.did == did)
-                .unwrap();
-            let lan = status.lan.unwrap();
+            let status = control.context.device_status(did);
+            let lan = status.communication.lan.unwrap();
             assert!(lan.problem.unwrap().contains("-4004"));
             assert_eq!(lan.recovery, RecoveryStatus::None);
         })

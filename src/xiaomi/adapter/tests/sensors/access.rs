@@ -25,7 +25,9 @@ fn cloud_access_applies_to_both_fan_controls_and_read_only_measurements() {
             until(|| {
                 measurement(&c.context, DID, "temperature:9:1").value == Some(21.0)
                     && measurement(&c.context, DID, "humidity:9:2").value == Some(45.0)
-                    && battery_status(&c.context, DID)
+                    && c.context
+                        .device_status(DID)
+                        .communication
                         .functions
                         .iter()
                         .all(|function| function.notification_source == Some(PathKind::Cloud))
@@ -45,8 +47,9 @@ fn cloud_access_applies_to_both_fan_controls_and_read_only_measurements() {
             }
 
             cloud.online(DID, false);
-            until(|| battery_status(&c.context, DID).physical_online == Some(false)).await;
-            let status = battery_status(&c.context, DID);
+            until(|| c.context.device_status(DID).communication.physical_online == Some(false))
+                .await;
+            let status = c.context.device_status(DID).communication;
             assert_eq!(status.selected_control, None);
             assert!(status.functions.iter().all(|function| {
                 function.selected_read.is_none() && function.notification_source.is_none()
@@ -76,7 +79,7 @@ fn ble_measurements_ignore_the_cloud_online_flag_but_require_permission() {
         wait_cloud_values(&c, DID).await;
         let current = work(&c.context, DID);
         assert_eq!(current.physical().availability(), Availability::Available);
-        let status = battery_status(&c.context, DID);
+        let status = c.context.device_status(DID).communication;
         assert_eq!(status.selected_control, None);
         assert_eq!(status.selected_read, Some(PathKind::Cloud));
         assert_eq!(status.physical_online, None);
@@ -118,13 +121,13 @@ fn a_reliable_offline_sensor_does_not_read_or_become_available() {
     .unwrap();
     let rig = Rig::catalog(true, &[DID], &[(DID, "linp.sensor_occupy.hb01", instance)]);
     block_on(rig.run(|c| async move {
-        until(|| battery_status(&c.context, DID).physical_online == Some(false)).await;
+        until(|| c.context.device_status(DID).communication.physical_online == Some(false)).await;
         assert!(c.cloud.lock().unwrap().property_reads.is_empty());
         assert_eq!(
             work(&c.context, DID).physical().availability(),
             Availability::Unavailable("no usable read or notification path".into())
         );
-        let status = battery_status(&c.context, DID);
+        let status = c.context.device_status(DID).communication;
         assert_eq!(status.selected_control, None);
         assert_eq!(status.selected_read, None);
         assert_eq!(measurement(&c.context, DID, "illuminance:2:5").value, None);

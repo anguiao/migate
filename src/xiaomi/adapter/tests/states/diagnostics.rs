@@ -31,12 +31,8 @@ fn native_state_distinguishes_event_subscriptions_and_observation_metadata() {
             ));
             assert_eq!(f.event, Some(MOTION));
             assert!(f.properties.contains(&DURATION));
-            let communication = details.communication.unwrap();
-            let status = communication
-                .functions
-                .iter()
-                .find(|s| s.function == f.id)
-                .unwrap();
+            let communication = details.communication.unwrap().status;
+            let status = communication.function(&f.id).unwrap();
             assert_eq!(status.observation_source, Some(PathKind::Local));
             for binding in [
                 SubscriptionBinding::Property(DURATION),

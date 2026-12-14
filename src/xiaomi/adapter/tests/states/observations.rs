@@ -31,7 +31,9 @@ fn native_state_initial_reads_and_local_notifications_are_read_only() {
             );
             assert_eq!(peer.count("rpcReq", "one", 0), 0);
             assert_eq!(
-                control.context.diagnostics().devices[0].selected_control,
+                control.context.diagnostics().devices[0]
+                    .communication
+                    .selected_control,
                 None
             );
         })

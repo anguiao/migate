@@ -173,7 +173,7 @@ fn split_alias_and_ambiguous_panel_do_not_change_relay_mapping() {
     source.read_power(false);
     let before = show(&app, "panel");
     assert_eq!(
-        before.communication.as_ref().unwrap().functions[0].observation_source,
+        before.communication.as_ref().unwrap().status.functions[0].observation_source,
         Some(crate::xiaomi::adapter::PathKind::Cloud)
     );
     assert_eq!(

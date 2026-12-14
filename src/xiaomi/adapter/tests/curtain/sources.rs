@@ -205,7 +205,7 @@ fn curtain_notification_and_read_routes_switch_independently() {
                 })
                 .await;
                 let diagnostics = control.context.diagnostics();
-                let status = &diagnostics.devices[0].functions[0];
+                let status = &diagnostics.devices[0].communication.functions[0];
                 assert_eq!(status.selected_read, Some(PathKind::Local));
                 assert_eq!(status.notification_source, Some(PathKind::Cloud));
                 peer.state

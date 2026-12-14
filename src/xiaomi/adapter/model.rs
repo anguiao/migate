@@ -431,6 +431,12 @@ pub(crate) struct SharedFeedbackStatus {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DeviceStatus {
     pub(crate) did: String,
+    pub(crate) communication: CommunicationStatus,
+    pub(crate) commands: Vec<ChannelCommands>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CommunicationStatus {
     pub(crate) lan: Option<LanStatus>,
     pub(crate) direct_unavailable_reason: Option<String>,
     pub(crate) read_only: bool,
@@ -447,9 +453,15 @@ pub(crate) struct DeviceStatus {
     pub(crate) last_switch_reason: Option<String>,
     pub(crate) standard_mode: Option<DiagnosticObservation>,
     pub(crate) shared_feedback: Option<SharedFeedbackStatus>,
-    pub(crate) commands: Vec<ChannelCommands>,
     pub(crate) functions: Vec<FunctionStatus>,
 }
+
+impl CommunicationStatus {
+    pub(crate) fn function(&self, id: &str) -> Option<&FunctionStatus> {
+        self.functions.iter().find(|f| f.function == id)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AdapterStatus {
     pub(crate) auth: AuthReport,
@@ -460,6 +472,13 @@ pub struct AdapterStatus {
     pub(crate) routing: RoutingStatus,
     pub(crate) devices: Vec<DeviceStatus>,
 }
+
+impl AdapterStatus {
+    pub(crate) fn device(&self, did: &str) -> Option<&DeviceStatus> {
+        self.devices.iter().find(|device| device.did == did)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Ready {
     result: RefCell<Option<Result<(), AdapterError>>>,

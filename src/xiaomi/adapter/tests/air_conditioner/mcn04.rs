@@ -112,13 +112,8 @@ fn mcn04_range_controls_commands_and_invalid_reports_preserve_last_valid_range()
                     .contains("directs")
             );
             let details = control.show("one").await;
-            let communication = details.communication.unwrap();
-            let properties = &communication
-                .functions
-                .iter()
-                .find(|f| f.function == MCN_ID)
-                .unwrap()
-                .properties;
+            let communication = details.communication.unwrap().status;
+            let properties = &communication.function(MCN_ID).unwrap().properties;
             use crate::xiaomi::adapter::model::PropertyRole;
             assert!(
                 properties

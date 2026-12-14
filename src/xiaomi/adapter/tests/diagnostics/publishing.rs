@@ -1,13 +1,7 @@
 use super::*;
 
 fn mode_source(status: &AdapterStatus) -> Option<PathKind> {
-    status
-        .devices
-        .iter()
-        .find(|device| device.did == "one")?
-        .functions
-        .iter()
-        .find(|function| function.function == "relay:2")?
+    reported_function(status, "one", "relay:2")?
         .properties
         .iter()
         .find(|property| property.role == PropertyRole::Mode)?

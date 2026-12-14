@@ -243,7 +243,9 @@ fn mijia_http_control_remains_available_through_ha_token_expiry_and_refresh_with
         assert!(!c.context.token_usable());
         assert!(c.context.notifications.borrow().is_none());
         assert_eq!(
-            c.context.diagnostics().devices[0].selected_control,
+            c.context.diagnostics().devices[0]
+                .communication
+                .selected_control,
             Some(PathKind::Cloud)
         );
         one.execute(Command::On).await.unwrap();
@@ -255,7 +257,9 @@ fn mijia_http_control_remains_available_through_ha_token_expiry_and_refresh_with
         assert!(c.context.notifications.borrow().is_none());
         assert_eq!(one.snapshot().availability, Availability::Available);
         assert_eq!(
-            c.context.diagnostics().devices[0].selected_control,
+            c.context.diagnostics().devices[0]
+                .communication
+                .selected_control,
             Some(PathKind::Cloud)
         );
         one.execute(Command::Off).await.unwrap();

@@ -72,17 +72,8 @@ fn event(peer: &Peer, retain: bool, source_time: Option<i64>) {
 }
 async fn ready(c: &Control, id: &str) {
     until(|| {
-        c.context
-            .diagnostics()
-            .devices
-            .iter()
-            .find(|d| d.did == "one")
-            .is_some_and(|d| {
-                d.functions
-                    .iter()
-                    .find(|f| f.function == id)
-                    .is_some_and(|f| f.notification_source == Some(PathKind::Local))
-            })
+        reported_function(&c.context.diagnostics(), "one", id)
+            .is_some_and(|f| f.notification_source == Some(PathKind::Local))
     })
     .await;
 }
@@ -161,17 +152,8 @@ fn cloud_event(peer: &CloudPeer, source_time: Option<i64>) {
 }
 async fn cloud_ready(c: &Control, id: &str) {
     until(|| {
-        c.context
-            .diagnostics()
-            .devices
-            .iter()
-            .find(|d| d.did == "one")
-            .is_some_and(|d| {
-                d.functions
-                    .iter()
-                    .find(|f| f.function == id)
-                    .is_some_and(|f| f.notification_source == Some(PathKind::Cloud))
-            })
+        reported_function(&c.context.diagnostics(), "one", id)
+            .is_some_and(|f| f.notification_source == Some(PathKind::Cloud))
     })
     .await;
 }

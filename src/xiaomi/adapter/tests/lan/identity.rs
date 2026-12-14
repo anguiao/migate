@@ -258,20 +258,19 @@ fn cached_credentials_restore_offline_and_failed_candidate_never_replaces_them()
                             context.diagnostics().devices.iter().any(|device| {
                                 device.did == record.did
                                     && device
+                                        .communication
                                         .lan
                                         .as_ref()
                                         .is_some_and(|status| status.state == LanState::Ready)
                             })
                         })
                         .await;
-                        let status = context
-                            .diagnostics()
-                            .devices
-                            .into_iter()
-                            .find(|device| device.did == record.did)
-                            .unwrap();
-                        assert_eq!(status.selected_control, Some(PathKind::Direct));
-                        assert_eq!(status.selected_read, Some(PathKind::Direct));
+                        let status = context.device_status(&record.did);
+                        assert_eq!(
+                            status.communication.selected_control,
+                            Some(PathKind::Direct)
+                        );
+                        assert_eq!(status.communication.selected_read, Some(PathKind::Direct));
                         assert_eq!(
                             rig.store.lan().load(&scope, &record.did).unwrap(),
                             Some(record.clone())
@@ -310,19 +309,15 @@ fn cached_credentials_restore_offline_and_failed_candidate_never_replaces_them()
                         until(|| {
                             context.diagnostics().devices.iter().any(|device| {
                                 device
+                                    .communication
                                     .lan
                                     .as_ref()
                                     .is_some_and(|status| status.problem.is_some())
                             })
                         })
                         .await;
-                        let status = context
-                            .diagnostics()
-                            .devices
-                            .into_iter()
-                            .find(|device| device.did == record.did)
-                            .unwrap();
-                        assert_eq!(status.lan.unwrap().state, LanState::Ready);
+                        let status = context.device_status(&record.did);
+                        assert_eq!(status.communication.lan.unwrap().state, LanState::Ready);
                         assert_eq!(
                             rig.store.lan().load(&scope, &record.did).unwrap(),
                             Some(record.clone())

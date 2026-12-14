@@ -247,14 +247,13 @@ fn fan_pushless_device_keeps_local_reads_and_uses_cloud_notifications() {
                 })
                 .await;
                 let diagnostic = control.context.diagnostics();
-                let status = diagnostic
-                    .devices
-                    .iter()
-                    .find(|device| device.did == "one")
-                    .unwrap();
-                assert_eq!(status.functions[0].selected_read, Some(PathKind::Local));
+                let status = diagnostic.device("one").unwrap();
                 assert_eq!(
-                    status.functions[0].notification_source,
+                    status.communication.functions[0].selected_read,
+                    Some(PathKind::Local)
+                );
+                assert_eq!(
+                    status.communication.functions[0].notification_source,
                     Some(PathKind::Cloud)
                 );
                 cloud.property_at("one", 8, 1, json!(62));
@@ -325,7 +324,7 @@ fn fan_partial_baseline_and_management_show_per_property_diagnostics() {
                 details.functions[0].state,
                 FunctionState::Fan { fan: fan(control) }
             );
-            let communication = details.communication.unwrap();
+            let communication = details.communication.unwrap().status;
             let properties = &communication.functions[0].properties;
             for binding in [POWER, MODE, SPEED, SWING] {
                 assert!(properties.iter().any(|p| p.binding == binding));
@@ -455,7 +454,7 @@ fn fan_first_failed_read_is_reported_until_automatic_retry_succeeds() {
             assert!(
                 matches!(&info.state, FunctionState::Fan { fan } if fan.speed.value == Some(40))
             );
-            let communication = details.communication.unwrap();
+            let communication = details.communication.unwrap().status;
             let speed = communication.functions[0]
                 .properties
                 .iter()

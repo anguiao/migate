@@ -42,6 +42,7 @@ fn hub_offline_at_an_unpolled_certificate_deadline_keeps_the_access_failure_reas
             local_device_offline(&control.context, &handle, "one");
             assert_eq!(
                 control.context.diagnostics().devices[0]
+                    .communication
                     .last_switch_reason
                     .as_deref(),
                 Some("hub reported device one offline or missing")
@@ -79,10 +80,10 @@ fn rejected_ha_at_an_unpolled_token_deadline_keeps_the_authorization_failure_rea
                     ),
                 )
                 .unwrap();
-            let status = c.context.diagnostics();
-            assert_eq!(status.devices[0].selected_control, Some(PathKind::Cloud));
+            let status = &c.context.diagnostics().devices[0].communication;
+            assert_eq!(status.selected_control, Some(PathKind::Cloud));
             assert_eq!(
-                status.devices[0].last_switch_reason.as_deref(),
+                status.last_switch_reason.as_deref(),
                 Some("cloud access token rejected")
             );
         })
@@ -138,10 +139,9 @@ fn mixed_group_attributes_both_deadlines_only_when_both_are_needed_to_restore_it
                 ] {
                     assert_eq!(
                         status
-                            .devices
-                            .iter()
-                            .find(|device| device.did == did)
+                            .device(did)
                             .unwrap()
+                            .communication
                             .last_switch_reason
                             .as_deref(),
                         Some(reason)
@@ -189,7 +189,10 @@ fn expired_hub_snapshot_is_read_only_and_maintenance_publishes_the_same_change_o
                     .clone()
                     .unwrap();
                 let before = control.context.diagnostics();
-                assert_eq!(before.devices[0].selected_control, Some(PathKind::Local));
+                assert_eq!(
+                    before.devices[0].communication.selected_control,
+                    Some(PathKind::Local)
+                );
                 use crate::management::bridge::{Management, Validity};
                 let management = Management::new(
                     before.auth.clone(),
@@ -239,11 +242,12 @@ fn expired_hub_snapshot_is_read_only_and_maintenance_publishes_the_same_change_o
                 let credentials_changed = control.context.credentials_changed.listen();
 
                 let instant = control.context.diagnostics();
-                assert_eq!(instant.devices[0].selected_control, Some(PathKind::Cloud));
-                assert_eq!(instant.devices[0].selected_read, Some(PathKind::Cloud));
-                assert_eq!(instant.devices[0].notification_source, None);
+                let expected = &instant.devices[0].communication;
+                assert_eq!(expected.selected_control, Some(PathKind::Cloud));
+                assert_eq!(expected.selected_read, Some(PathKind::Cloud));
+                assert_eq!(expected.notification_source, None);
                 assert_eq!(
-                    instant.devices[0].last_switch_reason.as_deref(),
+                    expected.last_switch_reason.as_deref(),
                     Some("hub certificate expired")
                 );
                 assert_eq!(control.context.diagnostics(), instant);
@@ -292,15 +296,12 @@ fn expired_hub_snapshot_is_read_only_and_maintenance_publishes_the_same_change_o
                 until(|| {
                     published.borrow().iter().any(|report| {
                         report.certificate_status == instant.certificate_status
-                            && report.devices.iter().any(|device| {
-                                device.did == "one"
-                                    && device.selected_control
-                                        == instant.devices[0].selected_control
-                                    && device.selected_read == instant.devices[0].selected_read
-                                    && device.notification_source
-                                        == instant.devices[0].notification_source
-                                    && device.last_switch_reason
-                                        == instant.devices[0].last_switch_reason
+                            && report.device("one").is_some_and(|device| {
+                                let actual = &device.communication;
+                                actual.selected_control == expected.selected_control
+                                    && actual.selected_read == expected.selected_read
+                                    && actual.notification_source == expected.notification_source
+                                    && actual.last_switch_reason == expected.last_switch_reason
                             })
                     })
                 })
@@ -370,16 +371,8 @@ fn simultaneous_expiry_attributes_only_the_paths_that_actually_change() {
                 .clock
                 .advance(Duration::from_secs((expiry - control.clock.wall()) as u64));
             let status = control.context.diagnostics();
-            let one = status
-                .devices
-                .iter()
-                .find(|device| device.did == "one")
-                .unwrap();
-            let two = status
-                .devices
-                .iter()
-                .find(|device| device.did == "two")
-                .unwrap();
+            let one = &status.device("one").unwrap().communication;
+            let two = &status.device("two").unwrap().communication;
             assert_eq!(
                 one.last_switch_reason.as_deref(),
                 Some("hub certificate expired")
@@ -419,10 +412,11 @@ fn mqtt_expiry_records_notification_loss_while_mijia_http_remains_usable() {
             c.clock.advance(Duration::from_secs(2));
             let changed = c.context.status_changed.listen();
             let instant = c.context.diagnostics();
-            assert_eq!(instant.devices[0].selected_control, Some(PathKind::Cloud));
-            assert_eq!(instant.devices[0].notification_source, None);
+            let expected = &instant.devices[0].communication;
+            assert_eq!(expected.selected_control, Some(PathKind::Cloud));
+            assert_eq!(expected.notification_source, None);
             assert_eq!(
-                instant.devices[0].last_switch_reason.as_deref(),
+                expected.last_switch_reason.as_deref(),
                 Some("access token expired")
             );
             assert_eq!(
@@ -487,30 +481,21 @@ fn virtual_group_reports_the_expired_member_path_in_a_mixed_notification_summary
                     .clock
                     .advance(Duration::from_secs((expiry - control.clock.wall()) as u64));
                 let status = control.context.diagnostics();
-                let group = status
-                    .devices
-                    .iter()
-                    .find(|device| device.did == "group-1")
-                    .unwrap();
+                let group = &status.device("group-1").unwrap().communication;
                 assert_eq!(group.notification_source, None);
                 assert_eq!(group.selected_control, Some(PathKind::Cloud));
                 assert_eq!(
                     group.last_switch_reason.as_deref(),
                     Some("hub certificate expired")
                 );
-                let cloud_member = status
-                    .devices
-                    .iter()
-                    .find(|device| device.did == "member-b")
-                    .unwrap();
+                let cloud_member = &status.device("member-b").unwrap().communication;
                 assert_eq!(cloud_member.notification_source, Some(PathKind::Cloud));
                 assert_eq!(
                     cloud_member.last_switch_reason,
                     before
-                        .devices
-                        .iter()
-                        .find(|device| device.did == "member-b")
+                        .device("member-b")
                         .unwrap()
+                        .communication
                         .last_switch_reason
                 );
                 until(|| {

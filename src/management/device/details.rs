@@ -1,4 +1,4 @@
-use super::{Catalog, Communication, Intent};
+use super::{Catalog, CommunicationDetails, Intent};
 use crate::{
     app::catalog::Device,
     configuration::{GroupRelation, RelayType},
@@ -27,7 +27,7 @@ pub(crate) struct Details {
     pub battery_service_missing: bool,
     pub refresh_trigger: Option<PropertyBinding>,
     pub functions: Vec<FunctionDetails>,
-    pub communication: Option<Communication>,
+    pub communication: Option<CommunicationDetails>,
     pub group: Option<Group>,
     pub memberships: Vec<Membership>,
     pub configurable: bool,
@@ -282,10 +282,9 @@ impl Details {
             functions,
             communication: catalog
                 .diagnostics
-                .devices
-                .iter()
-                .find(|d| visible && d.did == *did)
-                .map(Communication::from),
+                .device(did)
+                .filter(|_| visible)
+                .map(CommunicationDetails::from),
             group,
             memberships,
             configurable: catalog.access.configurable_devices.contains(&key),
@@ -335,10 +334,8 @@ impl FunctionDetails {
                     },
                     communication: catalog
                         .diagnostics
-                        .devices
-                        .iter()
-                        .find(|d| d.did == k.device.id)
-                        .and_then(|d| d.functions.iter().find(|d| d.function == k.id))
+                        .device(&k.device.id)
+                        .and_then(|device| device.communication.function(&k.id))
                         .cloned(),
                 }
             });

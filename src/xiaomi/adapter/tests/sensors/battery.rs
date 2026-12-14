@@ -46,7 +46,9 @@ fn cloud_battery_read_failure_is_reported_and_success_clears_it() {
             .exhaust_pending("battery", BATTERY);
         c.clock.advance(Duration::from_millis(201));
         until(|| {
-            battery_status(&c.context, "sensor")
+            c.context
+                .device_status("sensor")
+                .communication
                 .battery_problem
                 .is_some()
         })
@@ -67,7 +69,9 @@ fn cloud_battery_read_failure_is_reported_and_success_clears_it() {
         c.clock.advance(Duration::from_millis(201));
         until(|| {
             battery(&c.context, "sensor").unwrap().value == Some(56.0)
-                && battery_status(&c.context, "sensor")
+                && c.context
+                    .device_status("sensor")
+                    .communication
                     .battery_problem
                     .is_none()
         })
@@ -130,21 +134,19 @@ fn invalid_battery_data_and_read_failures_preserve_last_value_and_measurements()
             peer.value("sensor", BATTERY, json!(55));
             let control = &c;
             c.peer(peer, |peer| async move {
-                let published_device = || {
-                    published.borrow().as_ref().and_then(|status| {
-                        status
-                            .devices
-                            .iter()
-                            .find(|device| device.did == "sensor")
-                            .cloned()
-                    })
+                let published_status = || {
+                    published
+                        .borrow()
+                        .as_ref()?
+                        .device("sensor")
+                        .map(|device| device.communication.clone())
                 };
                 until(|| {
                     battery(&control.context, "sensor").and_then(|b| b.value) == Some(55.0)
                         && work(&control.context, "sensor").test_local_subscribed_contains(BATTERY)
-                        && published_device().is_some_and(|device| {
-                            device.notification_source == Some(PathKind::Local)
-                                && device.battery_problem.is_none()
+                        && published_status().is_some_and(|status| {
+                            status.notification_source == Some(PathKind::Local)
+                                && status.battery_problem.is_none()
                         })
                 })
                 .await;
@@ -167,8 +169,8 @@ fn invalid_battery_data_and_read_failures_preserve_last_value_and_measurements()
                     );
                 }
                 until(|| {
-                    published_device().is_some_and(|device| {
-                        device
+                    published_status().is_some_and(|status| {
+                        status
                             .battery_problem
                             .is_some_and(|problem| problem.contains("invalid battery"))
                     })
@@ -177,7 +179,7 @@ fn invalid_battery_data_and_read_failures_preserve_last_value_and_measurements()
                 peer.notify_value("sensor", BATTERY, json!(66), false);
                 until(|| {
                     battery(&control.context, "sensor").and_then(|b| b.value) == Some(66.0)
-                        && published_device().is_some_and(|device| device.battery_problem.is_none())
+                        && published_status().is_some_and(|status| status.battery_problem.is_none())
                 })
                 .await;
                 peer.state
@@ -186,7 +188,10 @@ fn invalid_battery_data_and_read_failures_preserve_last_value_and_measurements()
                     .insert(("sensor".into(), 2, 1003));
                 work(&control.context, "sensor").refresh_property("battery", BATTERY);
                 until(|| {
-                    battery_status(&control.context, "sensor")
+                    control
+                        .context
+                        .device_status("sensor")
+                        .communication
                         .battery_problem
                         .is_some()
                 })
@@ -211,7 +216,7 @@ fn invalid_battery_data_and_read_failures_preserve_last_value_and_measurements()
                         .availability(),
                     Availability::Available
                 );
-                let status = battery_status(&control.context, "sensor");
+                let status = control.context.device_status("sensor").communication;
                 assert!(status.battery_problem.is_some(), "{status:?}");
             })
             .await;
@@ -240,13 +245,20 @@ fn battery_subscription_denial_or_timeout_does_not_block_measurement_notificatio
             c.peer(peer, |peer| async move {
                 until(|| {
                     peer.count("subscribe", "sensor", BATTERY.siid) == 4
-                        && battery_status(&control.context, "sensor")
+                        && control
+                            .context
+                            .device_status("sensor")
+                            .communication
                             .battery_problem
                             .is_some()
                 })
                 .await;
                 assert_eq!(
-                    battery_status(&control.context, "sensor").notification_source,
+                    control
+                        .context
+                        .device_status("sensor")
+                        .communication
+                        .notification_source,
                     Some(PathKind::Local)
                 );
                 assert_eq!(
@@ -275,7 +287,11 @@ fn battery_subscription_denial_or_timeout_does_not_block_measurement_notificatio
                 }
                 assert_eq!(peer.count("subscribe", "sensor", BATTERY.siid), 4);
                 assert_eq!(
-                    battery_status(&control.context, "sensor").notification_source,
+                    control
+                        .context
+                        .device_status("sensor")
+                        .communication
+                        .notification_source,
                     Some(PathKind::Local)
                 );
             })
@@ -311,7 +327,7 @@ fn a_working_battery_subscription_cannot_make_measurement_notifications_ready() 
                         .is_some()
             })
             .await;
-            let status = battery_status(&control.context, "sensor");
+            let status = control.context.device_status("sensor").communication;
             assert_eq!(status.notification_source, None);
             assert!(status.sync_limited_reason.is_some());
             assert_eq!(
@@ -336,7 +352,11 @@ fn measurement_notifications_activate_while_battery_subscribe_is_pending() {
         let control = &c;
         c.peer(peer, |peer| async move {
             until(|| {
-                battery_status(&control.context, "sensor").notification_source
+                control
+                    .context
+                    .device_status("sensor")
+                    .communication
+                    .notification_source
                     == Some(PathKind::Local)
                     && peer.count("subscribe", "sensor", BATTERY.siid) >= 1
                     && !peer.state.borrow().held_subs.is_empty()
@@ -406,13 +426,7 @@ fn cloud_battery_subscription_failure_keeps_active_measurements_and_retries_fini
                     && work(&c.context, "sensor").battery_problem().is_some()
             })
             .await;
-            let status = c
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|device| device.did == "sensor")
-                .unwrap();
+            let status = c.context.device_status("sensor").communication;
             assert_eq!(status.notification_source, Some(PathKind::Cloud));
             assert!(status.battery_problem.is_some(), "{status:?}");
             assert_eq!(
@@ -437,7 +451,7 @@ fn cloud_battery_subscription_failure_keeps_active_measurements_and_retries_fini
                         && work(&control.context, "sensor").test_local_exhausted()
                 })
                 .await;
-                let status = battery_status(&control.context, "sensor");
+                let status = control.context.device_status("sensor").communication;
                 let problem = status.battery_problem.as_ref().unwrap();
                 assert!(
                     problem.contains("sensor subscribe property 2.1003"),
@@ -456,7 +470,7 @@ fn cloud_battery_subscription_failure_keeps_active_measurements_and_retries_fini
                         .any(|status| status.source == PathKind::Local && status.ready)
                 })
                 .await;
-                let status = battery_status(&control.context, "sensor");
+                let status = control.context.device_status("sensor").communication;
                 assert!(
                     status
                         .battery_problem
@@ -571,7 +585,7 @@ fn a_restored_sensor_without_battery_has_no_battery_failure() {
                     .any(|device| device.did == "sensor")
             })
             .await;
-            let status = battery_status(&c.context, "sensor");
+            let status = c.context.device_status("sensor").communication;
             assert!(status.battery_problem.is_none(), "{status:?}");
             assert_eq!(battery(&c.context, "sensor"), None);
         }),

@@ -44,7 +44,7 @@ fn management_describes_optional_recognition_failure_separately_from_connectivit
                 && d.reason.contains("range")));
             assert!(details.device.functions.iter().any(|f| f.id == "light:2"));
             assert_eq!(
-                details.communication.unwrap().notification_source,
+                details.communication.unwrap().status.notification_source,
                 Some(PathKind::Local)
             );
         })

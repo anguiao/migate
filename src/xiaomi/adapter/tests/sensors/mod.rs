@@ -59,19 +59,6 @@ fn battery(
         .battery_snapshot()
 }
 
-fn battery_status(
-    context: &super::super::state::Context,
-    did: &str,
-) -> super::super::model::DeviceStatus {
-    context
-        .diagnostics()
-        .devices
-        .iter()
-        .find(|device| device.did == did)
-        .cloned()
-        .unwrap()
-}
-
 mod access;
 mod battery;
 mod measurements;

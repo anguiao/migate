@@ -303,7 +303,7 @@ impl Catalog {
         }
         for diagnostic in &diagnostics.devices {
             if let Some(device) = devices.get_mut(&diagnostic.did) {
-                device.collect_issues(diagnostic);
+                device.collect_issues(&diagnostic.communication);
             }
         }
         for alias in aliases.keys() {

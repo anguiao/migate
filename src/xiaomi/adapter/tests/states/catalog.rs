@@ -48,9 +48,8 @@ fn recognizing_occupancy_on_startup_preserves_light_level_identity_and_restores_
     );
     assert_eq!(
         restored.context.diagnostics().devices[0]
-            .functions
-            .iter()
-            .find(|f| f.function == "occupancy:2:1")
+            .communication
+            .function("occupancy:2:1")
             .unwrap()
             .observation_source,
         None

@@ -62,13 +62,10 @@ fn native_motion_cloud_event_invalidates_an_older_local_read_and_allows_a_new_lo
                 .await;
                 let diagnostics = control.context.diagnostics();
                 let function = diagnostics
-                    .devices
-                    .iter()
-                    .find(|d| d.did == "one")
+                    .device("one")
                     .unwrap()
-                    .functions
-                    .iter()
-                    .find(|f| f.function == "motion:2:1024")
+                    .communication
+                    .function("motion:2:1024")
                     .unwrap();
                 assert_eq!(function.selected_read, Some(PathKind::Local));
                 peer.state

@@ -4,10 +4,7 @@ use crate::{
         LightColorTarget, LightDimension,
     },
     xiaomi::{
-        adapter::{
-            self, CommandProperty, CommandStep, DiagnosticObservation, FunctionStatus, LanStatus,
-            PathKind, SharedFeedbackStatus,
-        },
+        adapter::{self, CommandProperty, CommandStep, CommunicationStatus, PathKind},
         capability::PropertyBinding,
     },
 };
@@ -56,45 +53,16 @@ impl From<&adapter::CommandTarget> for Intent {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Communication {
-    pub lan: Option<LanStatus>,
-    pub direct_unavailable_reason: Option<String>,
-    pub read_only: bool,
-    pub usable_control_paths: Vec<PathKind>,
-    pub selected_control: Option<PathKind>,
-    pub usable_read_paths: Vec<PathKind>,
-    pub selected_read: Option<PathKind>,
-    pub physical_online: Option<bool>,
-    pub notification_source: Option<PathKind>,
-    pub unavailable_reason: Option<String>,
-    pub sync_limited_reason: Option<String>,
-    pub battery_problem: Option<String>,
-    pub last_switch_reason: Option<String>,
-    pub standard_mode: Option<DiagnosticObservation>,
-    pub shared_feedback: Option<SharedFeedbackStatus>,
+pub(crate) struct CommunicationDetails {
+    #[serde(flatten)]
+    pub status: CommunicationStatus,
     pub commands: Vec<Channel>,
-    pub functions: Vec<FunctionStatus>,
 }
-impl From<&adapter::DeviceStatus> for Communication {
-    fn from(v: &adapter::DeviceStatus) -> Self {
+impl From<&adapter::DeviceStatus> for CommunicationDetails {
+    fn from(device: &adapter::DeviceStatus) -> Self {
         Self {
-            lan: v.lan.clone(),
-            direct_unavailable_reason: v.direct_unavailable_reason.clone(),
-            read_only: v.read_only,
-            usable_control_paths: v.usable_control_paths.clone(),
-            selected_control: v.selected_control,
-            usable_read_paths: v.usable_read_paths.clone(),
-            selected_read: v.selected_read,
-            physical_online: v.physical_online,
-            notification_source: v.notification_source,
-            unavailable_reason: v.unavailable_reason.clone(),
-            sync_limited_reason: v.sync_limited_reason.clone(),
-            battery_problem: v.battery_problem.clone(),
-            last_switch_reason: v.last_switch_reason.clone(),
-            standard_mode: v.standard_mode.clone(),
-            shared_feedback: v.shared_feedback.clone(),
-            commands: v.commands.iter().map(Channel::from).collect(),
-            functions: v.functions.clone(),
+            status: device.communication.clone(),
+            commands: device.commands.iter().map(Channel::from).collect(),
         }
     }
 }

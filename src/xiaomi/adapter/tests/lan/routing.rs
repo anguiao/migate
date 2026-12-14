@@ -38,8 +38,8 @@ fn offline_p5c_reads_and_controls_existing_fan_bindings_and_preserves_rejection(
             until(|| {
                 control.context.diagnostics().devices.iter().any(|device| {
                     device.did == did
-                        && device.selected_control == Some(PathKind::Direct)
-                        && device.selected_read == Some(PathKind::Direct)
+                        && device.communication.selected_control == Some(PathKind::Direct)
+                        && device.communication.selected_read == Some(PathKind::Direct)
                 })
             })
             .await;
@@ -94,15 +94,12 @@ fn offline_p5c_reads_and_controls_existing_fan_bindings_and_preserves_rejection(
                     .await,
                 Err(CommandError::Rejected("device code -4004".into()))
             );
-            let status = control
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|device| device.did == did)
-                .unwrap();
-            assert_eq!(status.selected_control, Some(PathKind::Direct));
-            assert_eq!(status.lan.unwrap().state, LanState::Ready);
+            let status = control.context.device_status(did);
+            assert_eq!(
+                status.communication.selected_control,
+                Some(PathKind::Direct)
+            );
+            assert_eq!(status.communication.lan.unwrap().state, LanState::Ready);
             assert_eq!(
                 status.commands[0].last.as_ref().unwrap().actual_path,
                 Some(PathKind::Direct)
@@ -315,13 +312,7 @@ fn direct_withdrawn_during_hello_reselects_cloud_without_a_direct_write() {
             action.accepted().await.unwrap();
             assert!(peer.writes.lock().unwrap().is_empty());
             assert_eq!(control.cloud.lock().unwrap().numeric_writes.len(), 1);
-            let status = control
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|status| status.did == did)
-                .unwrap();
+            let status = control.context.device_status(did);
             assert_eq!(
                 status.commands[0].last.as_ref().unwrap().actual_path,
                 Some(PathKind::Cloud)

@@ -561,48 +561,39 @@ fn diagnostics_keep_31_mode_legacy_fields_and_per_fan_unknown_reasons_separate()
                 eventually(|| control.cloud.lock().unwrap().rpc_reads.len() > reads).await;
                 eventually(|| {
                     let status = control.context.diagnostics();
-                    let device = status
-                        .devices
-                        .iter()
-                        .find(|device| device.did == DID)
-                        .unwrap();
-                    device.shared_feedback.as_ref().is_some_and(|shared| {
-                        shared.fans.iter().any(|fan| {
-                            fan.function == BLOW && fan.level == Some(2) && fan.reason.is_none()
-                        }) && shared.fans.iter().any(|fan| {
-                            fan.function == VENTILATION
-                                && fan.level.is_none()
-                                && fan
-                                    .reason
-                                    .as_deref()
-                                    .is_some_and(|reason| reason.contains('2'))
-                        }) && shared.temperature.as_ref().is_some_and(|temperature| {
-                            temperature.value == json!("bad-temperature")
-                                && temperature.reason.is_some()
+                    let communication = &status.device(DID).unwrap().communication;
+                    communication
+                        .shared_feedback
+                        .as_ref()
+                        .is_some_and(|shared| {
+                            shared.fans.iter().any(|fan| {
+                                fan.function == BLOW && fan.level == Some(2) && fan.reason.is_none()
+                            }) && shared.fans.iter().any(|fan| {
+                                fan.function == VENTILATION
+                                    && fan.level.is_none()
+                                    && fan
+                                        .reason
+                                        .as_deref()
+                                        .is_some_and(|reason| reason.contains('2'))
+                            }) && shared.temperature.as_ref().is_some_and(|temperature| {
+                                temperature.value == json!("bad-temperature")
+                                    && temperature.reason.is_some()
+                            })
                         })
-                    })
                 })
                 .await;
 
                 let status = control.context.diagnostics();
-                let device = status
-                    .devices
-                    .iter()
-                    .find(|device| device.did == DID)
-                    .unwrap();
-                let mode = device.standard_mode.as_ref().unwrap();
+                let communication = &status.device(DID).unwrap().communication;
+                let mode = communication.standard_mode.as_ref().unwrap();
                 assert_eq!(mode.value, json!(0));
                 assert_eq!(mode.source, Some(PathKind::Local));
-                let shared = device.shared_feedback.as_ref().unwrap();
+                let shared = communication.shared_feedback.as_ref().unwrap();
                 assert_eq!(shared.source, Some(PathKind::Cloud));
                 assert_eq!(shared.native_mode.as_ref().unwrap().value, json!("heat"));
                 assert_eq!(shared.fan_speed_index.as_ref().unwrap().value, json!(32));
                 assert!(!shared.pending);
-                let heater = device
-                    .functions
-                    .iter()
-                    .find(|function| function.function == HEATER)
-                    .unwrap();
+                let heater = communication.function(HEATER).unwrap();
                 assert!(
                     heater
                         .properties

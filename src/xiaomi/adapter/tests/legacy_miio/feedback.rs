@@ -49,13 +49,9 @@ fn direct_command_refreshes_even_when_cloud_notifications_are_ready() {
                 before + 1
             );
             let status = control.context.diagnostics();
-            let device = status
-                .devices
-                .iter()
-                .find(|device| device.did == did)
-                .unwrap();
+            let device = status.device(did).unwrap();
             assert_eq!(
-                device.functions[0].notification_source,
+                device.communication.functions[0].notification_source,
                 Some(PathKind::Cloud)
             );
             assert_eq!(
@@ -273,22 +269,16 @@ fn mcn02_partial_acceptance_reads_once_after_all_sent_steps() {
             let status = control.context.diagnostics();
             assert_eq!(
                 status
-                    .devices
-                    .iter()
-                    .find(|device| device.did == did)
+                    .device(did)
                     .unwrap()
+                    .communication
                     .lan
                     .as_ref()
                     .unwrap()
                     .protocol,
                 super::super::super::model::LanProtocol::LegacyMcn02
             );
-            let last = status
-                .devices
-                .iter()
-                .find(|device| device.did == did)
-                .unwrap()
-                .commands[0]
+            let last = status.device(did).unwrap().commands[0]
                 .last
                 .as_ref()
                 .unwrap();

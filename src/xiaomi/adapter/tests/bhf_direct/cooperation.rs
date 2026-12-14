@@ -69,11 +69,7 @@ fn hub_standard_properties_coexist_with_direct_shared_feedback_and_low_speed() {
                 assert!(control.cloud.lock().unwrap().rpc_reads.is_empty());
                 let blow_command = control
                     .context
-                    .diagnostics()
-                    .devices
-                    .into_iter()
-                    .find(|device| device.did == DID)
-                    .unwrap()
+                    .device_status(DID)
                     .commands
                     .into_iter()
                     .find(|command| command.channel == BLOW)
@@ -90,14 +86,8 @@ fn hub_standard_properties_coexist_with_direct_shared_feedback_and_low_speed() {
                         .value,
                     Some(26.5)
                 );
-                let status = control
-                    .context
-                    .diagnostics()
-                    .devices
-                    .into_iter()
-                    .find(|device| device.did == DID)
-                    .unwrap();
-                assert_eq!(status.selected_control, Some(PathKind::Local));
+                let status = control.context.device_status(DID);
+                assert_eq!(status.communication.selected_control, Some(PathKind::Local));
                 assert_eq!(
                     status
                         .commands
@@ -196,13 +186,7 @@ fn sent_direct_low_speed_timeout_stays_uncertain_and_is_not_replayed_on_cloud() 
                 c.cloud.lock().unwrap().action_requests.is_empty(),
                 "a sent direct command with an unknown result must not be replayed on the cloud"
             );
-            let status = c
-                .context
-                .diagnostics()
-                .devices
-                .into_iter()
-                .find(|device| device.did == DID)
-                .unwrap();
+            let status = c.context.device_status(DID);
             let command = status
                 .commands
                 .iter()

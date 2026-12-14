@@ -341,7 +341,8 @@ fn virtual_group_reconnect_reads_members_even_when_property_subscriptions_fail()
                     .diagnostics()
                     .devices
                     .iter()
-                    .any(|device| device.did == "group-1" && device.sync_limited_reason.is_some())
+                    .any(|device| device.did == "group-1"
+                        && device.communication.sync_limited_reason.is_some())
             );
             assert!(
                 c.cloud
